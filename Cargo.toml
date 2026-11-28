@@ -10,9 +10,9 @@ license = "AGPL-3.0"
 categories = ["multimedia::audio"]
 
 [dependencies]
-gpui-ce = { git = "https://github.com/gpui-ce/gpui-ce", rev = "f388375d03e63d75811fa1cca3a563203b920d98", features = ["font-kit", "x11", "wayland", "hot-patching"] }
-gpui_ce_platform = { git = "https://github.com/gpui-ce/gpui-ce", rev = "f388375d03e63d75811fa1cca3a563203b920d98", features = ["font-kit", "x11", "wayland"] }
-anyhow = "1.0.104"
+gpui-ce = { git = "https://github.com/gpui-ce/gpui-ce", rev = "50ac6f68d30805bad5b29ecfd45f2f061e02170e", features = ["font-kit", "x11", "wayland", "hot-patching"] }
+gpui_ce_platform = { git = "https://github.com/gpui-ce/gpui-ce", rev = "50ac6f68d30805bad5b29ecfd45f2f061e02170e", features = ["font-kit", "x11", "wayland"] }
+anyhow = "1.0.105"
 dirs = "7.0.0"
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
@@ -21,7 +21,7 @@ futures = "0.3.34"
 rusqlite = { version = "0.43.0", features = ["bundled", "jiff"] }
 parking_lot = "0.13.0"
 serde = { version = "1.0.229", features = ["derive"] }
-toml = "1.2.2"
+toml = "1.2.3"
 rodio = { git = "https://github.com/vleerapp/rodio", rev = "8e5961ca2cc88cbff5f1a5686d8253b6e655ad8d", features = [
   "symphonia",
   "symphonia-all",
@@ -48,19 +48,19 @@ spectrum-analyzer = "2.0.0"
 discord-rich-presence = "1.1.0"
 rand = "0.10.4"
 raw-window-handle = "0.6.2"
-interprocess = "2.4.9"
+interprocess = "2.4.10"
 libc = "0.2.191"
 md5 = "0.8.1"
 ebur128 = "0.1.11"
 serde_json = "1.0.154"
 
 [target.'cfg(target_os = "linux")'.dependencies]
-ksni = { version = "0.3.7", default-features = false, features = ["async-io", "blocking"] }
+ksni = { version = "0.3.8", default-features = false, features = ["async-io", "blocking"] }
 mpris-server = "0.11.0"
 zbus = "6.5.0"
 
 [target.'cfg(any(target_os = "windows", target_os = "macos"))'.dependencies]
-tray-icon = "0.26.1"
+tray-icon = "0.27.0"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6.2"
