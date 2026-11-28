@@ -186,6 +186,8 @@ mod platform {
 
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 mod platform {
+    use std::sync::Arc;
+
     use anyhow::Result;
     use tokio::sync::mpsc::UnboundedSender;
     use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
@@ -231,26 +233,27 @@ mod platform {
 
             {
                 let events = events.clone();
-                MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
-                    match event.id.as_ref() {
-                        SHOW => {
-                            let _ = events.unbounded_send(TrayEvent::Show);
-                        }
-                        QUIT => {
-                            let _ = events.unbounded_send(TrayEvent::Quit);
-                        }
-                        PREVIOUS => {
-                            let _ = playback.send(PlaybackCommand::Previous);
-                        }
-                        PLAY_PAUSE => {
-                            let _ = playback.send(PlaybackCommand::PlayPause);
-                        }
-                        NEXT => {
-                            let _ = playback.send(PlaybackCommand::Next);
-                        }
-                        _ => {}
-                    }
-                }));
+                let _ =
+                    MenuEvent::set_event_handler(Some(Arc::new(
+                        move |event: MenuEvent| match event.id.as_ref() {
+                            SHOW => {
+                                let _ = events.unbounded_send(TrayEvent::Show);
+                            }
+                            QUIT => {
+                                let _ = events.unbounded_send(TrayEvent::Quit);
+                            }
+                            PREVIOUS => {
+                                let _ = playback.send(PlaybackCommand::Previous);
+                            }
+                            PLAY_PAUSE => {
+                                let _ = playback.send(PlaybackCommand::PlayPause);
+                            }
+                            NEXT => {
+                                let _ = playback.send(PlaybackCommand::Next);
+                            }
+                            _ => {}
+                        },
+                    )));
             }
 
             TrayIconEvent::set_event_handler(Some(move |event: TrayIconEvent| {
@@ -293,7 +296,7 @@ mod platform {
         }
 
         pub fn stop(self) {
-            MenuEvent::set_event_handler(None::<fn(MenuEvent)>);
+            let _ = MenuEvent::set_event_handler(None);
             TrayIconEvent::set_event_handler(None::<fn(TrayIconEvent)>);
         }
     }
