@@ -643,6 +643,51 @@ fn id3v2_len<R: Read + Seek>(file: &mut R, file_len: u64) -> std::io::Result<u64
     }
 }
 
+fn empty_info_frame_len<R: Read + Seek>(file: &mut R, start: u64) -> std::io::Result<u64> {
+    const MPEG1_KBPS: [u64; 14] = [
+        32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320,
+    ];
+    const MPEG2_KBPS: [u64; 14] = [8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160];
+    const SAMPLE_RATES: [u64; 3] = [44_100, 48_000, 32_000];
+    let mut frame = [0u8; 48];
+    file.seek(SeekFrom::Start(start))?;
+    if file.read_exact(&mut frame).is_err() {
+        return Ok(0);
+    }
+    let version = (frame[1] >> 3) & 3;
+    let layer = (frame[1] >> 1) & 3;
+    if frame[0] != 0xFF || frame[1] & 0xE0 != 0xE0 || version == 1 || layer != 1 {
+        return Ok(0);
+    }
+    let mpeg1 = version == 3;
+    let kbps_table = if mpeg1 { MPEG1_KBPS } else { MPEG2_KBPS };
+    let kbps = usize::from(frame[2] >> 4)
+        .checked_sub(1)
+        .and_then(|index| kbps_table.get(index));
+    let sample_rate = SAMPLE_RATES.get(usize::from((frame[2] >> 2) & 3));
+    let (Some(kbps), Some(sample_rate)) = (kbps, sample_rate) else {
+        return Ok(0);
+    };
+    let mono = frame[3] >> 6 == 3;
+    let tag = 4 + match (mpeg1, mono) {
+        (true, false) => 32,
+        (true, true) | (false, false) => 17,
+        (false, true) => 9,
+    };
+    let is_info = matches!(&frame[tag..tag + 4], b"Info" | b"Xing");
+    let has_count = frame[tag + 7] & 1 != 0;
+    if !is_info || !has_count || frame[tag + 8..tag + 12] != [0; 4] {
+        return Ok(0);
+    }
+    let sample_rate = match version {
+        3 => *sample_rate,
+        2 => sample_rate / 2,
+        _ => sample_rate / 4,
+    };
+    let slots = if mpeg1 { 144 } else { 72 };
+    Ok(slots * kbps * 1000 / sample_rate + u64::from((frame[2] >> 1) & 1))
+}
+
 pub fn open_decoder(path: &str) -> Result<Decoder<Offset<MediaReader>>> {
     let file = File::open(path).with_context(|| format!("open {path}"))?;
     let file_len = file.metadata()?.len();
@@ -657,7 +702,8 @@ pub fn open_remote_decoder(
 }
 
 fn decoder_for(mut media: MediaReader, file_len: u64) -> Result<Decoder<Offset<MediaReader>>> {
-    let start = id3v2_len(&mut media, file_len)?;
+    let mut start = id3v2_len(&mut media, file_len)?;
+    start = (start + empty_info_frame_len(&mut media, start)?).min(file_len);
     let len = file_len - start;
     let reader = Offset::new(media, start, len)?;
     DecoderBuilder::new()
@@ -673,6 +719,21 @@ mod tests {
     use super::*;
     use lofty::TextEncoding;
     use lofty::id3::v2::ExtendedTextFrame;
+
+    #[test]
+    fn only_info_frames_without_a_frame_count_are_skipped() {
+        let mut data = vec![0u8; 2048];
+        data[..4].copy_from_slice(&[0xFF, 0xFB, 0xE0, 0x44]);
+        data[36..40].copy_from_slice(b"Info");
+        data[43] = 0x0F;
+        let skipped = |data: &[u8]| empty_info_frame_len(&mut io::Cursor::new(data), 0).unwrap();
+        assert_eq!(skipped(&data), 1044);
+        data[47] = 1;
+        assert_eq!(skipped(&data), 0);
+        data[47] = 0;
+        data[0] = 0;
+        assert_eq!(skipped(&data), 0);
+    }
 
     #[test]
     fn normalizes_omm_ids() {
