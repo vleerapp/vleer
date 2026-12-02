@@ -52,6 +52,24 @@ use crate::{
     updater::{UpdateStatus, Updater},
 };
 
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn trim_heap_periodically(cx: &mut App) {
+    let executor = cx.background_executor().clone();
+    cx.background_executor()
+        .spawn(async move {
+            let mut delay = Duration::from_secs(5);
+            loop {
+                executor.timer(delay).await;
+                unsafe { libc::malloc_trim(0) };
+                delay = Duration::from_secs(60);
+            }
+        })
+        .detach();
+}
+
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+fn trim_heap_periodically(_cx: &mut App) {}
+
 const UPDATE_CHECK_INTERVAL: Duration = Duration::from_secs(60 * 60);
 
 pub(crate) struct MainWindow {
@@ -531,6 +549,7 @@ pub async fn run() -> Result<()> {
             open_main_window(cx);
 
             Scanner::init(cx);
+            trim_heap_periodically(cx);
         });
 
     Ok(())

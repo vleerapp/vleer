@@ -99,6 +99,10 @@ pub fn bucket_size(size: f32) -> u32 {
     ((size.max(1.0) as u32).div_ceil(64)) * 64
 }
 
+pub fn device_size(layout: f32, scale: f32) -> u32 {
+    (layout * scale / RENDER_SCALE as f32).ceil() as u32
+}
+
 pub fn cover_uri(image_id: Option<&str>, fallback: ImageRequest) -> String {
     match image_id {
         Some(id) => format!("!image://{id}"),
@@ -137,8 +141,14 @@ fn decode_bytes(
     let decoded = match target {
         Some(size) => {
             let max = size.saturating_mul(RENDER_SCALE);
-            if decoded.width() > max || decoded.height() > max {
-                decoded.resize(max, max, FilterType::Triangle)
+            let (width, height) = (decoded.width(), decoded.height());
+            let short = width.min(height);
+            if short > max {
+                decoded.resize(
+                    (width * max).div_ceil(short),
+                    (height * max).div_ceil(short),
+                    FilterType::Triangle,
+                )
             } else {
                 decoded
             }
@@ -325,6 +335,19 @@ mod tests {
             (36 * RENDER_SCALE, 36 * RENDER_SCALE),
             "a 1024px cover rendered at 36px must not occupy a full atlas page"
         );
+    }
+
+    #[test]
+    fn decode_keeps_the_short_side_of_wide_covers() {
+        let image = decode_bytes(&jpeg(640, 360), Some(90), None).unwrap();
+        let size = image.size(0);
+        assert_eq!((size.width.0, size.height.0), (320, 180));
+    }
+
+    #[test]
+    fn device_size_decodes_to_screen_pixels() {
+        assert_eq!(device_size(256.0, 1.25) * RENDER_SCALE, 320);
+        assert_eq!(device_size(256.0, 2.0) * RENDER_SCALE, 512);
     }
 
     #[test]

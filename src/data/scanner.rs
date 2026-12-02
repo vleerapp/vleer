@@ -8,9 +8,8 @@ use notify_debouncer_full::{DebounceEventResult, Debouncer, RecommendedCache, ne
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 use std::time::{Instant, UNIX_EPOCH};
 use tracing::{debug, error, info, warn};
@@ -537,7 +536,7 @@ impl Scanner {
         let files_done = Arc::new(AtomicUsize::new(0));
 
         let (outcome_tx, mut outcome_rx) = futures::channel::mpsc::unbounded::<ReadOutcome>();
-        {
+        if !files.is_empty() {
             let files = files.clone();
             let state = existing_track_state.clone();
             let files_done = files_done.clone();
@@ -1056,6 +1055,7 @@ impl Scanner {
 fn walk_dir_fast(root: &Path, cancel_flag: &AtomicBool) -> Vec<PathBuf> {
     let mut files = Vec::new();
     let mut pending_dirs = vec![root.to_path_buf()];
+    let mut pool = None;
 
     while let Some(dir) = pending_dirs.pop() {
         if cancel_flag.load(Ordering::Acquire) {
@@ -1086,7 +1086,7 @@ fn walk_dir_fast(root: &Path, cancel_flag: &AtomicBool) -> Vec<PathBuf> {
             continue;
         }
 
-        let subdirs: Vec<PathBuf> = process_pool().install(|| {
+        let subdirs: Vec<PathBuf> = pool.get_or_insert_with(process_pool).install(|| {
             maybe_dirs
                 .into_par_iter()
                 .filter(|path| {
@@ -1102,18 +1102,24 @@ fn walk_dir_fast(root: &Path, cancel_flag: &AtomicBool) -> Vec<PathBuf> {
     files
 }
 
-fn process_pool() -> &'static rayon::ThreadPool {
-    static POOL: OnceLock<rayon::ThreadPool> = OnceLock::new();
-    POOL.get_or_init(|| {
-        let cores = std::thread::available_parallelism()
-            .map(|n| n.get())
-            .unwrap_or(8);
+fn process_pool() -> Arc<rayon::ThreadPool> {
+    static POOL: Mutex<Weak<rayon::ThreadPool>> = Mutex::new(Weak::new());
+    let mut slot = POOL.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(pool) = slot.upgrade() {
+        return pool;
+    }
+    let cores = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(8);
+    let pool = Arc::new(
         rayon::ThreadPoolBuilder::new()
             .num_threads(cores * 2)
             .thread_name(|i| format!("scan-io-{i}"))
             .build()
-            .expect("failed to build scan IO thread pool")
-    })
+            .expect("failed to build scan IO thread pool"),
+    );
+    *slot = Arc::downgrade(&pool);
+    pool
 }
 
 fn process_one_file(

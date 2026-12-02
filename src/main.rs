@@ -19,6 +19,7 @@ mod updater;
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 fn tune_allocator() {
     unsafe {
+        libc::mallopt(libc::M_ARENA_MAX, 4);
         libc::mallopt(libc::M_MMAP_THRESHOLD, 128 * 1024);
         libc::mallopt(libc::M_TRIM_THRESHOLD, 128 * 1024);
     }
