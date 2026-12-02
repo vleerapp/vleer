@@ -16,6 +16,7 @@ use crate::ui::components::icons::{self, LINK, icon};
 use crate::ui::components::input::{InputEvent, TextInput};
 use crate::ui::components::nav::open_missing_songs;
 use crate::ui::components::scrollbar::ScrollableElement;
+use crate::ui::components::select::Select;
 use crate::ui::components::slider::slider;
 use crate::ui::components::switch::Switch;
 use crate::ui::variables::Variables;
@@ -680,59 +681,55 @@ fn quality_picker(
     current: QualitySetting,
     apply: fn(&mut App, QualityChange),
 ) -> Div {
-    let formats =
-        flex_row()
-            .gap(px(variables.padding_8))
-            .children(QualitySetting::FORMATS.into_iter().map(|format| {
-                let label = if format == "original" {
-                    "Original".to_string()
-                } else {
-                    format.to_uppercase()
-                };
-                let selected = if format == "original" {
-                    current.is_original()
-                } else {
-                    current.format == format
-                };
-                Button::new(format!("{id}-format-{format}"))
-                    .variant(if selected {
-                        ButtonVariant::Active
-                    } else {
-                        ButtonVariant::Default
-                    })
-                    .child(label)
-                    .on_click(move |_event, _window, cx| {
-                        apply(
-                            cx,
-                            Box::new(move |quality| quality.format = format.to_string()),
-                        )
-                    })
-            }));
-    let bitrates = (!current.is_original()).then(|| {
-        flex_row()
-            .gap(px(variables.padding_8))
-            .children(QualitySetting::BITRATES.into_iter().map(|bitrate| {
-                Button::new(format!("{id}-bitrate-{bitrate}"))
-                    .variant(if current.bitrate == bitrate {
-                        ButtonVariant::Active
-                    } else {
-                        ButtonVariant::Default
-                    })
-                    .child(format!("{bitrate}"))
-                    .on_click(move |_event, _window, cx| {
-                        apply(cx, Box::new(move |quality| quality.bitrate = bitrate))
-                    })
-            }))
-    });
+    let format_label = |format: &str| {
+        if format == "original" {
+            "Original".to_string()
+        } else {
+            format.to_uppercase()
+        }
+    };
+    let selected_format = if current.is_original() {
+        "original"
+    } else {
+        current.format.as_str()
+    };
+    let bitrate = div()
+        .when(current.is_original(), |this| this.invisible())
+        .child(
+            Select::new(format!("{id}-bitrate"), format!("{} kbps", current.bitrate))
+                .options(QualitySetting::BITRATES.map(|bitrate| format!("{bitrate} kbps")))
+                .selected(
+                    QualitySetting::BITRATES
+                        .iter()
+                        .position(|bitrate| *bitrate == current.bitrate),
+                )
+                .on_change(move |index, _window, cx| {
+                    let bitrate = QualitySetting::BITRATES[index];
+                    apply(cx, Box::new(move |quality| quality.bitrate = bitrate))
+                }),
+        );
+    let format = Select::new(format!("{id}-format"), format_label(selected_format))
+        .options(QualitySetting::FORMATS.map(format_label))
+        .selected(
+            QualitySetting::FORMATS
+                .iter()
+                .position(|format| *format == selected_format),
+        )
+        .on_change(move |index, _window, cx| {
+            let format = QualitySetting::FORMATS[index];
+            apply(
+                cx,
+                Box::new(move |quality| quality.format = format.to_string()),
+            )
+        });
     setting(
         variables,
         title,
         description,
-        flex_col()
-            .items_end()
+        flex_row()
             .gap(px(variables.padding_8))
-            .child(formats)
-            .children(bitrates),
+            .child(bitrate)
+            .child(format),
     )
 }
 
@@ -1319,7 +1316,7 @@ impl SettingsView {
                             ))
                             .child(setting(
                                 variables,
-                                "Emphasize beats",
+                                "Transient emphasis",
                                 "Only react to sudden jumps in volume instead of following it smoothly",
                                 Switch::new("spectrum-emphasize-beats-switch", spectrum.emphasize_beats).on_change(
                                     move |value, _window, cx| {
@@ -1333,24 +1330,20 @@ impl SettingsView {
                                 variables,
                                 "Spectrum detail",
                                 "FFT size. Larger shows more bass detail but reacts slower",
-                                flex_row().gap(px(variables.padding_8)).children(
-                                    FftSize::ALL.into_iter().map(|size| {
-                                        Button::new(format!("fft-size-{}", size.samples()))
-                                            .variant(if size == spectrum.fft_size {
-                                                ButtonVariant::Active
-                                            } else {
-                                                ButtonVariant::Default
-                                            })
-                                            .child(size.samples().to_string())
-                                            .on_click(move |_event, _window, cx| {
-                                                cx.update_global::<Config, _>(|config, _cx| {
-                                                    config.set(|s| {
-                                                        s.appearance.spectrum.fft_size = size
-                                                    });
-                                                });
-                                            })
+                                Select::new("fft-size", spectrum.fft_size.label())
+                                    .width(240.0)
+                                    .options(FftSize::ALL.map(FftSize::label))
+                                    .selected(
+                                        FftSize::ALL
+                                            .iter()
+                                            .position(|size| *size == spectrum.fft_size),
+                                    )
+                                    .on_change(|index, _window, cx| {
+                                        let size = FftSize::ALL[index];
+                                        cx.update_global::<Config, _>(|config, _cx| {
+                                            config.set(|s| s.appearance.spectrum.fft_size = size);
+                                        });
                                     }),
-                                ),
                             ))
                     }),
             )
@@ -1371,38 +1364,40 @@ impl SettingsView {
     fn playback(&self, variables: &Variables, cx: &App) -> Div {
         let eq_enabled = cx.global::<Config>().get().playback.equalizer.enabled;
 
-        page(variables).child(
-            group(variables, "Equalizer").child(
-                related(variables)
-                    .child(setting(
-                        variables,
-                        "Enable equalizer",
-                        "Shape the sound with 10 adjustable bands",
-                        Switch::new("eq-enabled-switch", eq_enabled).on_change(
-                            move |value, _window, cx| {
-                                let (gains, q_values) =
-                                    cx.update_global::<Config, _>(|config, _cx| {
-                                        config.set(|s| s.playback.equalizer.enabled = value);
-                                        let eq = &config.get().playback.equalizer;
-                                        (eq.gains.clone(), eq.q_values.clone())
+        page(variables)
+            .child(self.quality_group(variables, cx))
+            .child(
+                group(variables, "Equalizer").child(
+                    related(variables)
+                        .child(setting(
+                            variables,
+                            "Enable equalizer",
+                            "Shape the sound with 10 adjustable bands",
+                            Switch::new("eq-enabled-switch", eq_enabled).on_change(
+                                move |value, _window, cx| {
+                                    let (gains, q_values) =
+                                        cx.update_global::<Config, _>(|config, _cx| {
+                                            config.set(|s| s.playback.equalizer.enabled = value);
+                                            let eq = &config.get().playback.equalizer;
+                                            (eq.gains.clone(), eq.q_values.clone())
+                                        });
+                                    cx.update_global::<Playback, _>(|playback, _cx| {
+                                        if value {
+                                            playback.apply_eq_settings(&gains, &q_values);
+                                        } else {
+                                            playback.set_eq_enabled(false);
+                                        }
                                     });
-                                cx.update_global::<Playback, _>(|playback, _cx| {
-                                    if value {
-                                        playback.apply_eq_settings(&gains, &q_values);
-                                    } else {
-                                        playback.set_eq_enabled(false);
-                                    }
-                                });
-                            },
-                        ),
-                    ))
-                    .child(EqSection {
-                        gain_inputs: self.gain_inputs.clone(),
-                        freq_inputs: self.freq_inputs.clone(),
-                        q_inputs: self.q_inputs.clone(),
-                    }),
-            ),
-        )
+                                },
+                            ),
+                        ))
+                        .child(EqSection {
+                            gain_inputs: self.gain_inputs.clone(),
+                            freq_inputs: self.freq_inputs.clone(),
+                            q_inputs: self.q_inputs.clone(),
+                        }),
+                ),
+            )
     }
 
     fn server_row(
@@ -1769,9 +1764,20 @@ impl SettingsView {
                 this.child(self.server_row(variables, &view, None, cx))
             });
 
-        page(variables)
-            .child(
-                group(variables, "OpenSubsonic").child(
+        let (count, bytes) = download_usage();
+        let usage = if count == 0 {
+            "Nothing downloaded yet".to_string()
+        } else {
+            format!(
+                "{count} song{} · {:.1} MB",
+                if count == 1 { "" } else { "s" },
+                bytes as f64 / 1_048_576.0
+            )
+        };
+
+        page(variables).child(
+            group(variables, "OpenSubsonic")
+                .child(
                     related(variables)
                         .child(setting(
                             variables,
@@ -1794,23 +1800,25 @@ impl SettingsView {
                                 }),
                         ))
                         .child(rows),
-                ),
-            )
-            .child(self.quality_group(variables, cx))
+                )
+                .child(setting(
+                    variables,
+                    "Downloads",
+                    usage,
+                    Button::new("remove-downloads")
+                        .variant(ButtonVariant::Default)
+                        .child("Remove all")
+                        .on_click(|_event, _window, cx| {
+                            let db = cx.global::<Database>().clone();
+                            cx.global::<DownloadManager>().clone().remove_all(&db);
+                            cx.set_global(LibraryDataChanged);
+                        }),
+                )),
+        )
     }
 
     fn quality_group(&self, variables: &Variables, cx: &App) -> Group {
         let servers = cx.global::<Config>().get().servers.clone();
-        let (count, bytes) = download_usage();
-        let usage = if count == 0 {
-            "Nothing downloaded yet".to_string()
-        } else {
-            format!(
-                "{count} song{} · {:.1} MB",
-                if count == 1 { "" } else { "s" },
-                bytes as f64 / 1_048_576.0
-            )
-        };
         group(variables, "Quality")
             .child(quality_picker(
                 variables,
@@ -1835,19 +1843,6 @@ impl SettingsView {
                         config.set(|s| change(&mut s.servers.download))
                     })
                 },
-            ))
-            .child(setting(
-                variables,
-                "Downloads",
-                usage,
-                Button::new("remove-downloads")
-                    .variant(ButtonVariant::Default)
-                    .child("Remove all")
-                    .on_click(|_event, _window, cx| {
-                        let db = cx.global::<Database>().clone();
-                        cx.global::<DownloadManager>().clone().remove_all(&db);
-                        cx.set_global(LibraryDataChanged);
-                    }),
             ))
     }
 
