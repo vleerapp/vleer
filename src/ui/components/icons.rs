@@ -40,10 +40,139 @@ pub const PLAY_NEXT: &str = "!bundled:icons/play-next.svg";
 pub const PLAY_LAST: &str = "!bundled:icons/play-last.svg";
 pub const DOTS: &str = "!bundled:icons/dots.svg";
 pub const LINK: &str = "!bundled:icons/link.svg";
+pub const REMOTE: &str = "!bundled:icons/remote.svg";
+pub const DOWNLOAD: &str = "!bundled:icons/download.svg";
+pub const UPLOAD: &str = "!bundled:icons/upload.svg";
+pub const DOWNLOAD_OFF: &str = "!bundled:icons/download-off.svg";
+pub const DOWNLOADED: &str = "!bundled:icons/downloaded.svg";
+pub const LOCAL: &str = "!bundled:icons/local.svg";
 
+use gpui::prelude::FluentBuilder;
 use gpui::*;
 
+use crate::data::models::{Origin, SourceState};
 use crate::ui::variables::Variables;
+
+struct TooltipText(SharedString);
+
+impl Render for TooltipText {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let variables = cx.global::<Variables>();
+        div()
+            .font_family("Feature Mono")
+            .text_size(px(14.0))
+            .max_w(px(320.0))
+            .px(px(variables.padding_8))
+            .py(px(variables.padding_8 / 2.0))
+            .bg(variables.element)
+            .border_1()
+            .border_color(variables.border)
+            .text_color(variables.text)
+            .child(self.0.clone())
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum SourceStyle {
+    IconOnly,
+    LabelOnly,
+    IconAndLabel,
+}
+
+pub fn source_suffix(
+    id: impl Into<SharedString>,
+    origin: &Origin,
+    variables: &Variables,
+    style: SourceStyle,
+) -> Option<Div> {
+    if !origin.visible() {
+        return None;
+    }
+    Some(
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(variables.padding_8))
+            .flex_shrink_0()
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .text_color(variables.text_secondary)
+                    .child("\u{00B7}"),
+            )
+            .child(source_marker(id, origin, variables, style)),
+    )
+}
+
+fn state_icon(origin: &Origin) -> Option<&'static str> {
+    if let Some(hosts) = &origin.hosts {
+        return Some(if hosts.is_empty() { LOCAL } else { REMOTE });
+    }
+    if origin.streamed > 0 {
+        Some(REMOTE)
+    } else if origin.downloaded > 0 {
+        Some(DOWNLOADED)
+    } else if origin.local > 0 || origin.has_local_files {
+        Some(LOCAL)
+    } else {
+        None
+    }
+}
+
+pub fn source_marker(
+    id: impl Into<SharedString>,
+    origin: &Origin,
+    variables: &Variables,
+    style: SourceStyle,
+) -> Stateful<Div> {
+    let marker = div().id(ElementId::Name(id.into())).flex_shrink_0();
+    if !origin.visible() {
+        return marker;
+    }
+    let label = if style != SourceStyle::IconOnly {
+        origin.label()
+    } else {
+        None
+    };
+    let icon_path = if style != SourceStyle::LabelOnly {
+        state_icon(origin)
+    } else {
+        None
+    };
+    if label.is_none() && icon_path.is_none() {
+        return marker;
+    }
+    let color = match origin.state {
+        SourceState::OnDevice | SourceState::Remote => variables.text_secondary,
+        SourceState::Unavailable => variables.warning,
+    };
+    let origin = origin.clone();
+    marker
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(4.0))
+        .flex_shrink_0()
+        .text_color(color)
+        .when_some(icon_path, |this, path| {
+            this.child(icon(path).text_color(color))
+        })
+        .when_some(label, |this, label| {
+            this.child(
+                div()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .child(label),
+            )
+        })
+        .tooltip(move |_window, cx| {
+            let text: SharedString = origin.describe().into();
+            cx.new(|_| TooltipText(text)).into()
+        })
+}
 
 #[derive(IntoElement)]
 pub struct Icon {

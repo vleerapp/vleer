@@ -41,6 +41,7 @@ pub struct Button {
     hover_color: Option<Rgba>,
     bg_color: Option<Rgba>,
     variant: Option<ButtonVariant>,
+    disabled: bool,
 }
 
 impl Button {
@@ -60,7 +61,13 @@ impl Button {
             hover_color: None,
             bg_color: None,
             variant: None,
+            disabled: false,
         }
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
     }
 
     pub fn variant(mut self, variant: ButtonVariant) -> Self {
@@ -119,12 +126,15 @@ impl RenderOnce for Button {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let variables = cx.global::<Variables>();
         let filled = self.variant.map(|variant| variant.colors(variables));
+        let disabled = self.disabled;
         let color = match filled {
             Some((_, _, text)) => text,
+            None if disabled => variables.text_muted,
             None => self.color.unwrap_or(variables.text_secondary),
         };
         let hover_color = match filled {
             Some((_, _, text)) => text,
+            None if disabled => variables.text_muted,
             None => self.hover_color.unwrap_or(variables.text),
         };
         let group_id = self.group_id.clone();
@@ -137,7 +147,7 @@ impl RenderOnce for Button {
 
         self.base
             .id(self.id)
-            .cursor_pointer()
+            .when(!disabled, |this| this.cursor_pointer())
             .group(self.group_id.clone())
             .text_color(color)
             .map(|this| match filled {
@@ -159,7 +169,7 @@ impl RenderOnce for Button {
                     .when_some(self.bg_color, |this, bg| this.bg(bg)),
             })
             .group_hover_style(self.group_id, |s| s.text_color(hover_color))
-            .when_some(self.on_click, |this, on_click| {
+            .when_some(self.on_click.filter(|_| !disabled), |this, on_click| {
                 this.on_click(move |event, window, cx| {
                     on_click(event, window, cx);
                 })

@@ -150,44 +150,43 @@ pub fn sync_with_client(
     } else {
         None
     };
-    if client.info.supports("juuzSync") {
-        if !force
-            && let Some(seq) = delta_seq(server.sync_marker.as_deref())
-            && server.sync_marker.as_deref() == Some(delta_stamp(seq, &local).as_str())
-        {
-            report(SyncProgress {
-                stage: "Downloading changes",
-                songs: 0,
-                total: None,
-                ratio: None,
-            });
-            let mut delta = client.juuz_sync(seq)?;
-            if delta.token == seq {
-                return Ok(None);
-            }
-            let songs = delta.songs.len();
-            report(SyncProgress {
-                stage: "Matching songs",
-                songs,
-                total: Some(songs),
-                ratio: Some(0.88),
-            });
-            if let Some(local) = &local {
-                fill_audio_hashes(local, &mut delta.songs);
-            }
-            report(SyncProgress {
-                stage: "Saving",
-                songs,
-                total: Some(songs),
-                ratio: Some(0.94),
-            });
-            let mut stats = db.apply_server_listing(&server.id, &delta.songs, false, None, None)?;
-            stats.removed += db.apply_server_deletions(&server.id, &delta.deleted)?;
-            db.set_server_sync_marker(&server.id, &delta_stamp(delta.token, &local))?;
-            db.merge_local_with_server_copies()?;
-            db.rebuild_search_index();
-            return Ok(Some(stats));
+    if client.info.supports("juuzSync")
+        && !force
+        && let Some(seq) = delta_seq(server.sync_marker.as_deref())
+        && server.sync_marker.as_deref() == Some(delta_stamp(seq, &local).as_str())
+    {
+        report(SyncProgress {
+            stage: "Downloading changes",
+            songs: 0,
+            total: None,
+            ratio: None,
+        });
+        let mut delta = client.juuz_sync(seq)?;
+        if delta.token == seq {
+            return Ok(None);
         }
+        let songs = delta.songs.len();
+        report(SyncProgress {
+            stage: "Matching songs",
+            songs,
+            total: Some(songs),
+            ratio: Some(0.88),
+        });
+        if let Some(local) = &local {
+            fill_audio_hashes(local, &mut delta.songs);
+        }
+        report(SyncProgress {
+            stage: "Saving",
+            songs,
+            total: Some(songs),
+            ratio: Some(0.94),
+        });
+        let mut stats = db.apply_server_listing(&server.id, &delta.songs, false, None, None)?;
+        stats.removed += db.apply_server_deletions(&server.id, &delta.deleted)?;
+        db.set_server_sync_marker(&server.id, &delta_stamp(delta.token, &local))?;
+        db.merge_local_with_server_copies()?;
+        db.rebuild_search_index();
+        return Ok(Some(stats));
     }
     let before = client.change_marker();
     let stamp = |marker: &Marker| match (marker, &local) {

@@ -1,4 +1,5 @@
 use crate::ui::assets::{ImageRequest, cover_uri};
+use crate::ui::components::icons::{SourceStyle, source_suffix};
 use crate::ui::components::nav::{ArtistLine, open_album};
 use gpui::prelude::FluentBuilder;
 use gpui::*;
@@ -11,7 +12,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use crate::{
-    data::{config::Config, images::priority, models::Cuid},
+    data::{config::Config, db::Database, images::priority, models::Cuid},
     media::{
         playback::Playback,
         queue::{Queue, RepeatMode},
@@ -517,6 +518,9 @@ impl Render for Player {
             if let Some((title, artist, cover_uri, album_id, artist_ranges)) = current_song {
                 let ctx_menu = self.context_menu.clone();
                 let song_id = cx.global::<Queue>().get_current_song_id();
+                let origin = song_id
+                    .as_ref()
+                    .map(|id| cx.global::<Database>().song_origin(id));
 
                 flex_row()
                     .gap(px(variables.padding_8))
@@ -542,7 +546,6 @@ impl Render for Player {
                     )
                     .child(
                         flex_col()
-                            .gap(px(2.0))
                             .min_w_0()
                             .child(
                                 div()
@@ -563,17 +566,31 @@ impl Render for Player {
                                     .child(title),
                             )
                             .child(
-                                div()
+                                flex_row()
                                     .id("player-artist-line")
                                     .w_full()
-                                    .whitespace_nowrap()
-                                    .text_ellipsis()
-                                    .text_color(variables.text_secondary)
-                                    .child(ArtistLine::new(
-                                        "player-artist-line-text",
-                                        artist,
-                                        artist_ranges,
-                                    )),
+                                    .items_center()
+                                    .gap(px(variables.padding_8))
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .whitespace_nowrap()
+                                            .text_ellipsis()
+                                            .text_color(variables.text_secondary)
+                                            .child(ArtistLine::new(
+                                                "player-artist-line-text",
+                                                artist,
+                                                artist_ranges,
+                                            )),
+                                    )
+                                    .children(origin.and_then(|origin| {
+                                        source_suffix(
+                                            "player-source",
+                                            &origin,
+                                            variables,
+                                            SourceStyle::IconOnly,
+                                        )
+                                    })),
                             ),
                     )
                     .into_any_element()
@@ -584,7 +601,6 @@ impl Render for Player {
                     .child(div().size(px(36.0)).bg(variables.border).into_any_element())
                     .child(
                         flex_col()
-                            .gap(px(2.0))
                             .min_w_0()
                             .child(
                                 div()

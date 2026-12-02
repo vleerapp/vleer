@@ -6,12 +6,13 @@ use gpui::*;
 
 use crate::data::config::Config;
 use crate::data::db::Database;
-use crate::data::models::{Cuid, Song};
+use crate::data::models::{Cuid, Origin, Song};
 use crate::media::playback::Playback;
 use crate::media::queue::Queue;
+use crate::ui::components::button::Button;
 use crate::ui::components::context_menu::{ContextMenu, QueueChanged, song_context_menu_items};
 use crate::ui::components::div::{flex_col, flex_row};
-use crate::ui::components::icons::{self, icon};
+use crate::ui::components::icons::{self, SourceStyle, icon, source_marker};
 use crate::ui::components::scrollbar::{Scrollbar, ScrollbarAxis, ScrollbarHandle};
 use crate::ui::components::song_table::display_source;
 use crate::ui::variables::Variables;
@@ -225,6 +226,7 @@ struct RowState<'a> {
     is_current: bool,
     spectrum: [f32; 4],
     visualizer_enabled: bool,
+    origin: Origin,
 }
 
 fn render_row(
@@ -241,6 +243,7 @@ fn render_row(
         is_current,
         spectrum,
         visualizer_enabled,
+        origin,
     } = state;
     let song = song.clone();
     let variables = *variables;
@@ -279,6 +282,7 @@ fn render_row(
                 .relative()
                 .top(px(shift))
                 .w_full()
+                .items_center()
                 .id(ElementId::Name(
                     format!("queue-item-{}", display_idx).into(),
                 ))
@@ -388,27 +392,27 @@ fn render_row(
                         )
                         .child(div().flex_1()),
                 )
+                .child(source_marker(
+                    format!("queue-item-{display_idx}-source"),
+                    &origin,
+                    &variables,
+                    SourceStyle::IconOnly,
+                ))
                 .child(
                     div()
                         .invisible()
                         .group_hover_style("queue-item", |s| s.visible())
                         .flex_shrink_0()
                         .child(
-                            div()
-                                .p(px(4.0))
+                            Button::new(format!("queue-remove-{display_idx}"))
+                                .icon(icons::X)
                                 .hover_style(|s| s.bg(variables.element_hover))
-                                .cursor_pointer()
                                 .on_mouse_down(MouseButton::Left, move |_event, _window, cx| {
                                     cx.update_global::<Queue, _>(|q, _| {
                                         q.remove_at_display(display_idx);
                                     });
                                     cx.set_global(QueueChanged);
-                                })
-                                .child(
-                                    icon(icons::X)
-                                        .size(px(14.0))
-                                        .text_color(variables.text_secondary),
-                                ),
+                                }),
                         ),
                 ),
         )
@@ -622,6 +626,9 @@ impl Render for QueuePane {
                                                         is_current,
                                                         spectrum,
                                                         visualizer_enabled,
+                                                        origin: cx
+                                                            .global::<Database>()
+                                                            .song_origin(&song.id),
                                                     },
                                                     &variables,
                                                     context_menu.clone(),

@@ -4,13 +4,14 @@ use crate::{
     data::{db::Database, models::RecentItem},
     ui::{
         components::{
+            button::Button,
             card::{CARD_GRID_GAP, Card, card_columns, card_spacer, content_width},
             context_menu::{
                 ContextMenu, HomeDataChanged, LibraryDataChanged, album_context_menu_items,
                 song_context_menu_items,
             },
             div::{flex_col, flex_row},
-            icons::{self, icon},
+            icons,
             nav::open_album,
             scrollbar::ScrollableElement,
             song_table::format_artist_line,
@@ -382,54 +383,22 @@ impl Render for HomeView {
                     .child(
                         flex_row()
                             .id("recently-played-arrows")
-                            .gap(px(variables.padding_8))
+                            .m(px(-8.0))
                             .child(
-                                icon(icons::ARROW_LEFT)
-                                    .when(can_scroll_recently_played_left, |this| {
-                                        this.cursor_pointer()
-                                    })
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(|this, _event, _window, cx| {
-                                            this.scroll_recently_played_left(cx);
-                                        }),
-                                    )
-                                    .text_color(if can_scroll_recently_played_left {
-                                        variables.text_secondary
-                                    } else {
-                                        variables.text_muted
-                                    })
-                                    .hover_style(|this| {
-                                        if can_scroll_recently_played_left {
-                                            this.text_color(variables.text)
-                                        } else {
-                                            this
-                                        }
-                                    }),
+                                Button::new("recently-played-left")
+                                    .icon(icons::ARROW_LEFT)
+                                    .disabled(!can_scroll_recently_played_left)
+                                    .on_click(cx.listener(|this, _event, _window, cx| {
+                                        this.scroll_recently_played_left(cx);
+                                    })),
                             )
                             .child(
-                                icon(icons::ARROW_RIGHT)
-                                    .when(can_scroll_recently_played_right, |this| {
-                                        this.cursor_pointer()
-                                    })
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(|this, _event, _window, cx| {
-                                            this.scroll_recently_played_right(cx);
-                                        }),
-                                    )
-                                    .text_color(if can_scroll_recently_played_right {
-                                        variables.text_secondary
-                                    } else {
-                                        variables.text_muted
-                                    })
-                                    .hover_style(|this| {
-                                        if can_scroll_recently_played_right {
-                                            this.text_color(variables.text)
-                                        } else {
-                                            this
-                                        }
-                                    }),
+                                Button::new("recently-played-right")
+                                    .icon(icons::ARROW_RIGHT)
+                                    .disabled(!can_scroll_recently_played_right)
+                                    .on_click(cx.listener(|this, _event, _window, cx| {
+                                        this.scroll_recently_played_right(cx);
+                                    })),
                             ),
                     )
                     .items_center()
@@ -437,18 +406,6 @@ impl Render for HomeView {
             )
             .child(recently_played_content)
             .gap(px(variables.padding_16));
-
-        let left_arrow_color = if can_scroll_recently_added_left {
-            variables.text_secondary
-        } else {
-            variables.text_muted
-        };
-
-        let right_arrow_color = if can_scroll_recently_added_right {
-            variables.text_secondary
-        } else {
-            variables.text_muted
-        };
 
         let recently_added = flex_col()
             .id("recently-added-section")
@@ -470,46 +427,22 @@ impl Render for HomeView {
                     .child(
                         flex_row()
                             .id("recently-added-arrows")
-                            .gap(px(variables.padding_8))
+                            .m(px(-8.0))
                             .child(
-                                icon(icons::ARROW_LEFT)
-                                    .when(can_scroll_recently_added_left, |this| {
-                                        this.cursor_pointer()
-                                    })
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(|this, _event, _window, cx| {
-                                            this.scroll_recently_added_left(cx);
-                                        }),
-                                    )
-                                    .text_color(left_arrow_color)
-                                    .hover_style(|this| {
-                                        if can_scroll_recently_added_left {
-                                            this.text_color(variables.text)
-                                        } else {
-                                            this
-                                        }
-                                    }),
+                                Button::new("recently-added-left")
+                                    .icon(icons::ARROW_LEFT)
+                                    .disabled(!can_scroll_recently_added_left)
+                                    .on_click(cx.listener(|this, _event, _window, cx| {
+                                        this.scroll_recently_added_left(cx);
+                                    })),
                             )
                             .child(
-                                icon(icons::ARROW_RIGHT)
-                                    .when(can_scroll_recently_added_right, |this| {
-                                        this.cursor_pointer()
-                                    })
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(|this, _event, _window, cx| {
-                                            this.scroll_recently_added_right(cx);
-                                        }),
-                                    )
-                                    .text_color(right_arrow_color)
-                                    .hover_style(|this| {
-                                        if can_scroll_recently_added_right {
-                                            this.text_color(variables.text)
-                                        } else {
-                                            this
-                                        }
-                                    }),
+                                Button::new("recently-added-right")
+                                    .icon(icons::ARROW_RIGHT)
+                                    .disabled(!can_scroll_recently_added_right)
+                                    .on_click(cx.listener(|this, _event, _window, cx| {
+                                        this.scroll_recently_added_right(cx);
+                                    })),
                             ),
                     )
                     .items_center()
