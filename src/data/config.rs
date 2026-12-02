@@ -288,6 +288,40 @@ impl Default for UpdatesSettings {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QualitySetting {
+    #[serde(default = "defaults::quality_format")]
+    pub format: String,
+    #[serde(default = "defaults::quality_bitrate")]
+    pub bitrate: u32,
+}
+
+impl Default for QualitySetting {
+    fn default() -> Self {
+        Self {
+            format: defaults::quality_format(),
+            bitrate: defaults::quality_bitrate(),
+        }
+    }
+}
+
+impl QualitySetting {
+    pub const FORMATS: [&'static str; 4] = ["original", "aac", "mp3", "opus"];
+    pub const BITRATES: [u32; 5] = [96, 128, 192, 256, 320];
+
+    pub fn is_original(&self) -> bool {
+        self.format == "original" || !Self::FORMATS.contains(&self.format.as_str())
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ServerSettings {
+    #[serde(default)]
+    pub stream: QualitySetting,
+    #[serde(default)]
+    pub download: QualitySetting,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SettingsConfig {
     #[serde(default = "defaults::version")]
@@ -301,6 +335,8 @@ pub struct SettingsConfig {
     #[serde(default)]
     pub playback: PlaybackSettings,
     #[serde(default)]
+    pub servers: ServerSettings,
+    #[serde(default)]
     pub privacy: PrivacySettings,
     #[serde(default)]
     pub integrations: IntegrationsSettings,
@@ -309,6 +345,12 @@ pub struct SettingsConfig {
 }
 
 mod defaults {
+    pub fn quality_format() -> String {
+        "original".to_string()
+    }
+    pub fn quality_bitrate() -> u32 {
+        192
+    }
     pub fn version() -> u32 {
         2
     }
@@ -343,6 +385,7 @@ impl Default for SettingsConfig {
             library: LibrarySettings::default(),
             appearance: AppearanceSettings::default(),
             playback: PlaybackSettings::default(),
+            servers: ServerSettings::default(),
             privacy: PrivacySettings::default(),
             integrations: IntegrationsSettings::default(),
             updates: UpdatesSettings::default(),
@@ -406,6 +449,7 @@ impl From<LegacyConfig> for SettingsConfig {
                 volume: legacy.audio.volume,
                 equalizer: legacy.equalizer,
             },
+            servers: ServerSettings::default(),
             privacy: PrivacySettings {
                 telemetry: legacy.telemetry,
             },
