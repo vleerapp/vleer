@@ -1,5 +1,6 @@
 pub mod config;
 pub mod db;
+pub mod downloads;
 pub mod fingerprint;
 pub mod ids;
 pub mod images;
@@ -11,4 +12,7 @@ pub mod models;
 pub mod omm;
 pub mod scanner;
 pub mod search;
+pub mod streaming;
+pub mod subsonic;
+pub mod sync;
 pub mod telemetry;

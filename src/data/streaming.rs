@@ -1,0 +1,827 @@
+use crate::data::config::QualitySetting;
+use crate::data::db::Database;
+use crate::data::models::{Cuid, RemoteChoice};
+use crate::data::subsonic::{AuthKind, Client, ServerInfo};
+use crate::data::sync::load_secret;
+use anyhow::{Context, Result, anyhow, bail};
+use parking_lot::{Condvar, Mutex};
+use std::collections::HashMap;
+use std::fs::{File, OpenOptions};
+use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::path::PathBuf;
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
+use tracing::{debug, warn};
+
+const BLOCK: u64 = 256 * 1024;
+const FIRST_CHUNK_BLOCKS: u64 = 1;
+const CHUNK_BLOCKS: u64 = 4;
+const READ_TIMEOUT: Duration = Duration::from_secs(10);
+const RETRIES: u32 = 3;
+const LOSSLESS: [&str; 7] = ["flac", "alac", "wav", "aiff", "ape", "wavpack", "musepack"];
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StreamQuality {
+    pub format: String,
+    pub bitrate: u32,
+}
+
+struct State {
+    have: Vec<bool>,
+    wanted: usize,
+    failed: Option<String>,
+    closed: bool,
+}
+
+type CompleteHook = Box<dyn FnOnce(PathBuf) + Send>;
+
+struct Shared {
+    path: PathBuf,
+    file: Mutex<File>,
+    len: u64,
+    state: Mutex<State>,
+    cv: Condvar,
+    hook: Mutex<Option<CompleteHook>>,
+}
+
+impl Shared {
+    fn finished(self: &Arc<Self>) {
+        if !self.state.lock().have.iter().all(|have| *have) {
+            return;
+        }
+        if let Some(hook) = self.hook.lock().take() {
+            let keep = self.clone();
+            std::thread::spawn(move || {
+                hook(keep.path.clone());
+                drop(keep);
+            });
+        }
+    }
+
+    fn fail(&self, message: String) {
+        self.state.lock().failed = Some(message);
+        self.cv.notify_all();
+    }
+
+    fn write_at(&self, offset: u64, data: &[u8], covered_from: u64) -> Result<usize> {
+        {
+            let mut file = self.file.lock();
+            file.seek(SeekFrom::Start(offset))?;
+            file.write_all(data)?;
+        }
+        let end = offset + data.len() as u64;
+        let mut state = self.state.lock();
+        let mut marked = 0;
+        for block in 0..state.have.len() {
+            let from = block as u64 * BLOCK;
+            let to = (from + BLOCK).min(self.len);
+            if !state.have[block] && from >= covered_from && to <= end {
+                state.have[block] = true;
+                marked += 1;
+            }
+        }
+        drop(state);
+        self.cv.notify_all();
+        Ok(marked)
+    }
+}
+
+impl Drop for Shared {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+pub struct RemoteReader {
+    shared: Arc<Shared>,
+    pos: u64,
+}
+
+impl RemoteReader {
+    pub fn len(&self) -> u64 {
+        self.shared.len
+    }
+
+    pub fn handle(&self) -> RemoteHandle {
+        RemoteHandle {
+            shared: self.shared.clone(),
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct RemoteHandle {
+    shared: Arc<Shared>,
+}
+
+impl RemoteHandle {
+    pub fn on_complete(&self, hook: impl FnOnce(PathBuf) + Send + 'static) {
+        *self.shared.hook.lock() = Some(Box::new(hook));
+        self.shared.finished();
+    }
+
+    pub fn prefetch(&self, ratio: f32, timeout: Duration) {
+        const BEHIND_BLOCKS: usize = 1;
+        const AHEAD_BLOCKS: usize = 3;
+        let len = self.shared.len;
+        let byte = (len as f64 * ratio.clamp(0.0, 1.0) as f64) as u64;
+        let mut state = self.shared.state.lock();
+        let blocks = state.have.len();
+        if blocks == 0 {
+            return;
+        }
+        let estimate = ((byte / BLOCK) as usize).min(blocks - 1);
+        let first = estimate.saturating_sub(BEHIND_BLOCKS);
+        let wanted = first..(estimate + AHEAD_BLOCKS).min(blocks);
+        state.wanted = first;
+        self.shared.cv.notify_all();
+        let deadline = Instant::now() + timeout;
+        while !wanted.clone().all(|block| state.have[block]) {
+            if state.failed.is_some() || state.closed {
+                return;
+            }
+            if self.shared.cv.wait_until(&mut state, deadline).timed_out() {
+                return;
+            }
+        }
+    }
+}
+
+impl Drop for RemoteReader {
+    fn drop(&mut self) {
+        self.shared.state.lock().closed = true;
+        self.shared.cv.notify_all();
+    }
+}
+
+impl Read for RemoteReader {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if buf.is_empty() || self.pos >= self.shared.len {
+            return Ok(0);
+        }
+        let block = (self.pos / BLOCK) as usize;
+        let readable_end = {
+            let mut state = self.shared.state.lock();
+            let deadline = Instant::now() + READ_TIMEOUT;
+            let wait_start = Instant::now();
+            loop {
+                if state.have[block] {
+                    break;
+                }
+                if let Some(message) = &state.failed {
+                    return Err(io::Error::other(message.clone()));
+                }
+                if state.closed {
+                    return Err(io::Error::other("the stream was closed"));
+                }
+                state.wanted = block;
+                self.shared.cv.notify_all();
+                if self.shared.cv.wait_until(&mut state, deadline).timed_out() && !state.have[block]
+                {
+                    return Err(io::ErrorKind::TimedOut.into());
+                }
+            }
+            let waited = wait_start.elapsed();
+            if waited > Duration::from_millis(50) {
+                debug!("remote read of block {block} waited {waited:?}");
+            }
+            let mut last = block;
+            while last + 1 < state.have.len() && state.have[last + 1] {
+                last += 1;
+            }
+            ((last as u64 + 1) * BLOCK).min(self.shared.len)
+        };
+        let wanted = (buf.len() as u64).min(readable_end - self.pos) as usize;
+        let mut file = self.shared.file.lock();
+        file.seek(SeekFrom::Start(self.pos))?;
+        let got = file.read(&mut buf[..wanted])?;
+        self.pos += got as u64;
+        Ok(got)
+    }
+}
+
+impl Seek for RemoteReader {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        let target = match to {
+            SeekFrom::Start(offset) => offset as i128,
+            SeekFrom::End(offset) => self.shared.len as i128 + offset as i128,
+            SeekFrom::Current(offset) => self.pos as i128 + offset as i128,
+        };
+        if target < 0 {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        self.pos = (target as u64).min(self.shared.len);
+        let mut state = self.shared.state.lock();
+        state.wanted = (self.pos / BLOCK) as usize;
+        drop(state);
+        self.shared.cv.notify_all();
+        debug!("remote seek to {}", self.pos);
+        Ok(self.pos)
+    }
+}
+
+fn cache_dir() -> Result<PathBuf> {
+    let dir = dirs::cache_dir()
+        .context("no cache directory")?
+        .join("vleer")
+        .join("stream");
+    std::fs::create_dir_all(&dir)?;
+    Ok(dir)
+}
+
+pub fn sweep_cache() {
+    let Ok(dir) = cache_dir() else {
+        return;
+    };
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        if entry.path().extension().is_some_and(|ext| ext == "part") {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
+fn pump(shared: &Shared, reader: &mut dyn Read, mut skip: u64, mut pos: u64) -> Result<usize> {
+    let run_start = pos;
+    let mut marked = 0;
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        if shared.state.lock().closed {
+            return Ok(marked);
+        }
+        let n = reader
+            .read(&mut buf)
+            .map_err(|_| anyhow!("the stream was interrupted"))?;
+        if n == 0 {
+            return Ok(marked);
+        }
+        if skip > 0 {
+            let skipped = skip.min(n as u64) as usize;
+            skip -= skipped as u64;
+            if skipped == n {
+                continue;
+            }
+            marked += shared.write_at(pos, &buf[skipped..n], run_start)?;
+            pos += (n - skipped) as u64;
+            continue;
+        }
+        marked += shared.write_at(pos, &buf[..n], run_start)?;
+        pos += n as u64;
+    }
+}
+
+fn fetch_loop(
+    shared: Arc<Shared>,
+    client: Client,
+    remote_id: String,
+    quality: Option<StreamQuality>,
+) {
+    let mut failures = 0u32;
+    loop {
+        let missing = {
+            let state = shared.state.lock();
+            if state.closed {
+                return;
+            }
+            let count = state.have.len();
+            let from = state.wanted.min(count.saturating_sub(1));
+            (from..count).chain(0..from).find(|b| !state.have[*b])
+        };
+        let Some(block) = missing else {
+            shared.finished();
+            return;
+        };
+        let start = block as u64 * BLOCK;
+        let end = (start + CHUNK_BLOCKS * BLOCK).min(shared.len) - 1;
+        let fetch_start = Instant::now();
+        let transcode = quality
+            .as_ref()
+            .map(|quality| (quality.format.as_str(), quality.bitrate));
+        let outcome = client
+            .stream_open(&remote_id, Some((start, end)), transcode)
+            .and_then(|mut response| {
+                if response.total != shared.len {
+                    bail!("the server changed the length of the song while streaming");
+                }
+                let skip = if response.ranged { 0 } else { start };
+                pump(&shared, &mut response.reader, skip, start)
+            });
+        if shared.state.lock().closed {
+            return;
+        }
+        match outcome {
+            Ok(marked) if marked > 0 => {
+                debug!("fetched block {block} in {:?}", fetch_start.elapsed());
+                failures = 0;
+            }
+            other => {
+                failures += 1;
+                let message = other.err().map_or_else(
+                    || "the server returned too little audio".to_string(),
+                    |e| e.to_string(),
+                );
+                if failures >= RETRIES {
+                    warn!("stream of {remote_id} failed: {message}");
+                    shared.fail(message);
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(400 * failures as u64));
+            }
+        }
+    }
+}
+
+pub fn start_stream(
+    client: Client,
+    remote_id: &str,
+    quality: Option<StreamQuality>,
+) -> Result<RemoteReader> {
+    let transcode = quality
+        .as_ref()
+        .map(|quality| (quality.format.as_str(), quality.bitrate));
+    let started = Instant::now();
+    let mut response = client.stream_open(
+        remote_id,
+        Some((0, BLOCK * FIRST_CHUNK_BLOCKS - 1)),
+        transcode,
+    )?;
+    let total = response.total;
+    if total == 0 {
+        bail!("the server sent no audio");
+    }
+    let path = cache_dir()?.join(format!("{}.part", Cuid::new()));
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(&path)?;
+    file.set_len(total)?;
+    let blocks = total.div_ceil(BLOCK) as usize;
+    let shared = Arc::new(Shared {
+        path,
+        file: Mutex::new(file),
+        len: total,
+        state: Mutex::new(State {
+            have: vec![false; blocks],
+            wanted: 0,
+            failed: None,
+            closed: false,
+        }),
+        cv: Condvar::new(),
+        hook: Mutex::new(None),
+    });
+    let target = (BLOCK * FIRST_CHUNK_BLOCKS).min(total);
+    let mut pos = 0u64;
+    {
+        let mut buf = vec![0u8; 64 * 1024];
+        while pos < target {
+            let want = (target - pos).min(buf.len() as u64) as usize;
+            let n = response
+                .reader
+                .read(&mut buf[..want])
+                .map_err(|_| anyhow!("the stream was interrupted"))?;
+            if n == 0 {
+                break;
+            }
+            shared.write_at(pos, &buf[..n], 0)?;
+            pos += n as u64;
+        }
+    }
+    debug!(
+        "first {pos} stream bytes of {remote_id} arrived in {:?}",
+        started.elapsed()
+    );
+    let complete = shared.state.lock().have.iter().all(|have| *have);
+    if !complete {
+        let worker = shared.clone();
+        let remote_id = remote_id.to_string();
+        if response.ranged {
+            std::thread::Builder::new()
+                .name("stream-fetch".into())
+                .spawn(move || fetch_loop(worker, client, remote_id, quality))
+                .context("could not start the stream")?;
+        } else {
+            std::thread::Builder::new()
+                .name("stream-fill".into())
+                .spawn(move || {
+                    let result = pump(&worker, &mut response.reader, 0, pos);
+                    let complete = worker.state.lock().have.iter().all(|have| *have);
+                    if complete {
+                        worker.finished();
+                    } else {
+                        let message = result.err().map_or_else(
+                            || "the stream ended early".to_string(),
+                            |e| e.to_string(),
+                        );
+                        worker.fail(message);
+                    }
+                })
+                .context("could not start the stream")?;
+        }
+    }
+    Ok(RemoteReader { shared, pos: 0 })
+}
+
+pub fn quality_for(
+    setting: &QualitySetting,
+    format: Option<&str>,
+    bitrate: Option<i32>,
+) -> Option<StreamQuality> {
+    if setting.is_original() {
+        return None;
+    }
+    let lossless = format.is_some_and(|format| LOSSLESS.contains(&format));
+    if !lossless && bitrate.is_some_and(|source| source <= setting.bitrate as i32) {
+        return None;
+    }
+    Some(StreamQuality {
+        format: setting.format.clone(),
+        bitrate: setting.bitrate,
+    })
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct ClientKey {
+    server_id: Cuid,
+    url: String,
+    username: String,
+    auth: String,
+}
+
+#[derive(Clone)]
+struct CachedClient {
+    client: Client,
+}
+
+fn client_cache() -> &'static Mutex<HashMap<ClientKey, CachedClient>> {
+    static CACHE: OnceLock<Mutex<HashMap<ClientKey, CachedClient>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+pub fn forget_client(server_id: &Cuid) {
+    client_cache()
+        .lock()
+        .retain(|cached, _| &cached.server_id != server_id);
+}
+
+pub fn client_for(db: &Database, choice: &RemoteChoice) -> Result<Client> {
+    let username = choice.server.username.clone().unwrap_or_default();
+    let key = ClientKey {
+        server_id: choice.server.id.clone(),
+        url: choice.server.url.clone(),
+        username: username.clone(),
+        auth: choice.server.auth.clone(),
+    };
+    if let Some(cached) = client_cache().lock().get(&key) {
+        return Ok(cached.client.clone());
+    }
+    let auth = AuthKind::parse(&choice.server.auth).context("unknown login type")?;
+    let secret = load_secret(db, &choice.server.id)?;
+    let client = Client::new(
+        &choice.server.url,
+        auth,
+        &username,
+        &secret,
+        ServerInfo::default(),
+    )?;
+    let mut cache = client_cache().lock();
+    cache.retain(|cached, _| cached.server_id != key.server_id);
+    cache.insert(
+        key,
+        CachedClient {
+            client: client.clone(),
+        },
+    );
+    Ok(client)
+}
+
+fn rank(choice: &RemoteChoice) -> (bool, i32) {
+    let lossless = choice
+        .format
+        .as_deref()
+        .is_some_and(|format| LOSSLESS.contains(&format));
+    (lossless, choice.bitrate.unwrap_or(0))
+}
+
+pub fn open_remote(
+    db: &Database,
+    song_id: &Cuid,
+    setting: &QualitySetting,
+) -> Result<RemoteReader> {
+    let mut choices = db.remote_choices(song_id)?;
+    if choices.is_empty() {
+        bail!("no server has this song");
+    }
+    choices.sort_by_key(|choice| std::cmp::Reverse(rank(choice)));
+    let mut last = anyhow!("no server could be reached");
+    for choice in choices {
+        let attempt = (|| {
+            let client = client_for(db, &choice)?;
+            let quality = quality_for(setting, choice.format.as_deref(), choice.bitrate);
+            start_stream(client, &choice.remote_id, quality)
+        })();
+        match attempt {
+            Ok(reader) => {
+                debug!("streaming {} from {}", song_id, choice.server.name);
+                return Ok(reader);
+            }
+            Err(e) => last = e.context(format!("{} failed", choice.server.name)),
+        }
+    }
+    Err(last)
+}
+
+#[cfg(test)]
+pub(crate) mod testing {
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+
+    pub fn audio(len: usize) -> Vec<u8> {
+        (0..len).map(|i| (i * 31 % 251) as u8).collect()
+    }
+
+    pub fn serve(data: Vec<u8>, ranges: bool) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let data = data.clone();
+                std::thread::spawn(move || {
+                    let mut reader = BufReader::new(stream);
+                    let mut range = None;
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    loop {
+                        line.clear();
+                        if reader.read_line(&mut line).unwrap_or(0) <= 2 {
+                            break;
+                        }
+                        if let Some(value) = line.to_ascii_lowercase().strip_prefix("range: bytes=")
+                        {
+                            let (a, b) = value.trim().split_once('-').unwrap();
+                            range =
+                                Some((a.parse::<usize>().unwrap(), b.parse::<usize>().unwrap()));
+                        }
+                    }
+                    let out = reader.get_mut();
+                    match range.filter(|_| ranges) {
+                        Some((a, b)) => {
+                            let b = b.min(data.len() - 1);
+                            let _ = write!(
+                                out,
+                                "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {a}-{b}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                data.len(),
+                                b - a + 1
+                            );
+                            let _ = out.write_all(&data[a..=b]);
+                        }
+                        None => {
+                            let _ = write!(
+                                out,
+                                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                data.len()
+                            );
+                            let _ = out.write_all(&data);
+                        }
+                    }
+                });
+            }
+        });
+        url
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::testing::{audio, serve};
+    use super::*;
+    fn client(url: &str) -> Client {
+        Client::new(url, AuthKind::Token, "me", "pw", ServerInfo::default()).unwrap()
+    }
+
+    #[test]
+    #[ignore]
+    fn live_streaming_from_real_servers() {
+        use crate::data::config::QualitySetting;
+        let _ = tracing_subscriber::fmt()
+            .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+            .try_init();
+        let source = dirs::data_dir().unwrap().join("vleer");
+        let dir = std::env::temp_dir().join(format!("vleer_live_stream_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in ["library.db", "library.db-wal", "library.db-shm"] {
+            let path = source.join(name);
+            if path.exists() {
+                std::fs::copy(path, dir.join(name)).unwrap();
+            }
+        }
+        let db = Database::new(&dir.join("library.db")).unwrap();
+        let quality = QualitySetting {
+            format: "original".into(),
+            bitrate: 128,
+        };
+        for server in db.get_servers().unwrap() {
+            if !server.url.contains("pandadev.net") {
+                continue;
+            }
+            let links = db.favorite_links(&server.id).unwrap();
+            let mut tested = 0;
+            for (_, _, song_id, _, _) in links {
+                if tested >= 4 {
+                    break;
+                }
+                let Some(song) = db.get_song(&song_id).ok().flatten() else {
+                    continue;
+                };
+                if song.file_path.is_some() {
+                    continue;
+                }
+                if db.downloaded_file(&song_id).ok().flatten().is_some() {
+                    continue;
+                }
+                tested += 1;
+                eprintln!(
+                    "--- {} / {} ({}, {:?})",
+                    server.name, song.title, song.id, song.file_path
+                );
+                let started = Instant::now();
+                let mut reader = match open_remote(&db, &song_id, &quality) {
+                    Ok(reader) => {
+                        eprintln!("  open_remote ok in {:?}", started.elapsed());
+                        reader
+                    }
+                    Err(e) => {
+                        eprintln!("  OPEN_REMOTE FAILED: {e:#}");
+                        continue;
+                    }
+                };
+                let mut head = [0u8; 16];
+                match reader.read_exact(&mut head) {
+                    Ok(()) => eprintln!(
+                        "  first 16 bytes {:02x?} ({}) in {:?}",
+                        &head[..4],
+                        String::from_utf8_lossy(&head[..4]),
+                        started.elapsed()
+                    ),
+                    Err(e) => {
+                        eprintln!("  FIRST READ FAILED: {e}");
+                        continue;
+                    }
+                }
+                let mut buf = vec![0u8; 256 * 1024];
+                let read_start = Instant::now();
+                let mut total = 0usize;
+                while total < 1024 * 1024 {
+                    match reader.read(&mut buf) {
+                        Ok(0) => break,
+                        Ok(n) => total += n,
+                        Err(e) => {
+                            eprintln!("  MID-READ FAILED after {total}: {e}");
+                            break;
+                        }
+                    }
+                }
+                eprintln!("  read {total} bytes in {:?}", read_start.elapsed());
+                drop(reader);
+                let decode_start = Instant::now();
+                match open_remote(&db, &song_id, &quality)
+                    .map_err(|e| e.context("stream"))
+                    .and_then(|reader| {
+                        crate::data::metadata::open_remote_decoder(reader)
+                            .map(|_| ())
+                            .map_err(|e| e.context("decoder"))
+                    }) {
+                    Ok(()) => eprintln!("  decoder probe ok in {:?}", decode_start.elapsed()),
+                    Err(e) => eprintln!("  DECODER FAILED: {e:#}"),
+                }
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_ranged_stream_reads_back_exactly_and_seeks_to_unfetched_parts() {
+        let data = audio(2_300_000);
+        let mut reader = start_stream(client(&serve(data.clone(), true)), "id", None).unwrap();
+        assert_eq!(reader.len(), data.len() as u64);
+
+        reader.seek(SeekFrom::End(-1000)).unwrap();
+        let mut tail = vec![0u8; 1000];
+        reader.read_exact(&mut tail).unwrap();
+        assert_eq!(tail, &data[data.len() - 1000..]);
+
+        reader.seek(SeekFrom::Start(1_234_567)).unwrap();
+        let mut middle = vec![0u8; 5000];
+        reader.read_exact(&mut middle).unwrap();
+        assert_eq!(middle, &data[1_234_567..1_239_567]);
+
+        reader.seek(SeekFrom::Start(0)).unwrap();
+        let mut everything = Vec::new();
+        reader.read_to_end(&mut everything).unwrap();
+        assert_eq!(everything, data);
+    }
+
+    #[test]
+    fn the_completion_hook_runs_once_with_the_whole_file() {
+        let data = audio(1_400_000);
+        let reader = start_stream(client(&serve(data.clone(), true)), "id", None).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+
+        reader.handle().on_complete(move |path| {
+            tx.send(std::fs::read(path).unwrap()).unwrap();
+        });
+
+        let got = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(got, data);
+        assert!(rx.recv_timeout(Duration::from_millis(300)).is_err());
+    }
+
+    #[test]
+    fn prefetching_a_seek_target_fetches_it_without_reading() {
+        let data = audio(3_000_000);
+        let reader = start_stream(client(&serve(data, true)), "id", None).unwrap();
+
+        reader.handle().prefetch(0.8, Duration::from_secs(5));
+
+        let target = (2_400_000 / BLOCK) as usize;
+        assert!(reader.shared.state.lock().have[target]);
+    }
+
+    #[test]
+    fn a_server_without_range_support_still_plays_from_a_full_download() {
+        let data = audio(900_000);
+        let mut reader = start_stream(client(&serve(data.clone(), false)), "id", None).unwrap();
+        reader.seek(SeekFrom::Start(700_000)).unwrap();
+        let mut chunk = vec![0u8; 100];
+        reader.read_exact(&mut chunk).unwrap();
+        assert_eq!(chunk, &data[700_000..700_100]);
+    }
+
+    #[test]
+    fn the_cache_file_goes_away_with_the_reader() {
+        let data = audio(600_000);
+        let reader = start_stream(client(&serve(data, true)), "id", None).unwrap();
+        let path = reader.shared.path.clone();
+        assert!(path.exists());
+        drop(reader);
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn transcoding_only_happens_when_it_would_actually_shrink_the_file() {
+        let setting = |format: &str, bitrate| QualitySetting {
+            format: format.into(),
+            bitrate,
+        };
+        assert_eq!(
+            quality_for(&setting("original", 128), Some("flac"), Some(900)),
+            None
+        );
+        assert_eq!(
+            quality_for(&setting("opus", 128), Some("flac"), Some(900)),
+            Some(StreamQuality {
+                format: "opus".into(),
+                bitrate: 128
+            })
+        );
+        assert_eq!(
+            quality_for(&setting("opus", 192), Some("mp3"), Some(128)),
+            None
+        );
+        assert_eq!(
+            quality_for(&setting("opus", 192), Some("mp3"), Some(192)),
+            None
+        );
+        assert!(quality_for(&setting("aac", 96), Some("mp3"), Some(320)).is_some());
+        assert!(quality_for(&setting("mp3", 128), Some("mp3"), None).is_some());
+        assert_eq!(
+            quality_for(&setting("weird", 128), Some("flac"), None),
+            None
+        );
+    }
+
+    #[test]
+    fn lossless_copies_are_tried_before_lossy_ones() {
+        let choice = |format: &str, bitrate| RemoteChoice {
+            server: crate::data::models::Server {
+                id: Cuid::new(),
+                name: String::new(),
+                url: String::new(),
+                username: None,
+                auth: "token".into(),
+                priority: 0,
+                sync_marker: None,
+                last_synced: None,
+                song_count: 0,
+                scrobbles_lastfm: false,
+                scrobbles_listenbrainz: false,
+            },
+            remote_id: String::new(),
+            format: Some(format.into()),
+            bitrate: Some(bitrate),
+        };
+        assert!(rank(&choice("flac", 900)) > rank(&choice("mp3", 320)));
+        assert!(rank(&choice("mp3", 320)) > rank(&choice("mp3", 128)));
+    }
+}
