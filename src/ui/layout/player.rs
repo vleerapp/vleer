@@ -588,7 +588,7 @@ impl Render for Player {
                                             "player-source",
                                             &origin,
                                             variables,
-                                            SourceStyle::IconOnly,
+                                            SourceStyle::IconAndLabel,
                                         )
                                     })),
                             ),
