@@ -32,7 +32,7 @@ const SONG_PATH_COLUMN: &str = "(SELECT src.path FROM sources src
     WHERE src.kind = 'song' AND src.local_id = s.id AND src.path IS NOT NULL
     ORDER BY src.rowid LIMIT 1) AS file_path";
 
-fn open_connection(path: &Path, busy_timeout_ms: u32) -> Result<Connection> {
+fn open_connection(path: &Path, busy_timeout_ms: u32, cache_kib: u32) -> Result<Connection> {
     let conn = Connection::open(path)?;
     conn.execute_batch(&format!(
         "PRAGMA journal_mode = WAL;
@@ -40,7 +40,7 @@ fn open_connection(path: &Path, busy_timeout_ms: u32) -> Result<Connection> {
          PRAGMA busy_timeout = {busy_timeout_ms};
          PRAGMA auto_vacuum = FULL;
          PRAGMA foreign_keys = ON;
-         PRAGMA cache_size = -65536;"
+         PRAGMA cache_size = -{cache_kib};"
     ))?;
     conn.set_prepared_statement_cache_capacity(64);
     Ok(conn)
@@ -119,11 +119,11 @@ impl Database {
         run_migrations(&mut bootstrap)?;
         drop(bootstrap);
 
-        let conn = open_connection(path, 3000)?;
-        let image_conn = open_connection(path, 5000)?;
+        let conn = open_connection(path, 3000, 8192)?;
+        let image_conn = open_connection(path, 5000, 1024)?;
 
-        let image_write_conn = open_connection(path, 15000)?;
-        let index_conn = open_connection(path, 5000)?;
+        let image_write_conn = open_connection(path, 15000, 1024)?;
+        let index_conn = open_connection(path, 5000, 2048)?;
         let db = Self {
             conn: Arc::new(Mutex::new(conn)),
             image_conn: Arc::new(Mutex::new(image_conn)),

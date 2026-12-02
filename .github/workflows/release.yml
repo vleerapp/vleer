@@ -171,7 +171,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libasound2-dev libxkbcommon-x11-dev minisign
+          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libasound2-dev libpipewire-0.3-dev libclang-dev libxkbcommon-x11-dev minisign
 
       - name: Install WiX Toolset (Windows)
         if: runner.os == 'Windows'
@@ -212,16 +212,16 @@ jobs:
           tool: cargo-packager@0.11.8
           fallback: cargo-install
 
-      - name: Seed AppRun with 0755 (Linux)
+      - name: Seed executable AppRun (Linux)
         if: runner.os == 'Linux'
         shell: bash
         run: |
-          # cargo-packager writes AppRun as 0764; appimagetool rejects it unless it is world-executable.
-          dir="$HOME/.cache/.cargo-packager/AppImage"
-          mkdir -p "$dir"
-          curl -fsSL -o "$dir/AppRun-$(uname -m)" \
-            "https://github.com/tauri-apps/binary-releases/releases/download/apprun-old/AppRun-$(uname -m)"
-          chmod 755 "$dir/AppRun-$(uname -m)"
+          set -euo pipefail
+          TOOLS="$HOME/.cache/.cargo-packager/AppImage"
+          mkdir -p "$TOOLS"
+          curl -fsSL --retry 3 -o "$TOOLS/AppRun-${{ matrix.arch }}" \
+            "https://github.com/tauri-apps/binary-releases/releases/download/apprun-old/AppRun-${{ matrix.arch }}"
+          chmod 755 "$TOOLS/AppRun-${{ matrix.arch }}"
 
       - name: Build and Package
         shell: bash
