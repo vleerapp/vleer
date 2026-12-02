@@ -38,6 +38,7 @@ impl Database {
             Ok(index) => *self.search_index.lock() = index,
             Err(e) => tracing::error!("rebuild_search_index failed: {e}"),
         }
+        let _ = self.index_conn.lock().release_memory();
     }
 
     pub(super) fn load_search_index(&self) -> Result<SearchIndex> {

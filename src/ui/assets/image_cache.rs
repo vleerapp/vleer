@@ -19,6 +19,7 @@ use tracing::{error, trace};
 use crate::data::images::is_missing_image;
 use crate::ui::assets::{VleerImageLoader, is_vleer_image};
 use crate::ui::components::context_menu::CoversChanged;
+use crate::ui::views::{ActiveView, AppView};
 
 const BUFFER: usize = 10;
 const FRAME_WINDOW: Duration = Duration::from_millis(50);
@@ -37,6 +38,22 @@ pub fn init(cx: &mut App) {
         cx.refresh_windows();
     })
     .detach();
+
+    let mut recent = [AppView::Home; 2];
+    cx.observe_global::<ActiveView>(move |cx| {
+        let view = cx.global::<ActiveView>().0;
+        if view == recent[0] {
+            return;
+        }
+        let stale = recent[1];
+        recent = [view, recent[0]];
+        if !recent.contains(&stale) {
+            cx.default_global::<CacheRegistry>()
+                .0
+                .remove(&view_cache_id(stale));
+        }
+    })
+    .detach();
 }
 
 pub fn vleer_cache(id: impl Into<ElementId>) -> VleerImageCacheProvider {
@@ -47,10 +64,12 @@ pub fn chrome_image_cache() -> VleerImageCacheProvider {
     vleer_cache("vleer-chrome-image-cache")
 }
 
-pub fn view_image_cache(view: crate::ui::views::AppView) -> VleerImageCacheProvider {
-    vleer_cache(ElementId::Name(
-        format!("vleer-view-image-cache-{}", view.title()).into(),
-    ))
+fn view_cache_id(view: AppView) -> ElementId {
+    ElementId::Name(format!("vleer-view-image-cache-{}", view.title()).into())
+}
+
+pub fn view_image_cache(view: AppView) -> VleerImageCacheProvider {
+    vleer_cache(view_cache_id(view))
 }
 
 pub struct VleerImageCacheProvider {

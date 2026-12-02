@@ -3,7 +3,7 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use crate::ui::{
-    assets::{ImageRequest, cover_uri},
+    assets::{ImageRequest, cover_uri, device_size},
     components::{
         context_menu::{ContextMenu, album_context_menu_items},
         div::flex_col,
@@ -95,6 +95,20 @@ pub fn card_spacer() -> Div {
         .min_w_0()
 }
 
+const CARD_SMALL_IMAGE_SIZE: f32 = 256.0;
+
+fn card_image_size(window: &Window, cx: &App) -> u32 {
+    let width = content_width(window, cx);
+    let columns = card_columns(Some(width));
+    let card = (width - (columns - 1) as f32 * CARD_GRID_GAP) / columns as f32;
+    let layout = if card <= CARD_SMALL_IMAGE_SIZE {
+        CARD_SMALL_IMAGE_SIZE
+    } else {
+        CARD_MAX_IMAGE_SIZE
+    };
+    device_size(layout, window.scale_factor())
+}
+
 pub fn card_columns(container_width: Option<f32>) -> usize {
     let width = container_width.unwrap_or(1000.0);
     (((width + CARD_GRID_GAP) / (CARD_MIN_IMAGE_SIZE + CARD_GRID_GAP)).floor() as usize).max(1)
@@ -167,7 +181,7 @@ impl InteractiveElement for Card {
 }
 
 impl RenderOnce for Card {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let Card {
             id,
             base,
@@ -182,15 +196,12 @@ impl RenderOnce for Card {
         let tile_id = id.to_string();
         let image_hover_group: SharedString = format!("{tile_id}-image-hover").into();
 
+        let image_size = card_image_size(window, cx);
         let image = image_uri.map(|uri| {
-            let element = img(format!(
-                "{}?size={}",
-                uri,
-                crate::ui::assets::bucket_size(CARD_MAX_IMAGE_SIZE)
-            ))
-            .id(ElementId::Name(format!("{tile_id}-image").into()))
-            .size_full()
-            .object_fit(ObjectFit::Cover);
+            let element = img(format!("{uri}?size={image_size}"))
+                .id(ElementId::Name(format!("{tile_id}-image").into()))
+                .size_full()
+                .object_fit(ObjectFit::Cover);
             match image_shape {
                 CardImageShape::Square => element.into_any_element(),
                 CardImageShape::Circle => element.rounded_full().into_any_element(),
