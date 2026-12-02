@@ -3,6 +3,7 @@ pub const ARROW_LEFT: &str = "!bundled:icons/arrow-left.svg";
 pub const ARROW_RIGHT: &str = "!bundled:icons/arrow-right.svg";
 pub const ARROW_DOWN: &str = "!bundled:icons/arrow-down.svg";
 pub const ARROW_UP: &str = "!bundled:icons/arrow-up.svg";
+pub const CHEVRON_DOWN: &str = "!bundled:icons/chevron-down.svg";
 pub const ARTIST: &str = "!bundled:icons/artist.svg";
 pub const DURATION: &str = "!bundled:icons/duration.svg";
 pub const FAVORITE: &str = "!bundled:icons/favorite.svg";
@@ -79,6 +80,13 @@ pub enum SourceStyle {
     IconAndLabel,
 }
 
+fn separator(variables: &Variables) -> Div {
+    div()
+        .flex_shrink_0()
+        .text_color(variables.text_secondary)
+        .child("\u{00B7}")
+}
+
 pub fn source_suffix(
     id: impl Into<SharedString>,
     origin: &Origin,
@@ -95,12 +103,7 @@ pub fn source_suffix(
             .items_center()
             .gap(px(variables.padding_8))
             .flex_shrink_0()
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .text_color(variables.text_secondary)
-                    .child("\u{00B7}"),
-            )
+            .child(separator(variables))
             .child(source_marker(id, origin, variables, style)),
     )
 }
@@ -152,11 +155,14 @@ pub fn source_marker(
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(4.0))
+        .gap(px(variables.padding_8))
         .flex_shrink_0()
         .text_color(color)
         .when_some(icon_path, |this, path| {
             this.child(icon(path).text_color(color))
+        })
+        .when(icon_path.is_some() && label.is_some(), |this| {
+            this.child(separator(variables))
         })
         .when_some(label, |this, label| {
             this.child(
