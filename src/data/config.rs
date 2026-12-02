@@ -166,7 +166,7 @@ impl Default for SpectrumSettings {
             enabled: defaults::spectrum(),
             peak_caps: false,
             fft_size: FftSize::default(),
-            emphasize_beats: false,
+            emphasize_beats: true,
         }
     }
 }
