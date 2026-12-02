@@ -212,6 +212,17 @@ jobs:
           tool: cargo-packager@0.11.8
           fallback: cargo-install
 
+      - name: Seed AppRun with 0755 (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          # cargo-packager writes AppRun as 0764; appimagetool rejects it unless it is world-executable.
+          dir="$HOME/.cache/.cargo-packager/AppImage"
+          mkdir -p "$dir"
+          curl -fsSL -o "$dir/AppRun-$(uname -m)" \
+            "https://github.com/tauri-apps/binary-releases/releases/download/apprun-old/AppRun-$(uname -m)"
+          chmod 755 "$dir/AppRun-$(uname -m)"
+
       - name: Build and Package
         shell: bash
         run: cargo packager --profile dist
