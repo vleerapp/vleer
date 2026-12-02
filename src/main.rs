@@ -27,7 +27,23 @@ fn tune_allocator() {
 #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
 fn tune_allocator() {}
 
+#[cfg(target_os = "linux")]
+fn name_audio_stream() {
+    if std::env::var_os("PIPEWIRE_PROPS").is_none() {
+        unsafe {
+            std::env::set_var(
+                "PIPEWIRE_PROPS",
+                "{ application.name = Vleer application.icon-name = vleer node.name = Vleer node.description = Vleer media.name = Vleer }",
+            );
+        }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn name_audio_stream() {}
+
 fn main() -> anyhow::Result<()> {
+    name_audio_stream();
     tune_allocator();
 
     let data_dir = dirs::data_dir()
