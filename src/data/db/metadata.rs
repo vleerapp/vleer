@@ -1,4 +1,6 @@
+use super::SONG_PATH_COLUMN;
 use super::scan::ARTIST_MERGE_SQL;
+use super::songs::existing_local_path;
 use super::{Database, placeholders};
 use crate::data::models::Cuid;
 use anyhow::Result;
@@ -72,6 +74,18 @@ pub(super) const ALBUM_LOOKUP_SELECT: &str = "SELECT al.id, al.title, al.upc,
                             WHERE aa.album_id = al.id ORDER BY aa.position LIMIT 1)
                  FROM albums al";
 
+fn on_existing_files(
+    conn: &rusqlite::Connection,
+    rows: Vec<(Cuid, String)>,
+) -> Result<Vec<(Cuid, String)>> {
+    rows.into_iter()
+        .map(|(id, path)| {
+            let found = existing_local_path(conn, &id, Some(path.clone()))?;
+            Ok((id, found.unwrap_or(path)))
+        })
+        .collect()
+}
+
 impl Database {
     pub fn get_pending_songs(&self, limit: i64, checked_only: bool) -> Result<Vec<SongLookup>> {
         let conn = self.image_write_conn.lock();
@@ -104,10 +118,13 @@ impl Database {
     pub fn get_songs_missing_lufs(&self, limit: i64) -> Result<Vec<(Cuid, String)>> {
         let conn = self.image_write_conn.lock();
         let rows = conn
-            .prepare_cached("SELECT id, file_path FROM songs WHERE lufs IS NULL LIMIT ?1")?
+            .prepare_cached(&format!(
+                "SELECT s.id, {SONG_PATH_COLUMN} FROM songs s
+                 WHERE s.lufs IS NULL AND file_path IS NOT NULL LIMIT ?1"
+            ))?
             .query_map(params![limit], |row| Ok((row.get(0)?, row.get(1)?)))?
             .collect::<rusqlite::Result<_>>()?;
-        Ok(rows)
+        on_existing_files(&conn, rows)
     }
 
     pub fn get_songs_missing_lufs_in(&self, ids: &[Cuid]) -> Result<Vec<(Cuid, String)>> {
@@ -116,14 +133,15 @@ impl Database {
         }
         let conn = self.image_write_conn.lock();
         let sql = format!(
-            "SELECT id, file_path FROM songs WHERE lufs IS NULL AND id IN ({})",
+            "SELECT s.id, {SONG_PATH_COLUMN} FROM songs s
+             WHERE s.lufs IS NULL AND file_path IS NOT NULL AND s.id IN ({})",
             placeholders(ids.len())
         );
         let rows = conn
             .prepare(&sql)?
             .query_map(params_from_iter(ids), |row| Ok((row.get(0)?, row.get(1)?)))?
             .collect::<rusqlite::Result<_>>()?;
-        Ok(rows)
+        on_existing_files(&conn, rows)
     }
 
     pub fn get_album_songs_missing_lufs(
@@ -135,17 +153,22 @@ impl Database {
         }
         let conn = self.image_write_conn.lock();
         let sql = format!(
-            "SELECT album_id, id, file_path FROM songs
-             WHERE lufs IS NULL AND album_id IN ({})
-             ORDER BY track_number, id",
+            "SELECT s.album_id, s.id, {SONG_PATH_COLUMN} FROM songs s
+             WHERE s.lufs IS NULL AND file_path IS NOT NULL AND s.album_id IN ({})
+             ORDER BY s.track_number, s.id",
             placeholders(album_ids.len())
         );
-        let rows = conn
+        let mut rows: Vec<(Cuid, Cuid, String)> = conn
             .prepare(&sql)?
             .query_map(params_from_iter(album_ids), |row| {
                 Ok((row.get(0)?, row.get(1)?, row.get(2)?))
             })?
             .collect::<rusqlite::Result<_>>()?;
+        for (_, song_id, path) in &mut rows {
+            if let Some(found) = existing_local_path(&conn, song_id, Some(path.clone()))? {
+                *path = found;
+            }
+        }
         Ok(rows)
     }
 

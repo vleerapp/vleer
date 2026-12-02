@@ -1450,6 +1450,8 @@ mod tests {
                 album_artist: None,
                 file_path,
                 audio_hash: file_path,
+                format: None,
+                bitrate: None,
                 duration: 1000,
                 track_number: None,
                 year: None,
@@ -1462,6 +1464,8 @@ mod tests {
                 omm_song_id: None,
                 omm_album_id: None,
                 omm_artist_id: None,
+                disc_number: None,
+                mbid: None,
             })
             .collect();
         db.upsert_tracks(&tracks, &mut ScanCache::default())

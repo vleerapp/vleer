@@ -1,4 +1,4 @@
-use super::{Database, collect_mapped};
+use super::{Database, SONG_PATH_COLUMN, collect_mapped};
 use crate::data::models::{Album, AlbumListItem, Cuid, Song};
 use anyhow::Result;
 use rusqlite::{OptionalExtension, ToSql, params};
@@ -70,12 +70,14 @@ impl Database {
         let conn = self.conn.lock();
         collect_mapped::<Song, _>(
             &conn,
-            "SELECT s.*,
+            &format!(
+                "SELECT s.*, {SONG_PATH_COLUMN},
                     (SELECT GROUP_CONCAT(name, ',') FROM (SELECT ar.name FROM songs_artists sa JOIN artists ar ON sa.artist_id = ar.id WHERE sa.song_id = s.id ORDER BY sa.position)) AS artists,
                     (SELECT GROUP_CONCAT(g.name, ',') FROM songs_genres sg JOIN genres g ON sg.genre_id = g.id WHERE sg.song_id = s.id) AS genres
              FROM songs s
              WHERE s.album_id = ?1
-             ORDER BY s.track_number ASC",
+             ORDER BY s.track_number ASC"
+            ),
             params![album_id],
             Song::from_row,
         )

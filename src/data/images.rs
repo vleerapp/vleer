@@ -155,7 +155,9 @@ async fn resolve_song_and_artist_image(db: Database, song_id: Cuid) -> (Result<S
         return (Err(anyhow!(NO_IMAGE)), false);
     }
 
-    let path = target.file_path.clone();
+    let Some(path) = target.file_path else {
+        return (Err(anyhow!(NO_IMAGE)), false);
+    };
     let images = {
         let _permit = io_limit().acquire().await;
         match io_spawn(move || read_tag_images(Path::new(&path)))
@@ -560,6 +562,8 @@ mod tests {
                     album_artist: None,
                     file_path: file,
                     audio_hash: file,
+                    format: None,
+                    bitrate: None,
                     duration: 180_000,
                     track_number: None,
                     year: None,
@@ -572,6 +576,8 @@ mod tests {
                     omm_song_id: None,
                     omm_album_id: None,
                     omm_artist_id: None,
+                    disc_number: None,
+                    mbid: None,
                 }],
                 &mut ScanCache::default(),
             )

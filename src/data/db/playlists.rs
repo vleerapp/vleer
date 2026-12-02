@@ -1,4 +1,4 @@
-use super::{Database, collect_mapped};
+use super::{Database, SONG_PATH_COLUMN, collect_mapped};
 use crate::data::models::{Cuid, Playlist, PlaylistListItem, PlaylistTrack};
 use anyhow::Result;
 use rusqlite::{OptionalExtension, ToSql, params};
@@ -69,7 +69,8 @@ impl Database {
         let conn = self.conn.lock();
         collect_mapped::<PlaylistTrack, _>(
             &conn,
-            "SELECT pt.id AS pt_id, pt.playlist_id, pt.position, s.*,
+            &format!(
+                "SELECT pt.id AS pt_id, pt.playlist_id, pt.position, s.*, {SONG_PATH_COLUMN},
                     al.title AS album_title,
                     (SELECT GROUP_CONCAT(name, ',') FROM (SELECT ar.name FROM songs_artists sa JOIN artists ar ON sa.artist_id = ar.id WHERE sa.song_id = s.id ORDER BY sa.position)) AS artists,
                     (SELECT GROUP_CONCAT(g.name, ',') FROM songs_genres sg JOIN genres g ON sg.genre_id = g.id WHERE sg.song_id = s.id) AS genres
@@ -77,7 +78,8 @@ impl Database {
              JOIN songs s ON s.id = pt.song_id
              LEFT JOIN albums al ON s.album_id = al.id
              WHERE pt.playlist_id = ?1
-             ORDER BY pt.position ASC",
+             ORDER BY pt.position ASC"
+            ),
             params![playlist_id],
             PlaylistTrack::from_row,
         )
@@ -108,25 +110,26 @@ impl Database {
         Ok(())
     }
 
-    pub fn upsert_playlist_song(&self, playlist_id: &Cuid, song_id: &Cuid) -> Result<()> {
-        let id = Cuid::for_playlist_song(playlist_id, song_id);
-        let conn = self.conn.lock();
-        conn.execute(
-            "INSERT INTO playlist_songs (id, playlist_id, song_id, position)
-             VALUES (?1, ?2, ?3, COALESCE((SELECT MAX(position) FROM playlist_songs WHERE playlist_id = ?2), -1) + 1)
-             ON CONFLICT(playlist_id, song_id) DO NOTHING",
-            params![id, playlist_id, song_id],
-        )?;
+    pub fn add_playlist_song(&self, playlist_id: &Cuid, song_id: &Cuid) -> Result<()> {
+        {
+            let conn = self.conn.lock();
+            conn.execute(
+                "INSERT INTO playlist_songs (id, playlist_id, song_id, position)
+                 VALUES (?1, ?2, ?3, COALESCE((SELECT MAX(position) FROM playlist_songs WHERE playlist_id = ?2), -1) + 1)",
+                params![Cuid::new(), playlist_id, song_id],
+            )?;
+        }
+        self.refresh_playlist_origin(playlist_id);
         Ok(())
     }
 
-    pub fn set_playlist_order(&self, playlist_id: &Cuid, song_ids: &[Cuid]) -> Result<()> {
+    pub fn set_playlist_order(&self, playlist_id: &Cuid, entry_ids: &[Cuid]) -> Result<()> {
         let mut conn = self.conn.lock();
         let tx = conn.transaction()?;
-        for (position, song_id) in song_ids.iter().enumerate() {
+        for (position, entry_id) in entry_ids.iter().enumerate() {
             tx.execute(
-                "UPDATE playlist_songs SET position = ?1 WHERE playlist_id = ?2 AND song_id = ?3",
-                params![position as i64, playlist_id, song_id],
+                "UPDATE playlist_songs SET position = ?1 WHERE playlist_id = ?2 AND id = ?3",
+                params![position as i64, playlist_id, entry_id],
             )?;
         }
         tx.commit()?;
@@ -136,6 +139,11 @@ impl Database {
     pub fn delete_playlist(&self, id: &Cuid) -> Result<()> {
         {
             let conn = self.conn.lock();
+            conn.execute(
+                "UPDATE sources SET local_id = '', manual = 1
+                 WHERE kind = 'playlist' AND local_id = ?1",
+                params![id],
+            )?;
             conn.execute("DELETE FROM playlists WHERE id = ?1", params![id])?;
         }
         let mut index = self.search_index.lock();
@@ -143,22 +151,31 @@ impl Database {
         Ok(())
     }
 
-    #[allow(dead_code)]
-    pub fn delete_playlist_song(&self, playlist_id: &Cuid, song_id: &Cuid) -> Result<()> {
-        let conn = self.conn.lock();
-        conn.execute(
-            "DELETE FROM playlist_songs WHERE playlist_id = ?1 AND song_id = ?2",
-            params![playlist_id, song_id],
-        )?;
+    pub fn delete_playlist_entry(&self, entry_id: &Cuid) -> Result<()> {
+        let playlist_id: Option<Cuid> = {
+            let conn = self.conn.lock();
+            conn.query_row(
+                "DELETE FROM playlist_songs WHERE id = ?1 RETURNING playlist_id",
+                params![entry_id],
+                |row| row.get(0),
+            )
+            .optional()?
+        };
+        if let Some(playlist_id) = playlist_id {
+            self.refresh_playlist_origin(&playlist_id);
+        }
         Ok(())
     }
 
     pub fn clear_playlist(&self, playlist_id: &Cuid) -> Result<()> {
-        let conn = self.conn.lock();
-        conn.execute(
-            "DELETE FROM playlist_songs WHERE playlist_id = ?1",
-            params![playlist_id],
-        )?;
+        {
+            let conn = self.conn.lock();
+            conn.execute(
+                "DELETE FROM playlist_songs WHERE playlist_id = ?1",
+                params![playlist_id],
+            )?;
+        }
+        self.refresh_playlist_origin(playlist_id);
         Ok(())
     }
 }

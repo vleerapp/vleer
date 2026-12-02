@@ -1,4 +1,5 @@
-use super::{Database, placeholders};
+use super::songs::existing_local_path;
+use super::{Database, SONG_PATH_COLUMN, placeholders};
 use crate::data::models::{Cuid, Image};
 use anyhow::Result;
 use rusqlite::{OptionalExtension, params, params_from_iter};
@@ -7,7 +8,7 @@ use std::collections::HashSet;
 pub(super) const ALBUM_IMAGE_ATTEMPTS: i64 = 3;
 
 pub struct SongImageTarget {
-    pub file_path: String,
+    pub file_path: Option<String>,
     pub image_id: Option<String>,
 
     pub image_checked: bool,
@@ -55,7 +56,9 @@ impl Database {
     pub fn get_song_image_target(&self, song_id: &Cuid) -> Result<Option<SongImageTarget>> {
         let conn = self.image_write_conn.lock();
         let row = conn
-            .prepare_cached("SELECT file_path, image_id, image_checked FROM songs WHERE id = ?1")?
+            .prepare_cached(&format!(
+                "SELECT {SONG_PATH_COLUMN}, s.image_id, s.image_checked FROM songs s WHERE s.id = ?1"
+            ))?
             .query_row(params![song_id], |row| {
                 Ok(SongImageTarget {
                     file_path: row.get(0)?,
@@ -64,7 +67,11 @@ impl Database {
                 })
             })
             .optional()?;
-        Ok(row)
+        let Some(mut target) = row else {
+            return Ok(None);
+        };
+        target.file_path = existing_local_path(&conn, song_id, target.file_path.take())?;
+        Ok(Some(target))
     }
 
     pub fn get_album_image_target(&self, album_id: &Cuid) -> Result<Option<AlbumImageTarget>> {
