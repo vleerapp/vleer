@@ -1,7 +1,7 @@
 [package]
 name = "vleer"
 description = "Music, but without the subscription."
-version = "0.2.1"
+version = "0.3.0"
 edition = "2024"
 authors = ["PandaDEV <hello@pandadev.net>"]
 homepage = "https://vleer.app"
@@ -48,16 +48,17 @@ spectrum-analyzer = "2.0.0"
 discord-rich-presence = "1.1.0"
 rand = "0.10.4"
 raw-window-handle = "0.6.2"
-interprocess = "2.4.10"
+interprocess = "2.4.11"
 libc = "0.2.191"
 md5 = "0.8.1"
 ebur128 = "0.1.11"
 serde_json = "1.0.154"
+keyring = "4.2.0"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 ksni = { version = "0.3.8", default-features = false, features = ["async-io", "blocking"] }
 mpris-server = "0.11.0"
-zbus = "6.5.0"
+zbus = "6.6.0"
 
 [target.'cfg(any(target_os = "windows", target_os = "macos"))'.dependencies]
 tray-icon = "0.27.0"
@@ -86,7 +87,7 @@ objc2-media-player = { version = "0.3.2", features = [
 ] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-windows = { version = "0.62.2", features = [
+windows = { version = "0.101.0", features = [
   "Devices_Enumeration",
   "Foundation_Collections",
   "Media",
