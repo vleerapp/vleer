@@ -2,7 +2,6 @@ name: Release
 
 permissions:
   contents: read
-  actions: write
 
 on:
   push:
@@ -286,60 +285,6 @@ jobs:
 
           tar -czf "target/dist/bundles/${NAME}.tar.gz" -C "$ROOT" "$NAME"
           rm -rf "$ROOT"
-
-      - name: Locate unsigned Windows MSI
-        if: runner.os == 'Windows'
-        id: locate-msi
-        shell: pwsh
-        run: |
-          $msi = Get-ChildItem -Path target/dist/bundles -Filter *.msi -File | Select-Object -First 1
-          if (-Not $msi) { throw "No .msi found in target/dist/bundles" }
-          "path=$($msi.FullName)" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
-          "name=$($msi.Name)" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
-
-      - name: Upload unsigned Windows MSI for SignPath
-        if: runner.os == 'Windows'
-        id: upload-unsigned-windows
-        uses: actions/upload-artifact@v7
-        with:
-          path: ${{ steps.locate-msi.outputs.path }}
-          archive: false
-
-      - name: Submit SignPath signing request (Windows)
-        if: runner.os == 'Windows'
-        uses: signpath/github-action-submit-signing-request@v2
-        with:
-          api-token: "${{ secrets.SIGNPATH_API_TOKEN }}"
-          organization-id: "${{ secrets.SIGNPATH_ORGANIZATION_ID }}"
-          project-slug: "${{ secrets.SIGNPATH_PROJECT_SLUG }}"
-          signing-policy-slug: "${{ secrets.SIGNPATH_SIGNING_POLICY_SLUG }}"
-          github-artifact-id: "${{ steps.upload-unsigned-windows.outputs.artifact-id }}"
-          wait-for-completion: true
-          skip-decompress: true
-          output-artifact-directory: "signpath-signed"
-
-      - name: Replace unsigned MSI with signed (Windows)
-        if: runner.os == 'Windows'
-        shell: bash
-        run: |
-          set -euo pipefail
-          SIGNED=$(find signpath-signed -type f -name '*.msi' | head -n 1)
-          if [ -z "$SIGNED" ]; then
-            echo "No signed .msi found under signpath-signed:"
-            find signpath-signed -type f
-            exit 1
-          fi
-          mv -f "$SIGNED" "${{ steps.locate-msi.outputs.path }}"
-          rm -rf signpath-signed
-
-      - name: Delete unsigned MSI actions artifact (Windows)
-        if: runner.os == 'Windows'
-        shell: bash
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          ART_ID="${{ steps.upload-unsigned-windows.outputs.artifact-id }}"
-          gh api -X DELETE "repos/${{ github.repository }}/actions/artifacts/$ART_ID"
 
       - name: Install minisign (macOS)
         if: runner.os == 'macOS'
