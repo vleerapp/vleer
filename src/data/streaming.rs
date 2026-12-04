@@ -1,7 +1,7 @@
 use crate::data::config::QualitySetting;
 use crate::data::db::Database;
 use crate::data::models::{Cuid, RemoteChoice};
-use crate::data::subsonic::{AuthKind, Client, ServerInfo};
+use crate::data::subsonic::{AuthKind, Client, ServerInfo, looks_like_error_body};
 use crate::data::sync::load_secret;
 use anyhow::{Context, Result, anyhow, bail};
 use parking_lot::{Condvar, Mutex};
@@ -16,8 +16,8 @@ use tracing::{debug, warn};
 const BLOCK: u64 = 256 * 1024;
 const FIRST_CHUNK_BLOCKS: u64 = 1;
 const CHUNK_BLOCKS: u64 = 4;
-const READ_TIMEOUT: Duration = Duration::from_secs(10);
-const RETRIES: u32 = 3;
+const READ_TIMEOUT: Duration = Duration::from_secs(30);
+const RETRIES: u32 = 5;
 const LOSSLESS: [&str; 7] = ["flac", "alac", "wav", "aiff", "ape", "wavpack", "musepack"];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -58,12 +58,16 @@ impl Shared {
         }
     }
 
+    fn ready_blocks(&self) -> usize {
+        self.state.lock().have.iter().filter(|have| **have).count()
+    }
+
     fn fail(&self, message: String) {
         self.state.lock().failed = Some(message);
         self.cv.notify_all();
     }
 
-    fn write_at(&self, offset: u64, data: &[u8], covered_from: u64) -> Result<usize> {
+    fn write_at(&self, offset: u64, data: &[u8], covered_from: u64) -> Result<()> {
         {
             let mut file = self.file.lock();
             file.seek(SeekFrom::Start(offset))?;
@@ -71,18 +75,16 @@ impl Shared {
         }
         let end = offset + data.len() as u64;
         let mut state = self.state.lock();
-        let mut marked = 0;
         for block in 0..state.have.len() {
             let from = block as u64 * BLOCK;
             let to = (from + BLOCK).min(self.len);
             if !state.have[block] && from >= covered_from && to <= end {
                 state.have[block] = true;
-                marked += 1;
             }
         }
         drop(state);
         self.cv.notify_all();
-        Ok(marked)
+        Ok(())
     }
 }
 
@@ -118,32 +120,6 @@ impl RemoteHandle {
     pub fn on_complete(&self, hook: impl FnOnce(PathBuf) + Send + 'static) {
         *self.shared.hook.lock() = Some(Box::new(hook));
         self.shared.finished();
-    }
-
-    pub fn prefetch(&self, ratio: f32, timeout: Duration) {
-        const BEHIND_BLOCKS: usize = 1;
-        const AHEAD_BLOCKS: usize = 3;
-        let len = self.shared.len;
-        let byte = (len as f64 * ratio.clamp(0.0, 1.0) as f64) as u64;
-        let mut state = self.shared.state.lock();
-        let blocks = state.have.len();
-        if blocks == 0 {
-            return;
-        }
-        let estimate = ((byte / BLOCK) as usize).min(blocks - 1);
-        let first = estimate.saturating_sub(BEHIND_BLOCKS);
-        let wanted = first..(estimate + AHEAD_BLOCKS).min(blocks);
-        state.wanted = first;
-        self.shared.cv.notify_all();
-        let deadline = Instant::now() + timeout;
-        while !wanted.clone().all(|block| state.have[block]) {
-            if state.failed.is_some() || state.closed {
-                return;
-            }
-            if self.shared.cv.wait_until(&mut state, deadline).timed_out() {
-                return;
-            }
-        }
     }
 }
 
@@ -240,19 +216,18 @@ pub fn sweep_cache() {
     }
 }
 
-fn pump(shared: &Shared, reader: &mut dyn Read, mut skip: u64, mut pos: u64) -> Result<usize> {
+fn pump(shared: &Shared, reader: &mut dyn Read, mut skip: u64, mut pos: u64) -> Result<()> {
     let run_start = pos;
-    let mut marked = 0;
     let mut buf = vec![0u8; 64 * 1024];
     loop {
         if shared.state.lock().closed {
-            return Ok(marked);
+            return Ok(());
         }
         let n = reader
             .read(&mut buf)
             .map_err(|_| anyhow!("the stream was interrupted"))?;
         if n == 0 {
-            return Ok(marked);
+            return Ok(());
         }
         if skip > 0 {
             let skipped = skip.min(n as u64) as usize;
@@ -260,11 +235,11 @@ fn pump(shared: &Shared, reader: &mut dyn Read, mut skip: u64, mut pos: u64) -> 
             if skipped == n {
                 continue;
             }
-            marked += shared.write_at(pos, &buf[skipped..n], run_start)?;
+            shared.write_at(pos, &buf[skipped..n], run_start)?;
             pos += (n - skipped) as u64;
             continue;
         }
-        marked += shared.write_at(pos, &buf[..n], run_start)?;
+        shared.write_at(pos, &buf[..n], run_start)?;
         pos += n as u64;
     }
 }
@@ -293,6 +268,7 @@ fn fetch_loop(
         let start = block as u64 * BLOCK;
         let end = (start + CHUNK_BLOCKS * BLOCK).min(shared.len) - 1;
         let fetch_start = Instant::now();
+        let before = shared.ready_blocks();
         let transcode = quality
             .as_ref()
             .map(|quality| (quality.format.as_str(), quality.bitrate));
@@ -308,25 +284,22 @@ fn fetch_loop(
         if shared.state.lock().closed {
             return;
         }
-        match outcome {
-            Ok(marked) if marked > 0 => {
-                debug!("fetched block {block} in {:?}", fetch_start.elapsed());
-                failures = 0;
-            }
-            other => {
-                failures += 1;
-                let message = other.err().map_or_else(
-                    || "the server returned too little audio".to_string(),
-                    |e| e.to_string(),
-                );
-                if failures >= RETRIES {
-                    warn!("stream of {remote_id} failed: {message}");
-                    shared.fail(message);
-                    return;
-                }
-                std::thread::sleep(Duration::from_millis(400 * failures as u64));
-            }
+        if shared.ready_blocks() > before {
+            debug!("fetched from block {block} in {:?}", fetch_start.elapsed());
+            failures = 0;
+            continue;
         }
+        failures += 1;
+        let message = outcome.err().map_or_else(
+            || "the server returned too little audio".to_string(),
+            |e| e.to_string(),
+        );
+        if failures >= RETRIES {
+            warn!("stream of {remote_id} failed: {message}");
+            shared.fail(message);
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(400 * failures as u64));
     }
 }
 
@@ -344,6 +317,18 @@ pub fn start_stream(
         Some((0, BLOCK * FIRST_CHUNK_BLOCKS - 1)),
         transcode,
     )?;
+    if response.total == 0 {
+        let mut data = Vec::new();
+        response
+            .reader
+            .read_to_end(&mut data)
+            .map_err(|_| anyhow!("the stream was interrupted"))?;
+        if looks_like_error_body(data.len() as u64, data.first().copied()) {
+            bail!("the server sent an error instead of audio");
+        }
+        response.total = data.len() as u64;
+        response.reader = Box::new(io::Cursor::new(data));
+    }
     let total = response.total;
     if total == 0 {
         bail!("the server sent no audio");
@@ -737,17 +722,6 @@ mod tests {
     }
 
     #[test]
-    fn prefetching_a_seek_target_fetches_it_without_reading() {
-        let data = audio(3_000_000);
-        let reader = start_stream(client(&serve(data, true)), "id", None).unwrap();
-
-        reader.handle().prefetch(0.8, Duration::from_secs(5));
-
-        let target = (2_400_000 / BLOCK) as usize;
-        assert!(reader.shared.state.lock().have[target]);
-    }
-
-    #[test]
     fn a_server_without_range_support_still_plays_from_a_full_download() {
         let data = audio(900_000);
         let mut reader = start_stream(client(&serve(data.clone(), false)), "id", None).unwrap();
@@ -814,8 +788,7 @@ mod tests {
                 sync_marker: None,
                 last_synced: None,
                 song_count: 0,
-                scrobbles_lastfm: false,
-                scrobbles_listenbrainz: false,
+                scrobbles: false,
             },
             remote_id: String::new(),
             format: Some(format.into()),

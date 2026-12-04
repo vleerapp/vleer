@@ -1,8 +1,10 @@
 use crate::data::models::RemoteSong;
 use anyhow::{Result, anyhow, bail};
+use parking_lot::Mutex;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
-use std::time::Duration;
+use std::net::{SocketAddr, TcpStream};
+use std::time::{Duration, Instant};
 use ureq::Agent;
 use ureq::unversioned::resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver};
 use ureq::unversioned::transport::{DefaultConnector, NextTimeout};
@@ -74,6 +76,10 @@ pub struct StreamResponse {
     pub total: u64,
     pub ranged: bool,
     pub reader: Box<dyn std::io::Read + Send>,
+}
+
+pub fn looks_like_error_body(len: u64, first: Option<u8>) -> bool {
+    len < 2048 && matches!(first, Some(b'{') | Some(b'<'))
 }
 
 fn parse_content_range(value: &str) -> Option<(u64, u64)> {
@@ -340,10 +346,43 @@ fn collect_album_artists(albums: &[Value], into: &mut HashMap<String, String>) {
     }
 }
 
-#[derive(Debug, Default)]
-struct Ipv4First(DefaultResolver);
+const IPV6_PROBE: Duration = Duration::from_millis(250);
+const PROBE_MEMORY: Duration = Duration::from_secs(60);
 
-impl Resolver for Ipv4First {
+#[derive(Debug, Default)]
+struct Probes(Mutex<HashMap<SocketAddr, (bool, Instant)>>);
+
+impl Probes {
+    fn reachable(&self, addr: &SocketAddr, probe: impl Fn(&SocketAddr) -> bool) -> bool {
+        let known = self.0.lock().get(addr).copied();
+        if let Some((works, at)) = known
+            && at.elapsed() < PROBE_MEMORY
+        {
+            return works;
+        }
+        let works = probe(addr);
+        self.0.lock().insert(*addr, (works, Instant::now()));
+        works
+    }
+}
+
+#[derive(Debug, Default)]
+struct PreferIpv6(DefaultResolver, Probes);
+
+fn connection_order(
+    found: &[SocketAddr],
+    reachable: impl Fn(&SocketAddr) -> bool,
+) -> Vec<SocketAddr> {
+    let (v6, v4): (Vec<SocketAddr>, Vec<SocketAddr>) = found.iter().partition(|a| a.is_ipv6());
+    let v6_first = v4.is_empty() || v6.first().is_some_and(reachable);
+    if v6_first {
+        [v6, v4].concat()
+    } else {
+        [v4, v6].concat()
+    }
+}
+
+impl Resolver for PreferIpv6 {
     fn resolve(
         &self,
         uri: &ureq::http::Uri,
@@ -352,18 +391,19 @@ impl Resolver for Ipv4First {
     ) -> Result<ResolvedSocketAddrs, ureq::Error> {
         let found = self.0.resolve(uri, config, timeout)?;
         let mut sorted = self.empty();
-        for addr in found.iter().filter(|addr| addr.is_ipv4()) {
-            sorted.push(*addr);
-        }
-        for addr in found.iter().filter(|addr| addr.is_ipv6()) {
-            sorted.push(*addr);
+        for addr in connection_order(&found, |addr| {
+            self.1.reachable(addr, |addr| {
+                TcpStream::connect_timeout(addr, IPV6_PROBE).is_ok()
+            })
+        }) {
+            sorted.push(addr);
         }
         Ok(sorted)
     }
 }
 
 fn agent_with(config: ureq::config::Config) -> Agent {
-    Agent::with_parts(config, DefaultConnector::default(), Ipv4First::default())
+    Agent::with_parts(config, DefaultConnector::default(), PreferIpv6::default())
 }
 
 impl Client {
@@ -629,34 +669,12 @@ impl Client {
             .get("content-length")
             .and_then(|value| value.to_str().ok())
             .and_then(|value| value.trim().parse::<u64>().ok());
-        let body = response.into_body();
-        match total {
-            Some(total) if total > 0 => Ok(StreamResponse {
-                start: 0,
-                total,
-                ranged: false,
-                reader: Box::new(body.into_reader()),
-            }),
-            _ => {
-                let mut data = Vec::new();
-                body.into_reader()
-                    .take(MAX_STREAM_BYTES)
-                    .read_to_end(&mut data)
-                    .map_err(|_| anyhow!("the stream was interrupted"))?;
-                if data.is_empty() {
-                    bail!("the server sent no audio");
-                }
-                if data.len() < 2048 && matches!(data.first(), Some(b'{') | Some(b'<')) {
-                    bail!("the server sent an error instead of audio");
-                }
-                Ok(StreamResponse {
-                    start: 0,
-                    total: data.len() as u64,
-                    ranged: false,
-                    reader: Box::new(std::io::Cursor::new(data)),
-                })
-            }
-        }
+        Ok(StreamResponse {
+            start: 0,
+            total: total.unwrap_or(0),
+            ranged: false,
+            reader: Box::new(response.into_body().into_reader().take(MAX_STREAM_BYTES)),
+        })
     }
 
     pub fn cover_art(&self, id: &str, size: u32) -> Result<Vec<u8>> {
@@ -1093,6 +1111,30 @@ pub mod mock {
 mod tests {
     use super::mock::{MockServer, failed, ok, param};
     use super::*;
+
+    #[test]
+    fn ipv6_is_probed_once_and_then_remembered() {
+        let probes = Probes::default();
+        let v6: SocketAddr = "[2001:db8::1]:443".parse().unwrap();
+        let calls = std::cell::Cell::new(0);
+        let probe = |_: &SocketAddr| {
+            calls.set(calls.get() + 1);
+            false
+        };
+
+        assert!(!probes.reachable(&v6, probe));
+        assert!(!probes.reachable(&v6, probe));
+        assert_eq!(calls.get(), 1);
+    }
+
+    #[test]
+    fn ipv6_goes_first_only_when_it_actually_connects() {
+        let v4: SocketAddr = "192.0.2.1:443".parse().unwrap();
+        let v6: SocketAddr = "[2001:db8::1]:443".parse().unwrap();
+        assert_eq!(connection_order(&[v4, v6], |_| true), [v6, v4]);
+        assert_eq!(connection_order(&[v6, v4], |_| false), [v4, v6]);
+        assert_eq!(connection_order(&[v6], |_| false), [v6]);
+    }
 
     fn classic(endpoint: &str, query: &str) -> String {
         match endpoint {

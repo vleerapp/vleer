@@ -2,22 +2,28 @@ use crate::data::config::{Config, QualitySetting};
 use crate::data::db::Database;
 use crate::data::models::{Cuid, PendingDownload};
 use crate::data::streaming::{StreamQuality, client_for, quality_for};
-use crate::data::subsonic::Client;
+use crate::data::subsonic::{Client, looks_like_error_body};
 use crate::ui::components::context_menu::{BackgroundUiEvent, BackgroundUiNotifier};
 use crate::ui::layout::navbar;
+use crate::updater::download_progress;
 use anyhow::{Context, Result, anyhow, bail};
 use gpui::{App, BackgroundExecutor, Global};
+use std::cell::Cell;
 use std::collections::HashSet;
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 use tracing::{info, warn};
 use xxhash_rust::xxh3::xxh3_128;
 
 const CHUNK: u64 = 4 * 1024 * 1024;
+const RETRIES: u32 = 5;
+const CANCEL_CHECK: Duration = Duration::from_millis(250);
 const STATUS_KEY: &str = "downloads";
+const FAILED_STATUS_KEY: &str = "downloads.failed";
 
 pub fn downloads_dir() -> PathBuf {
     dirs::data_dir()
@@ -67,6 +73,7 @@ pub fn download_to(
     quality: Option<&StreamQuality>,
     expected: Option<u64>,
     destination: &Path,
+    progress: &dyn Fn(u64, u64) -> bool,
 ) -> Result<u64> {
     let transcode = quality.map(|quality| (quality.format.as_str(), quality.bitrate));
     let part = destination.with_extension("part");
@@ -75,9 +82,11 @@ pub fn download_to(
         .write(true)
         .create_new(true)
         .open(&part)?;
+    let cancelled = Cell::new(false);
     let outcome = (|| -> Result<u64> {
-        let copy = |reader: &mut dyn Read, file: &mut File| -> Result<u64> {
+        let copy = |reader: &mut dyn Read, file: &mut File, total: u64| -> Result<u64> {
             let mut written = 0u64;
+            let mut offset = file.stream_position()?;
             let mut buf = vec![0u8; 64 * 1024];
             loop {
                 let n = reader
@@ -88,31 +97,70 @@ pub fn download_to(
                 }
                 file.write_all(&buf[..n])?;
                 written += n as u64;
+                offset += n as u64;
+                if !progress(offset, total) {
+                    cancelled.set(true);
+                    bail!("the download was cancelled");
+                }
             }
         };
-        let mut response = client.stream_open(remote_id, Some((0, CHUNK - 1)), transcode)?;
-        let total = response.total;
-        let ranged = response.ranged;
-        let mut written = copy(&mut response.reader, &mut file)?;
-        if !ranged && expected.is_some_and(|expected| expected != written) {
-            bail!("the download was cut short");
-        }
-        while written < total {
-            let end = (written + CHUNK).min(total) - 1;
-            let mut response = client.stream_open(remote_id, Some((written, end)), transcode)?;
-            if !response.ranged || response.start != written {
-                bail!("the server stopped honouring range requests");
+        let mut total = 0u64;
+        let mut furthest = 0u64;
+        let mut failures = 0u32;
+        loop {
+            let from = file.stream_position()?;
+            let end = match total {
+                0 => from + CHUNK,
+                total => (from + CHUNK).min(total),
+            } - 1;
+            let attempt = (|| -> Result<bool> {
+                let mut response = client.stream_open(remote_id, Some((from, end)), transcode)?;
+                total = response.total;
+                if response.ranged {
+                    if response.start != from {
+                        bail!("the server stopped honouring range requests");
+                    }
+                    if copy(&mut response.reader, &mut file, total)? == 0 {
+                        bail!("the download was cut short");
+                    }
+                    return Ok(file.stream_position()? >= total);
+                }
+                file.set_len(0)?;
+                file.rewind()?;
+                let written = copy(&mut response.reader, &mut file, total)?;
+                if total == 0 {
+                    let mut first = [0u8; 1];
+                    let mut saved = File::open(&part)?;
+                    let first = (saved.read(&mut first)? == 1).then_some(first[0]);
+                    if written == 0 || looks_like_error_body(written, first) {
+                        bail!("the server sent no audio");
+                    }
+                }
+                if (total != 0 && written != total)
+                    || expected.is_some_and(|expected| expected != written)
+                {
+                    bail!("the download was cut short");
+                }
+                Ok(true)
+            })();
+            let reached = file.stream_position()?;
+            match attempt {
+                Ok(true) => break,
+                Ok(false) => {}
+                Err(e) if cancelled.get() => return Err(e),
+                Err(e) => {
+                    failures = if reached > furthest { 1 } else { failures + 1 };
+                    if failures >= RETRIES {
+                        return Err(e);
+                    }
+                    warn!("download of {remote_id} interrupted at {reached} bytes: {e:#}");
+                    std::thread::sleep(Duration::from_millis(400 * failures as u64));
+                }
             }
-            if copy(&mut response.reader, &mut file)? == 0 {
-                bail!("the download was cut short");
-            }
-            written = file.stream_position()?;
+            furthest = furthest.max(reached);
         }
         file.flush()?;
-        if written != total {
-            bail!("the download was cut short");
-        }
-        Ok(written)
+        Ok(file.stream_position()?)
     })();
     drop(file);
     match outcome {
@@ -234,6 +282,7 @@ impl DownloadManager {
     fn work(&self, db: &Database, setting: &QualitySetting) {
         let mut done = 0usize;
         let mut failed = HashSet::new();
+        navbar::status().clear(FAILED_STATUS_KEY);
         loop {
             let pending: Vec<PendingDownload> = db
                 .pending_downloads()
@@ -244,33 +293,54 @@ impl DownloadManager {
             let Some(download) = pending.into_iter().next() else {
                 break;
             };
-            let left = db
-                .pending_downloads()
-                .map_or(1, |pending| pending.len().max(1));
-            navbar::status().set(
-                STATUS_KEY,
-                format!("Downloading: {} left", left),
-                Some(done as f32 / (done + left) as f32),
-                crate::status::StatusColor::Accent,
-            );
-            match self.fetch_one(db, &download, setting) {
-                Ok(()) => done += 1,
+            let batch = db
+                .download_batch()
+                .ok()
+                .filter(|(_, total)| *total > 1)
+                .map(|(finished, total)| format!(" ({}/{total})", finished + 1));
+            let checked = Cell::new(Instant::now());
+            let progress = |current, total| {
+                let (mut text, ratio) = download_progress(current, total);
+                if let Some(batch) = &batch {
+                    text.push_str(batch);
+                }
+                navbar::status().set(STATUS_KEY, text, ratio, crate::status::StatusColor::Accent);
+                if checked.get().elapsed() < CANCEL_CHECK {
+                    return true;
+                }
+                checked.set(Instant::now());
+                db.is_download_requested(&download.source_id)
+            };
+            progress(0, 0);
+            match self.fetch_one(db, &download, setting, &progress) {
+                Ok(()) => {
+                    done += 1;
+                    if let Some(notifier) = &self.notifier {
+                        notifier.notify(BackgroundUiEvent::DownloadFinished);
+                    }
+                }
+                Err(_) if !db.is_download_requested(&download.source_id) => {}
                 Err(e) => {
                     warn!("download of song {} failed: {e:#}", download.song_id);
                     failed.insert(download.source_id.clone());
                     let _ = db.cancel_download_request(&download.source_id);
                 }
             }
-            if done.is_multiple_of(25) {
-                db.refresh_origins();
-                self.notify();
-            }
         }
         navbar::status().clear(STATUS_KEY);
-        db.refresh_origins();
+        if let Err(e) = db.end_download_batch() {
+            warn!("could not close the download batch: {e}");
+        }
+        if !failed.is_empty() {
+            navbar::status().set(
+                FAILED_STATUS_KEY,
+                format!("Downloads failed: {}", failed.len()),
+                None,
+                crate::status::StatusColor::Warning,
+            );
+        }
         if done > 0 {
             info!("downloaded {done} songs");
-            self.notify();
         }
     }
 
@@ -279,6 +349,7 @@ impl DownloadManager {
         db: &Database,
         download: &PendingDownload,
         setting: &QualitySetting,
+        progress: &dyn Fn(u64, u64) -> bool,
     ) -> Result<()> {
         let client = client_for(db, &download.choice)?;
         let quality = quality_for(
@@ -301,6 +372,7 @@ impl DownloadManager {
             quality.as_ref(),
             expected,
             &destination,
+            progress,
         )
         .with_context(|| format!("downloading {}", download.choice.remote_id))?;
         let bitrate = quality
@@ -308,7 +380,10 @@ impl DownloadManager {
             .or(download.choice.bitrate);
         if !db.finish_download(&download.source_id, &name, bitrate)? {
             let _ = std::fs::remove_file(&destination);
-        } else if db
+            return Ok(());
+        }
+        db.mark_downloaded(&download.song_id);
+        if db
             .get_song(&download.song_id)?
             .is_some_and(|song| song.lufs.is_none())
         {
@@ -347,6 +422,7 @@ mod tests {
             None,
             None,
             &target,
+            &|_, _| true,
         )
         .unwrap();
 
@@ -355,9 +431,81 @@ mod tests {
         assert!(!target.with_extension("part").exists());
 
         let other = dir.join("other.flac");
-        let dead = download_to(&client("http://127.0.0.1:9"), "id", None, None, &other);
+        let dead = download_to(
+            &client("http://127.0.0.1:9"),
+            "id",
+            None,
+            None,
+            &other,
+            &|_, _| true,
+        );
         assert!(dead.is_err());
         assert!(!other.exists() && !other.with_extension("part").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_download_resumes_where_the_connection_dropped() {
+        use std::io::{BufRead, BufReader};
+        let data = audio(1_000_000);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let served = data.clone();
+        std::thread::spawn(move || {
+            for (attempt, stream) in listener.incoming().flatten().enumerate() {
+                let mut reader = BufReader::new(stream);
+                let mut from = 0usize;
+                let mut line = String::new();
+                while reader.read_line(&mut line).unwrap_or(0) > 2 {
+                    if let Some(value) = line.to_ascii_lowercase().strip_prefix("range: bytes=") {
+                        from = value.split_once('-').unwrap().0.parse().unwrap();
+                    }
+                    line.clear();
+                }
+                let out = reader.get_mut();
+                let last = served.len() - 1;
+                let _ = write!(
+                    out,
+                    "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {from}-{last}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    served.len(),
+                    served.len() - from
+                );
+                let until = if attempt == 0 { 400_000 } else { served.len() };
+                let _ = out.write_all(&served[from..until]);
+            }
+        });
+        let dir = std::env::temp_dir().join(format!("vleer_resume_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("song.flac");
+
+        download_to(&client(&url), "id", None, None, &target, &|_, _| true).unwrap();
+
+        assert_eq!(std::fs::read(&target).unwrap(), data);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_cancelled_download_stops_at_once_and_leaves_nothing() {
+        let dir = std::env::temp_dir().join(format!("vleer_cancel_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("song.flac");
+        let calls = Cell::new(0);
+
+        let result = download_to(
+            &client(&serve(audio(1_000_000), true)),
+            "id",
+            None,
+            None,
+            &target,
+            &|_, _| {
+                calls.set(calls.get() + 1);
+                false
+            },
+        );
+
+        assert!(result.is_err());
+        assert_eq!(calls.get(), 1);
+        assert!(!target.exists() && !target.with_extension("part").exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -378,8 +526,7 @@ mod tests {
                     sync_marker: None,
                     last_synced: None,
                     song_count: 0,
-                    scrobbles_lastfm: false,
-                    scrobbles_listenbrainz: false,
+                    scrobbles: false,
                 },
                 remote_id: remote.to_string(),
                 format: Some("flac".into()),

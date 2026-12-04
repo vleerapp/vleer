@@ -160,21 +160,7 @@ impl Updater {
     }
 
     fn report_download(&self, current: u64, total: u64) {
-        let mb = |b: u64| b as f64 / 1_048_576.0;
-        let (text, ratio) = if total == 0 {
-            (format!("Downloading: {:.1} MB", mb(current)), None)
-        } else {
-            let r = (current as f32 / total as f32).clamp(0.0, 1.0);
-            (
-                format!(
-                    "Downloading: {:.1}/{:.1} MB - {:.0}%",
-                    mb(current),
-                    mb(total),
-                    r * 100.0
-                ),
-                Some(r),
-            )
-        };
+        let (text, ratio) = download_progress(current, total);
         self.report_status(
             "update.download",
             text,
@@ -395,6 +381,23 @@ elseif (Test-Path '{fallback}') {{ Start-Process '{fallback}' }}
             std::process::exit(0);
         }
     }
+}
+
+pub fn download_progress(current: u64, total: u64) -> (String, Option<f32>) {
+    let mb = |b: u64| b as f64 / 1_048_576.0;
+    if total == 0 {
+        return (format!("Downloading: {:.1} MB", mb(current)), None);
+    }
+    let ratio = (current as f32 / total as f32).clamp(0.0, 1.0);
+    (
+        format!(
+            "Downloading: {:.1}/{:.1} MB - {:.0}%",
+            mb(current),
+            mb(total),
+            ratio * 100.0
+        ),
+        Some(ratio),
+    )
 }
 
 pub fn verify_signature(public_key: &str, data: &[u8], sig_content: &str) -> Result<()> {

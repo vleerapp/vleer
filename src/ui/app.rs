@@ -532,6 +532,9 @@ pub async fn run() -> Result<()> {
                         BackgroundUiEvent::CoversChanged => {
                             cx.set_global(CoversChanged);
                         }
+                        BackgroundUiEvent::ServerConfigChanged => {
+                            crate::data::sync::save_server_config(cx);
+                        }
                         BackgroundUiEvent::ServersChanged => {
                             cx.set_global(ServersChanged);
                         }
@@ -547,6 +550,13 @@ pub async fn run() -> Result<()> {
                                 );
                             }
                             cx.set_global(QueueChanged);
+                        }
+                        BackgroundUiEvent::DownloadFinished => {
+                            if cx.has_global::<crate::media::playback::Playback>() {
+                                cx.update_global::<crate::media::playback::Playback, _>(
+                                    |playback, cx| playback.adopt_download(cx),
+                                );
+                            }
                         }
                         BackgroundUiEvent::LoudnessChanged => {
                             if cx.has_global::<crate::media::playback::Playback>() {
@@ -567,6 +577,7 @@ pub async fn run() -> Result<()> {
             .detach();
             open_main_window(cx);
 
+            crate::data::sync::load_server_config(cx);
             Scanner::init(cx);
             SyncManager::init(cx);
             crate::data::streaming::sweep_cache();
