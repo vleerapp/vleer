@@ -52,6 +52,8 @@ pub enum BackgroundUiEvent {
     LibraryDataChanged,
     CoversChanged,
     LoudnessChanged,
+    DownloadFinished,
+    ServerConfigChanged,
     ServersChanged,
     SongsReplaced(std::sync::Arc<crate::data::models::ServerRemoval>),
 }
@@ -819,7 +821,7 @@ fn base_playlist_context_menu_items(playlist_id: Cuid, cx: &App) -> Vec<ContextM
             }
         }),
         ContextMenuItem::separator(),
-        ContextMenuItem::entry("Clear playlist", icons::X, {
+        ContextMenuItem::entry("Clear playlist", icons::ERASER, {
             let id = playlist_id.clone();
             move |_, cx| {
                 let id = &id;
@@ -859,10 +861,11 @@ fn download_items(
     origin: &Origin,
     songs: Vec<Cuid>,
     noun: &str,
+    pending: usize,
 ) -> (Vec<ContextMenuItem>, Option<ContextMenuItem>) {
     let mut items = Vec::new();
     let mut remove = None;
-    if origin.streamed > 0 {
+    if origin.streamed as usize > pending {
         let ids = songs.clone();
         items.push(ContextMenuItem::entry(
             if origin.songs == 1 {
@@ -880,13 +883,15 @@ fn download_items(
             },
         ));
     }
-    if origin.downloaded > 0 {
+    if origin.downloaded > 0 || pending > 0 {
         remove = Some(ContextMenuItem::destructive(
-            if origin.songs == 1 {
-                "Remove download".to_string()
-            } else {
-                format!("Remove {noun} downloads")
-            },
+            match (origin.downloaded > 0, origin.songs == 1) {
+                (true, true) => "Remove download",
+                (true, false) => "Remove downloads",
+                (false, true) => "Cancel download",
+                (false, false) => "Cancel downloads",
+            }
+            .to_string(),
             icons::DOWNLOAD_OFF,
             move |_, cx| {
                 let db = cx.global::<Database>().clone();
@@ -903,8 +908,15 @@ fn with_downloads(
     origin: Origin,
     songs: Vec<Cuid>,
     noun: &str,
+    db: &Database,
 ) -> Vec<ContextMenuItem> {
-    let (extra, remove) = download_items(&origin, songs, noun);
+    let pending = db
+        .pending_downloads()
+        .unwrap_or_default()
+        .iter()
+        .filter(|download| songs.contains(&download.song_id))
+        .count();
+    let (extra, remove) = download_items(&origin, songs, noun, pending);
     for (offset, item) in extra.into_iter().enumerate() {
         items.insert(offset, item);
     }
@@ -927,6 +939,7 @@ pub fn song_context_menu_items(song_id: Cuid, cx: &App) -> Vec<ContextMenuItem> 
         origin,
         vec![song_id],
         "songs",
+        cx.global::<Database>(),
     )
 }
 
@@ -944,6 +957,7 @@ pub fn album_context_menu_items(album_id: Cuid, cx: &App) -> Vec<ContextMenuItem
         origin,
         songs,
         "album",
+        db,
     )
 }
 
@@ -959,8 +973,8 @@ fn server_playlist_items(playlist_id: &Cuid, cx: &App) -> Vec<ContextMenuItem> {
         let playlist_id = playlist_id.clone();
         if hosts.contains(&server.id) {
             items.push(ContextMenuItem::entry(
-                format!("Stop syncing with {}", server.name),
-                icons::X,
+                format!("Unlink from {}", server.name),
+                icons::UNLINK,
                 move |_, cx| {
                     let (playlist_id, server_id) = (&playlist_id, &server.id);
                     write_and_notify(cx, move |db| {
@@ -998,6 +1012,7 @@ pub fn playlist_context_menu_items(playlist_id: Cuid, cx: &App) -> Vec<ContextMe
         origin,
         songs,
         "songs",
+        db,
     );
     let after_pin = items
         .iter()
