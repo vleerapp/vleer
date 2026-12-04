@@ -7,7 +7,7 @@ use tracing::error;
 use crate::{
     data::{
         db::Database,
-        models::{Cuid, LibraryFile},
+        models::LibraryFile,
         scanner::{Scanner, expand_tilde, forget_missing, missing_paths},
     },
     ui::{
@@ -58,7 +58,7 @@ pub struct MissingSongsView {
     source: Option<String>,
     root: String,
     files: Vec<LibraryFile>,
-    selected: FxHashSet<Cuid>,
+    selected: FxHashSet<String>,
     grouping: Grouping,
     query: String,
     items: Vec<Item>,
@@ -164,7 +164,8 @@ impl MissingSongsView {
             cx.update(|cx| {
                 this.update(cx, |this, cx| {
                     this.root = root;
-                    this.selected.retain(|id| files.iter().any(|f| &f.id == id));
+                    this.selected
+                        .retain(|path| files.iter().any(|f| &f.file_path == path));
                     this.files = files;
                     this.rebuild();
                     cx.notify();
@@ -233,13 +234,16 @@ impl MissingSongsView {
     }
 
     fn toggle(&mut self, indices: &[usize], cx: &mut Context<Self>) {
-        let ids: Vec<Cuid> = indices.iter().map(|&i| self.files[i].id.clone()).collect();
-        if ids.iter().all(|id| self.selected.contains(id)) {
-            for id in &ids {
-                self.selected.remove(id);
+        let paths: Vec<String> = indices
+            .iter()
+            .map(|&i| self.files[i].file_path.clone())
+            .collect();
+        if paths.iter().all(|path| self.selected.contains(path)) {
+            for path in &paths {
+                self.selected.remove(path);
             }
         } else {
-            self.selected.extend(ids);
+            self.selected.extend(paths);
         }
         cx.notify();
     }
@@ -257,20 +261,17 @@ impl MissingSongsView {
         if self.selected.is_empty() || self.remove_task.is_some() {
             return;
         }
-        let ids: Vec<Cuid> = self.selected.iter().cloned().collect();
-        let paths: HashSet<String> = self
-            .files
-            .iter()
-            .filter(|f| self.selected.contains(&f.id))
-            .map(|f| f.file_path.clone())
-            .collect();
+        let paths: HashSet<String> = self.selected.iter().cloned().collect();
         let db = cx.global::<Database>().clone();
         let scanner = cx.global::<Scanner>().clone();
         let bg = cx.background_executor().clone();
 
         self.remove_task = Some(cx.spawn(async move |this, cx: &mut AsyncApp| {
             let result = bg
-                .spawn(async move { scanner.delete_songs_exclusive(&db, &ids).await })
+                .spawn({
+                    let paths: Vec<String> = paths.iter().cloned().collect();
+                    async move { scanner.delete_files_exclusive(&db, &paths).await }
+                })
                 .await;
             cx.update(|cx| {
                 match result {
@@ -301,7 +302,7 @@ impl Render for MissingSongsView {
             && self
                 .visible
                 .iter()
-                .all(|&i| self.selected.contains(&self.files[i].id));
+                .all(|&i| self.selected.contains(&self.files[i].file_path));
         let source = self.source.clone().unwrap_or_default();
         let total = self.files.len();
 
@@ -411,7 +412,7 @@ impl Render for MissingSongsView {
                                     let ids = ids.clone();
                                     let all = ids
                                         .iter()
-                                        .all(|&i| this.selected.contains(&this.files[i].id));
+                                        .all(|&i| this.selected.contains(&this.files[i].file_path));
                                     let name = format!("{name} \u{00B7} {}", ids.len());
                                     let list_view = list_view.clone();
                                     wrap.justify_end()
@@ -435,7 +436,7 @@ impl Render for MissingSongsView {
                                 Item::Row(file_idx) => {
                                     let file_idx = *file_idx;
                                     let file = &this.files[file_idx];
-                                    let selected = this.selected.contains(&file.id);
+                                    let selected = this.selected.contains(&file.file_path);
                                     let cover = cover_uri(
                                         file.image_id.as_deref(),
                                         match &file.album_id {
@@ -490,7 +491,6 @@ impl Render for MissingSongsView {
                                                             flex_col()
                                                                 .flex_1()
                                                                 .min_w_0()
-                                                                .gap(px(2.0))
                                                                 .items_start()
                                                                 .child(
                                                                     div()

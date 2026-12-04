@@ -7,7 +7,9 @@ use std::{collections::HashMap, rc::Rc, time::Duration};
 use tracing::{debug, error};
 
 use crate::{
-    data::{config::Config, db::Database, scanner::Scanner, telemetry::Telemetry},
+    data::{
+        config::Config, db::Database, scanner::Scanner, sync::SyncManager, telemetry::Telemetry,
+    },
     media::{controller::MediaController, playback::Playback, queue::Queue},
     services::{
         discord_rpc::DiscordPresence,
@@ -25,7 +27,7 @@ use crate::{
             card::ViewportWidth,
             context_menu::{
                 BackgroundUiEvent, BackgroundUiNotifier, CoversChanged, HomeDataChanged,
-                LibraryDataChanged, PinnedItemsChanged, QueueChanged,
+                LibraryDataChanged, PinnedItemsChanged, QueueChanged, ServersChanged,
             },
             div::{flex_col, flex_row},
             input::bind_input_keys,
@@ -453,6 +455,7 @@ pub async fn run() -> Result<()> {
             cx.set_global(SidePanel::default());
             cx.set_global(ViewportWidth::default());
             cx.set_global(QueueChanged);
+            cx.set_global(ServersChanged);
 
             let is_first_launch = Telemetry::is_first_launch(&data_dir);
 
@@ -529,6 +532,32 @@ pub async fn run() -> Result<()> {
                         BackgroundUiEvent::CoversChanged => {
                             cx.set_global(CoversChanged);
                         }
+                        BackgroundUiEvent::ServerConfigChanged => {
+                            crate::data::sync::save_server_config(cx);
+                        }
+                        BackgroundUiEvent::ServersChanged => {
+                            cx.set_global(ServersChanged);
+                        }
+                        BackgroundUiEvent::SongsReplaced(change) => {
+                            if cx.has_global::<crate::media::queue::Queue>() {
+                                cx.update_global::<crate::media::queue::Queue, _>(|queue, _| {
+                                    queue.replace_songs(&change.remapped, &change.deleted);
+                                });
+                            }
+                            if cx.has_global::<crate::media::playback::Playback>() {
+                                cx.update_global::<crate::media::playback::Playback, _>(
+                                    |playback, _| playback.replace_current_song(&change.remapped),
+                                );
+                            }
+                            cx.set_global(QueueChanged);
+                        }
+                        BackgroundUiEvent::DownloadFinished => {
+                            if cx.has_global::<crate::media::playback::Playback>() {
+                                cx.update_global::<crate::media::playback::Playback, _>(
+                                    |playback, cx| playback.adopt_download(cx),
+                                );
+                            }
+                        }
                         BackgroundUiEvent::LoudnessChanged => {
                             if cx.has_global::<crate::media::playback::Playback>() {
                                 cx.update_global::<crate::media::playback::Playback, _>(
@@ -548,7 +577,11 @@ pub async fn run() -> Result<()> {
             .detach();
             open_main_window(cx);
 
+            crate::data::sync::load_server_config(cx);
             Scanner::init(cx);
+            SyncManager::init(cx);
+            crate::data::streaming::sweep_cache();
+            crate::data::downloads::DownloadManager::init(cx);
             trim_heap_periodically(cx);
         });
 

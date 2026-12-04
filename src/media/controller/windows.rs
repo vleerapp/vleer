@@ -248,8 +248,9 @@ fn attach_position_handler(
     >::new(move |_, args| {
         let args: &PlaybackPositionChangeRequestedEventArgs = args.ok()?;
         let position = args.RequestedPlaybackPosition()?;
-        let duration = std::time::Duration::from(position);
-        let _ = playback_tx.send(PlaybackCommand::Seek(duration.as_secs_f32()));
+        let _ = playback_tx.send(PlaybackCommand::Seek(
+            position.whole_millis() as f32 / 1000.0,
+        ));
         Ok(())
     });
 
@@ -270,9 +271,7 @@ fn apply_playback(
 
     if let Some(position_ms) = position_ms {
         smtc.timeline_properties
-            .SetPosition(TimeSpan::from(std::time::Duration::from_millis(
-                position_ms,
-            )))?;
+            .SetPosition(timespan_from_ms(position_ms))?;
         smtc.controls
             .UpdateTimelineProperties(&smtc.timeline_properties)?;
     }
@@ -280,11 +279,13 @@ fn apply_playback(
     Ok(())
 }
 
+fn timespan_from_ms(ms: u64) -> TimeSpan {
+    TimeSpan::from_millis(i64::try_from(ms).unwrap_or(i64::MAX))
+}
+
 fn apply_position(smtc: &mut SmtcState, position_ms: u64) -> Result<()> {
     smtc.timeline_properties
-        .SetPosition(TimeSpan::from(std::time::Duration::from_millis(
-            position_ms,
-        )))?;
+        .SetPosition(timespan_from_ms(position_ms))?;
     smtc.controls
         .UpdateTimelineProperties(&smtc.timeline_properties)?;
     Ok(())
@@ -304,21 +305,17 @@ fn apply_metadata(smtc: &mut SmtcState, metadata: ResolvedMetadata) -> Result<()
     }
 
     if let Some(duration_ms) = metadata.duration_ms {
-        let duration = std::time::Duration::from_millis(duration_ms);
+        let duration = timespan_from_ms(duration_ms);
         smtc.timeline_properties.SetStartTime(TimeSpan::default())?;
         smtc.timeline_properties
             .SetMinSeekTime(TimeSpan::default())?;
-        smtc.timeline_properties
-            .SetEndTime(TimeSpan::from(duration))?;
-        smtc.timeline_properties
-            .SetMaxSeekTime(TimeSpan::from(duration))?;
+        smtc.timeline_properties.SetEndTime(duration)?;
+        smtc.timeline_properties.SetMaxSeekTime(duration)?;
     }
 
     if let Some(position_ms) = metadata.position_ms {
         smtc.timeline_properties
-            .SetPosition(TimeSpan::from(std::time::Duration::from_millis(
-                position_ms,
-            )))?;
+            .SetPosition(timespan_from_ms(position_ms))?;
     }
 
     if let Some(artwork) = metadata

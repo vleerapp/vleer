@@ -2,12 +2,13 @@ use anyhow::{Context, Result};
 use image::{DynamicImage, GenericImageView, imageops::FilterType, load_from_memory};
 use lofty::ape::ApeTag;
 use lofty::config::ParseOptions;
-use lofty::file::{AudioFile, TaggedFileExt};
+use lofty::file::{AudioFile, FileType, TaggedFileExt};
 use lofty::id3::v2::{Frame, Id3v2Tag};
-use lofty::mp4::{AtomData, AtomIdent, Ilst};
+use lofty::mp4::{AtomData, AtomIdent, Ilst, Mp4Codec, Mp4File};
 use lofty::ogg::tag::VorbisComments;
 use lofty::picture::PictureType;
 use lofty::probe::Probe;
+use lofty::properties::FileProperties;
 use lofty::tag::{Accessor, ItemKey, Tag, TagType};
 use rodio::Decoder;
 use rodio::decoder::DecoderBuilder;
@@ -20,7 +21,7 @@ use std::time::Duration;
 use symphonia_adapter_libopus::OpusDecoder;
 
 use crate::data::fingerprint::audio_fingerprint;
-use crate::data::models::Cuid;
+use crate::data::models::{AudioFormat, Cuid};
 
 const PROBE_BUFFER_CAPACITY: usize = 64 * 1024;
 
@@ -140,6 +141,9 @@ pub struct AudioMetadata {
     pub omm_song_id: Option<String>,
     pub omm_album_id: Option<String>,
     pub omm_artist_id: Option<String>,
+    pub format: Option<AudioFormat>,
+    pub disc_number: Option<u32>,
+    pub mbid: Option<String>,
 }
 
 pub fn normalize_omm_id(raw: &str) -> Option<String> {
@@ -392,6 +396,13 @@ fn extract_metadata_from_tag(tag: Option<&Tag>, duration: Duration) -> AudioMeta
         omm_song_id: omm_ids.0,
         omm_album_id: omm_ids.1,
         omm_artist_id: omm_ids.2,
+        format: None,
+        disc_number: tag.and_then(|tag| tag.disk()),
+        mbid: tag
+            .and_then(|tag| tag.get_string(ItemKey::MusicBrainzRecordingId))
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(str::to_string),
     }
 }
 
@@ -403,6 +414,58 @@ fn open_probe(path: &Path) -> Result<Probe<BufReader<File>>> {
     let file = File::open(path).with_context(|| format!("Failed to open {:?}", path))?;
     let reader = BufReader::with_capacity(PROBE_BUFFER_CAPACITY, file);
     Ok(Probe::new(reader))
+}
+
+fn audio_format(
+    cache: &Rc<RefCell<BlockCache>>,
+    file_type: FileType,
+    properties: &FileProperties,
+) -> AudioFormat {
+    let codec = match file_type {
+        FileType::Aac => "aac",
+        FileType::Aiff => "aiff",
+        FileType::Ape => "ape",
+        FileType::Flac => "flac",
+        FileType::Mpeg => "mp3",
+        FileType::Mp4 => mp4_codec(cache),
+        FileType::Mpc => "musepack",
+        FileType::Opus => "opus",
+        FileType::Vorbis => "vorbis",
+        FileType::Speex => "speex",
+        FileType::Wav => "wav",
+        FileType::WavPack => "wavpack",
+        _ => "unknown",
+    };
+    let bitrate = properties
+        .audio_bitrate()
+        .or_else(|| properties.overall_bitrate())
+        .filter(|kbps| *kbps > 0)
+        .and_then(|kbps| i32::try_from(kbps).ok());
+    AudioFormat { codec, bitrate }
+}
+
+fn mp4_codec(cache: &Rc<RefCell<BlockCache>>) -> &'static str {
+    let file = Mp4File::read_from(
+        &mut BlockCache::reader(cache),
+        ParseOptions::new().read_tags(false),
+    );
+    match file.ok().and_then(|file| file.properties().codec()) {
+        Some(Mp4Codec::AAC) => "aac",
+        Some(Mp4Codec::ALAC) => "alac",
+        Some(Mp4Codec::MP3) => "mp3",
+        Some(Mp4Codec::FLAC) => "flac",
+        _ => "unknown",
+    }
+}
+
+pub fn read_audio_format(path: &Path) -> Result<AudioFormat> {
+    let cache = BlockCache::open(path)?;
+    let probe = Probe::new(BlockCache::reader(&cache))
+        .guess_file_type()?
+        .options(ParseOptions::new().read_tags(false));
+    let file_type = probe.file_type().context("unknown file type")?;
+    let tagged_file = probe.read()?;
+    Ok(audio_format(&cache, file_type, tagged_file.properties()))
 }
 
 pub fn read_track(path: &Path) -> Result<(AudioMetadata, String)> {
@@ -418,7 +481,12 @@ pub fn read_track(path: &Path) -> Result<(AudioMetadata, String)> {
         .primary_tag()
         .or_else(|| tagged_file.first_tag());
 
-    let metadata = extract_metadata_from_tag(tag, duration);
+    let mut metadata = extract_metadata_from_tag(tag, duration);
+    metadata.format = Some(audio_format(
+        &cache,
+        tagged_file.file_type(),
+        tagged_file.properties(),
+    ));
     let audio_hash = audio_fingerprint(&mut BlockCache::reader(&cache))
         .with_context(|| format!("Failed to fingerprint {:?}", path))?;
     Ok((metadata, audio_hash))
@@ -522,13 +590,40 @@ impl<R: Seek> Seek for Offset<R> {
                 let end = (self.start + self.len) as i64;
                 SeekFrom::Start(end.saturating_add(offset).max(self.start as i64) as u64)
             }
-            current @ SeekFrom::Current(_) => current,
+            SeekFrom::Current(offset) => {
+                let here = self.inner.stream_position()?;
+                let target = (here as i64).saturating_add(offset);
+                SeekFrom::Start(target.max(self.start as i64) as u64)
+            }
         };
         Ok(self.inner.seek(absolute)?.saturating_sub(self.start))
     }
 }
 
-fn id3v2_len(file: &mut File, file_len: u64) -> std::io::Result<u64> {
+pub enum MediaReader {
+    File(BufReader<File>),
+    Remote(crate::data::streaming::RemoteReader),
+}
+
+impl Read for MediaReader {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Self::File(reader) => reader.read(buf),
+            Self::Remote(reader) => reader.read(buf),
+        }
+    }
+}
+
+impl Seek for MediaReader {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        match self {
+            Self::File(reader) => reader.seek(to),
+            Self::Remote(reader) => reader.seek(to),
+        }
+    }
+}
+
+fn id3v2_len<R: Read + Seek>(file: &mut R, file_len: u64) -> std::io::Result<u64> {
     let mut start = 0u64;
     loop {
         let mut header = [0u8; 10];
@@ -548,12 +643,69 @@ fn id3v2_len(file: &mut File, file_len: u64) -> std::io::Result<u64> {
     }
 }
 
-pub fn open_decoder(path: &str) -> Result<Decoder<Offset<BufReader<File>>>> {
-    let mut file = File::open(path).with_context(|| format!("open {path}"))?;
+fn empty_info_frame_len<R: Read + Seek>(file: &mut R, start: u64) -> std::io::Result<u64> {
+    const MPEG1_KBPS: [u64; 14] = [
+        32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320,
+    ];
+    const MPEG2_KBPS: [u64; 14] = [8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160];
+    const SAMPLE_RATES: [u64; 3] = [44_100, 48_000, 32_000];
+    let mut frame = [0u8; 48];
+    file.seek(SeekFrom::Start(start))?;
+    if file.read_exact(&mut frame).is_err() {
+        return Ok(0);
+    }
+    let version = (frame[1] >> 3) & 3;
+    let layer = (frame[1] >> 1) & 3;
+    if frame[0] != 0xFF || frame[1] & 0xE0 != 0xE0 || version == 1 || layer != 1 {
+        return Ok(0);
+    }
+    let mpeg1 = version == 3;
+    let kbps_table = if mpeg1 { MPEG1_KBPS } else { MPEG2_KBPS };
+    let kbps = usize::from(frame[2] >> 4)
+        .checked_sub(1)
+        .and_then(|index| kbps_table.get(index));
+    let sample_rate = SAMPLE_RATES.get(usize::from((frame[2] >> 2) & 3));
+    let (Some(kbps), Some(sample_rate)) = (kbps, sample_rate) else {
+        return Ok(0);
+    };
+    let mono = frame[3] >> 6 == 3;
+    let tag = 4 + match (mpeg1, mono) {
+        (true, false) => 32,
+        (true, true) | (false, false) => 17,
+        (false, true) => 9,
+    };
+    let is_info = matches!(&frame[tag..tag + 4], b"Info" | b"Xing");
+    let has_count = frame[tag + 7] & 1 != 0;
+    if !is_info || !has_count || frame[tag + 8..tag + 12] != [0; 4] {
+        return Ok(0);
+    }
+    let sample_rate = match version {
+        3 => *sample_rate,
+        2 => sample_rate / 2,
+        _ => sample_rate / 4,
+    };
+    let slots = if mpeg1 { 144 } else { 72 };
+    Ok(slots * kbps * 1000 / sample_rate + u64::from((frame[2] >> 1) & 1))
+}
+
+pub fn open_decoder(path: &str) -> Result<Decoder<Offset<MediaReader>>> {
+    let file = File::open(path).with_context(|| format!("open {path}"))?;
     let file_len = file.metadata()?.len();
-    let start = id3v2_len(&mut file, file_len)?;
+    decoder_for(MediaReader::File(BufReader::new(file)), file_len)
+}
+
+pub fn open_remote_decoder(
+    reader: crate::data::streaming::RemoteReader,
+) -> Result<Decoder<Offset<MediaReader>>> {
+    let len = reader.len();
+    decoder_for(MediaReader::Remote(reader), len)
+}
+
+fn decoder_for(mut media: MediaReader, file_len: u64) -> Result<Decoder<Offset<MediaReader>>> {
+    let mut start = id3v2_len(&mut media, file_len)?;
+    start = (start + empty_info_frame_len(&mut media, start)?).min(file_len);
     let len = file_len - start;
-    let reader = Offset::new(BufReader::new(file), start, len)?;
+    let reader = Offset::new(media, start, len)?;
     DecoderBuilder::new()
         .with_decoder::<OpusDecoder>()
         .with_data(reader)
@@ -567,6 +719,21 @@ mod tests {
     use super::*;
     use lofty::TextEncoding;
     use lofty::id3::v2::ExtendedTextFrame;
+
+    #[test]
+    fn only_info_frames_without_a_frame_count_are_skipped() {
+        let mut data = vec![0u8; 2048];
+        data[..4].copy_from_slice(&[0xFF, 0xFB, 0xE0, 0x44]);
+        data[36..40].copy_from_slice(b"Info");
+        data[43] = 0x0F;
+        let skipped = |data: &[u8]| empty_info_frame_len(&mut io::Cursor::new(data), 0).unwrap();
+        assert_eq!(skipped(&data), 1044);
+        data[47] = 1;
+        assert_eq!(skipped(&data), 0);
+        data[47] = 0;
+        data[0] = 0;
+        assert_eq!(skipped(&data), 0);
+    }
 
     #[test]
     fn normalizes_omm_ids() {
@@ -639,5 +806,32 @@ mod tests {
         assert_eq!(&buf, b"78");
         assert_eq!(view.seek(SeekFrom::End(0)).unwrap(), 6);
         assert_eq!(view.seek(SeekFrom::Current(-1)).unwrap(), 5);
+    }
+
+    #[test]
+    fn reads_the_codec_and_bitrate_of_a_wav_file() {
+        let path = std::env::temp_dir().join(format!("vleer_format_{}.bin", std::process::id()));
+        let samples = vec![0u8; 44_100 * 4];
+        let mut wav = Vec::new();
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&(36 + samples.len() as u32).to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
+        for field in [16u32.to_le_bytes().to_vec(), vec![1, 0, 2, 0]] {
+            wav.extend(field);
+        }
+        wav.extend_from_slice(&44_100u32.to_le_bytes());
+        wav.extend_from_slice(&176_400u32.to_le_bytes());
+        wav.extend_from_slice(&[4, 0, 16, 0]);
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&(samples.len() as u32).to_le_bytes());
+        wav.extend(samples);
+        std::fs::write(&path, wav).unwrap();
+
+        let format = read_audio_format(&path).unwrap();
+
+        assert_eq!(format.codec, "wav");
+        assert_eq!(format.bitrate, Some(1411));
+        assert_eq!(read_track(&path).unwrap().0.format, Some(format));
+        std::fs::remove_file(&path).unwrap();
     }
 }

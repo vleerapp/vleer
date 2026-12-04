@@ -6,7 +6,7 @@ use std::sync::Arc;
 use crate::{
     data::{
         db::Database,
-        models::{Artist, Cuid, Song},
+        models::{Artist, Cuid, Origin, Song},
     },
     media::playback::{play_artist_now, play_song_ids_now, play_song_ids_shuffled},
     ui::{
@@ -19,7 +19,7 @@ use crate::{
             },
             cover::{avatar, release_row},
             div::{flex_col, flex_row},
-            icons,
+            icons::{self, SourceStyle, source_suffix},
             nav::open_album,
             scrollbar::ScrollableElement,
             song_table::{
@@ -323,6 +323,7 @@ impl ArtistView {
 fn hero(
     artist: &Artist,
     stats: String,
+    origin: &Origin,
     buttons: impl IntoElement,
     variables: &Variables,
 ) -> impl IntoElement {
@@ -375,12 +376,25 @@ fn hero(
                                 .child(artist.name.clone()),
                         )
                         .child(
-                            div()
-                                .text_color(variables.text_secondary)
-                                .whitespace_nowrap()
-                                .overflow_x_hidden()
-                                .text_ellipsis()
-                                .child(stats),
+                            flex_row()
+                                .gap(px(variables.padding_8))
+                                .min_w_0()
+                                .items_center()
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .text_color(variables.text_secondary)
+                                        .whitespace_nowrap()
+                                        .overflow_x_hidden()
+                                        .text_ellipsis()
+                                        .child(stats),
+                                )
+                                .children(source_suffix(
+                                    "artist-source",
+                                    origin,
+                                    variables,
+                                    SourceStyle::LabelOnly,
+                                )),
                         )
                         .child(buttons),
                 ),
@@ -412,6 +426,7 @@ impl Render for ArtistView {
                     data.albums.iter().filter(|r| r.album_id.is_some()).count()
                 );
 
+                let origin = cx.global::<Database>().artist_origin(&artist.id);
                 let artist_id_play = artist.id.clone();
                 let artist_id_menu = artist.id.clone();
                 let ids_shuffle = data.song_ids.clone();
@@ -457,7 +472,7 @@ impl Render for ArtistView {
 
                 flex_col()
                     .w_full()
-                    .child(hero(artist, stats, buttons, &variables))
+                    .child(hero(artist, stats, &origin, buttons, &variables))
                     .child(
                         flex_col()
                             .w_full()

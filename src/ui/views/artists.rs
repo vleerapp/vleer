@@ -7,8 +7,8 @@ use crate::{
     ui::{
         components::{
             card::{
-                CARD_GRID_GAP, Card, CardImageShape, card_columns, card_row_height, card_spacer,
-                content_width,
+                CARD_GRID_GAP, CARD_TEXT_HEIGHT, Card, CardImageShape, card_columns,
+                card_row_height, card_spacer, content_width,
             },
             context_menu::{ContextMenu, LibraryDataChanged, artist_context_menu_items},
             div::{flex_col, flex_row},
@@ -392,7 +392,9 @@ impl Render for ArtistsView {
                                                             .rounded_full()
                                                             .bg(variables.border),
                                                     )
-                                                    .child(div().h(px(36.0))),
+                                                    .child(
+                                                        div().h(px(CARD_TEXT_HEIGHT * 2.0 + 4.0)),
+                                                    ),
                                             );
                                         }
                                     }

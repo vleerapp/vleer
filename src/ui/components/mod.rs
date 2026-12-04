@@ -11,6 +11,7 @@ pub mod pane;
 pub mod progress_bar;
 pub mod scrollbar;
 pub mod scroller;
+pub mod select;
 pub mod slider;
 pub mod song_table;
 pub mod switch;

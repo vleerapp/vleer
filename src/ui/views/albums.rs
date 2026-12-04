@@ -7,8 +7,8 @@ use crate::{
     ui::{
         components::{
             card::{
-                CARD_GRID_GAP, album_card, card_columns, card_row_height, card_spacer,
-                content_width,
+                CARD_GRID_GAP, CARD_TEXT_HEIGHT, album_card, card_columns, card_row_height,
+                card_spacer, content_width,
             },
             context_menu::{ContextMenu, LibraryDataChanged},
             div::{flex_col, flex_row},
@@ -382,7 +382,9 @@ impl Render for AlbumsView {
                                                             .aspect_square()
                                                             .bg(variables.border),
                                                     )
-                                                    .child(div().h(px(36.0))),
+                                                    .child(
+                                                        div().h(px(CARD_TEXT_HEIGHT * 2.0 + 4.0)),
+                                                    ),
                                             );
                                         }
                                     }

@@ -65,6 +65,50 @@ fn measure(path: &str, stop: &dyn Fn() -> bool) -> Result<Option<f32>> {
     }))
 }
 
+pub fn measure_when_streamed(
+    reader: &crate::data::streaming::RemoteReader,
+    db: Database,
+    song: Cuid,
+    notifier: Option<crate::ui::components::context_menu::BackgroundUiNotifier>,
+) {
+    reader.handle().on_complete(move |path| {
+        crate::data::jobs::lower_thread_priority();
+        match measure(&path.to_string_lossy(), &|| false) {
+            Ok(Some(lufs)) => {
+                if db.store_songs_lufs(&[(song, lufs)]).is_ok()
+                    && let Some(notifier) = notifier
+                {
+                    notifier.notify(BackgroundUiEvent::LoudnessChanged);
+                }
+            }
+            Ok(None) => {}
+            Err(e) => warn!("loudness of a streamed song failed: {e:#}"),
+        }
+    });
+}
+
+pub fn measure_downloaded(
+    db: Database,
+    song: Cuid,
+    path: std::path::PathBuf,
+    notifier: Option<crate::ui::components::context_menu::BackgroundUiNotifier>,
+) {
+    std::thread::spawn(move || {
+        crate::data::jobs::lower_thread_priority();
+        match measure(&path.to_string_lossy(), &|| false) {
+            Ok(Some(lufs)) => {
+                if db.store_songs_lufs(&[(song, lufs)]).is_ok()
+                    && let Some(notifier) = notifier
+                {
+                    notifier.notify(BackgroundUiEvent::LoudnessChanged);
+                }
+            }
+            Ok(None) => {}
+            Err(e) => warn!("loudness of a downloaded song failed: {e:#}"),
+        }
+    });
+}
+
 type Work = (Cuid, String);
 
 fn pick(db: &Database, claims: &Claims) -> Option<(Tier, Work)> {

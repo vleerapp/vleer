@@ -1,36 +1,51 @@
-use super::{Database, collect_mapped, placeholders};
+use super::{Database, SONG_PATH_COLUMN, collect_mapped};
 use crate::data::models::{Cuid, LibraryFile, Song, SongListItem, SongSort, StoredLyrics};
 use anyhow::Result;
 use rusqlite::{OptionalExtension, ToSql, params};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 impl Database {
     pub fn get_song(&self, id: &Cuid) -> Result<Option<Song>> {
         let conn = self.conn.lock();
-        let mut stmt = conn.prepare_cached(
-            "SELECT s.*,
+        let mut stmt = conn.prepare_cached(&format!(
+            "SELECT s.*, {SONG_PATH_COLUMN},
                     (SELECT GROUP_CONCAT(name, ',') FROM (SELECT ar.name FROM songs_artists sa JOIN artists ar ON sa.artist_id = ar.id WHERE sa.song_id = s.id ORDER BY sa.position)) AS artists,
                     (SELECT GROUP_CONCAT(g.name, ',') FROM songs_genres sg JOIN genres g ON sg.genre_id = g.id WHERE sg.song_id = s.id) AS genres
              FROM songs s
-             WHERE s.id = ?1",
-        )?;
-        let row = stmt.query_row(params![id], Song::from_row).optional()?;
+             WHERE s.id = ?1"
+        ))?;
+        let mut row = stmt.query_row(params![id], Song::from_row).optional()?;
+        if let Some(song) = row.as_mut() {
+            song.file_path = existing_local_path(&conn, &song.id, song.file_path.take())?;
+        }
         Ok(row)
     }
 
+    #[cfg(test)]
     pub fn get_song_by_path(&self, file_path: &str) -> Result<Option<Song>> {
         let conn = self.conn.lock();
-        let mut stmt = conn.prepare_cached(
-            "SELECT s.*,
+        let mut stmt = conn.prepare_cached(&format!(
+            "SELECT s.*, {SONG_PATH_COLUMN},
                     (SELECT GROUP_CONCAT(name, ',') FROM (SELECT ar.name FROM songs_artists sa JOIN artists ar ON sa.artist_id = ar.id WHERE sa.song_id = s.id ORDER BY sa.position)) AS artists,
                     (SELECT GROUP_CONCAT(g.name, ',') FROM songs_genres sg JOIN genres g ON sg.genre_id = g.id WHERE sg.song_id = s.id) AS genres
              FROM songs s
-             WHERE s.file_path = ?1",
-        )?;
+             WHERE s.id = (SELECT local_id FROM sources WHERE path = ?1)"
+        ))?;
         let row = stmt
             .query_row(params![file_path], Song::from_row)
             .optional()?;
         Ok(row)
+    }
+
+    pub fn get_local_file_state(&self, path: &str) -> Result<Option<(i64, i64)>> {
+        let conn = self.conn.lock();
+        let state = conn
+            .prepare_cached(
+                "SELECT COALESCE(size, 0), COALESCE(modified, 0) FROM sources WHERE path = ?1",
+            )?
+            .query_row(params![path], |row| Ok((row.get(0)?, row.get(1)?)))
+            .optional()?;
+        Ok(state)
     }
 
     pub fn get_songs(
@@ -89,7 +104,7 @@ impl Database {
             .collect::<Vec<_>>()
             .join(",");
         let sql = format!(
-            "SELECT s.*,
+            "SELECT s.*, {SONG_PATH_COLUMN},
                     (SELECT GROUP_CONCAT(name, ',') FROM (SELECT ar.name FROM songs_artists sa JOIN artists ar ON sa.artist_id = ar.id WHERE sa.song_id = s.id ORDER BY sa.position)) AS artists,
                     (SELECT GROUP_CONCAT(g.name, ',') FROM songs_genres sg JOIN genres g ON sg.genre_id = g.id WHERE sg.song_id = s.id) AS genres
              FROM songs s
@@ -151,7 +166,7 @@ impl Database {
 
     pub fn get_song_paths(&self) -> Result<Vec<String>> {
         let conn = self.conn.lock();
-        let mut stmt = conn.prepare_cached("SELECT file_path FROM songs")?;
+        let mut stmt = conn.prepare_cached("SELECT path FROM sources WHERE path IS NOT NULL")?;
         let rows = stmt
             .query_map([], |row| row.get::<_, String>(0))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -160,8 +175,10 @@ impl Database {
 
     pub fn get_song_file_states(&self) -> Result<Vec<(String, i64, i64)>> {
         let conn = self.conn.lock();
-        let mut stmt =
-            conn.prepare_cached("SELECT file_path, file_size, file_modified FROM songs")?;
+        let mut stmt = conn.prepare_cached(
+            "SELECT path, COALESCE(size, 0), COALESCE(modified, 0)
+             FROM sources WHERE path IS NOT NULL",
+        )?;
         let rows = stmt
             .query_map([], |row| {
                 Ok((
@@ -237,28 +254,19 @@ impl Database {
     pub fn delete_song(&self, id: &Cuid) -> Result<()> {
         {
             let conn = self.conn.lock();
+            conn.execute(
+                "DELETE FROM playlist_sync_entries WHERE EXISTS (
+                     SELECT 1 FROM sources song, sources playlist
+                     WHERE song.kind = 'song' AND song.local_id = ?1 AND song.server_id IS NOT NULL
+                       AND playlist.id = playlist_sync_entries.source_id
+                       AND playlist.server_id = song.server_id
+                       AND song.remote_id = playlist_sync_entries.remote_song_id)",
+                params![id],
+            )?;
             conn.execute("DELETE FROM songs WHERE id = ?1", params![id])?;
         }
         self.rebuild_search_index();
         Ok(())
-    }
-
-    pub fn delete_songs(&self, ids: &[Cuid]) -> Result<usize> {
-        let mut deleted = 0;
-        {
-            let conn = self.conn.lock();
-            for chunk in ids.chunks(500) {
-                let sql = format!(
-                    "DELETE FROM songs WHERE id IN ({})",
-                    placeholders(chunk.len())
-                );
-                deleted += conn.execute(&sql, rusqlite::params_from_iter(chunk))?;
-            }
-        }
-        if deleted > 0 {
-            self.rebuild_search_index();
-        }
-        Ok(deleted)
     }
 
     pub fn get_library_files_in_dir(&self, dir: &str) -> Result<Vec<LibraryFile>> {
@@ -271,9 +279,11 @@ impl Database {
                     COALESCE(al.title, ''),
                     s.album_id,
                     s.image_id,
-                    s.file_path
-             FROM songs s LEFT JOIN albums al ON al.id = s.album_id
-             WHERE s.file_path = ?1 OR substr(s.file_path, 1, ?3) = ?2",
+                    src.path
+             FROM sources src
+             JOIN songs s ON src.kind = 'song' AND s.id = src.local_id
+             LEFT JOIN albums al ON al.id = s.album_id
+             WHERE src.path = ?1 OR substr(src.path, 1, ?3) = ?2",
             params![dir, prefix, len],
             |row| {
                 Ok(LibraryFile {
@@ -295,12 +305,12 @@ impl Database {
         let mut conn = self.conn.lock();
         let tx = conn.transaction()?;
         let moved = tx.execute(
-            "UPDATE OR IGNORE songs SET file_path = ?3 || substr(file_path, ?4)
-             WHERE file_path = ?1 OR substr(file_path, 1, ?5) = ?2",
+            "UPDATE OR IGNORE sources SET path = ?3 || substr(path, ?4)
+             WHERE path = ?1 OR substr(path, 1, ?5) = ?2",
             params![old, prefix, new, len, len],
         )?;
         let left: i64 = tx.query_row(
-            "SELECT COUNT(*) FROM songs WHERE file_path = ?1 OR substr(file_path, 1, ?3) = ?2",
+            "SELECT COUNT(*) FROM sources WHERE path = ?1 OR substr(path, 1, ?3) = ?2",
             params![old, prefix, len],
             |row| row.get(0),
         )?;
@@ -318,18 +328,115 @@ impl Database {
             .replace('%', "\\%")
             .replace('_', "\\_");
         let prefix = format!("{escaped}/%");
-        let deleted = {
+        let paths = {
             let conn = self.conn.lock();
-            conn.execute(
-                "DELETE FROM songs WHERE file_path = ?1 OR file_path LIKE ?2 ESCAPE '\\'",
-                params![dir, prefix],
-            )?
+            let mut stmt = conn.prepare_cached(
+                "SELECT path FROM sources WHERE path = ?1 OR path LIKE ?2 ESCAPE '\\'",
+            )?;
+            stmt.query_map(params![dir, prefix], |row| row.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?
         };
+        self.delete_local_files(&paths)
+    }
+
+    pub fn delete_local_files(&self, paths: &[String]) -> Result<usize> {
+        let mut deleted = 0;
+        {
+            let mut conn = self.conn.lock();
+            let tx = conn.transaction()?;
+            let mut affected = HashSet::new();
+            for path in paths {
+                affected.extend(remove_local_source(&tx, path)?);
+            }
+            for id in affected {
+                deleted += tx
+                    .prepare_cached(
+                        "DELETE FROM songs WHERE id = ?1 AND NOT EXISTS (
+                             SELECT 1 FROM sources WHERE kind = 'song' AND local_id = ?1)",
+                    )?
+                    .execute(params![id])?;
+            }
+            tx.commit()?;
+        }
         if deleted > 0 {
             self.rebuild_search_index();
         }
         Ok(deleted)
     }
+
+    pub fn prune_redundant_sources(&self, gone: &[String]) -> Result<HashSet<String>> {
+        let gone_set: HashSet<&str> = gone.iter().map(String::as_str).collect();
+        let mut pruned = HashSet::new();
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction()?;
+        for path in gone {
+            if std::path::Path::new(path).exists() {
+                continue;
+            }
+            let others = tx
+                .prepare_cached(
+                    "SELECT other.path
+                     FROM sources src
+                     JOIN sources other ON other.kind = 'song'
+                          AND other.local_id = src.local_id AND other.id <> src.id
+                     WHERE src.path = ?1 AND other.path IS NOT NULL",
+                )?
+                .query_map(params![path], |row| row.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let replaceable = others.iter().any(|other| {
+                !gone_set.contains(other.as_str()) && std::path::Path::new(other).exists()
+            });
+            if replaceable {
+                remove_local_source(&tx, path)?;
+                pruned.insert(path.clone());
+            }
+        }
+        tx.commit()?;
+        Ok(pruned)
+    }
+}
+
+fn remove_local_source(conn: &rusqlite::Connection, path: &str) -> Result<Option<Cuid>> {
+    let removed: Option<(Cuid, i64)> = conn
+        .prepare_cached("DELETE FROM sources WHERE path = ?1 RETURNING local_id, rowid")?
+        .query_row(params![path], |row| Ok((row.get(0)?, row.get(1)?)))
+        .optional()?;
+    let Some((song_id, rowid)) = removed else {
+        return Ok(None);
+    };
+    conn.prepare_cached(
+        "UPDATE servers SET sync_marker = '' WHERE id IN (
+             SELECT server_id FROM sources WHERE kind = 'song' AND local_id = ?1)",
+    )?
+    .execute(params![song_id])?;
+    conn.prepare_cached(
+        "UPDATE sources SET size = NULL, modified = NULL
+         WHERE kind = 'song' AND local_id = ?1 AND server_id IS NULL
+           AND (SELECT MIN(rowid) FROM sources
+                WHERE kind = 'song' AND local_id = ?1 AND server_id IS NULL) > ?2",
+    )?
+    .execute(params![song_id, rowid])?;
+    Ok(Some(song_id))
+}
+
+pub(super) fn existing_local_path(
+    conn: &rusqlite::Connection,
+    song_id: &Cuid,
+    preferred: Option<String>,
+) -> Result<Option<String>> {
+    let exists = |path: &String| std::path::Path::new(path).exists();
+    if preferred.as_ref().is_none_or(exists) {
+        return Ok(preferred);
+    }
+    let paths = conn
+        .prepare_cached(
+            "SELECT path FROM sources
+             WHERE kind = 'song' AND local_id = ?1 AND path IS NOT NULL
+             ORDER BY rowid",
+        )?
+        .query_map(params![song_id], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(paths.into_iter().find(exists).or(preferred))
 }
 
 fn dir_patterns(dir: &str) -> (&str, String, i64) {

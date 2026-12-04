@@ -187,6 +187,27 @@ impl Queue {
         }
     }
 
+    pub fn replace_songs(&mut self, remapped: &[(Cuid, Cuid)], deleted: &[Cuid]) {
+        let current_replaced = self
+            .get_current_song_id()
+            .is_some_and(|id| remapped.iter().any(|(old, _)| *old == id));
+        for item in &mut self.items {
+            if let Some((_, new)) = remapped.iter().find(|(old, _)| old == item) {
+                *item = new.clone();
+            }
+        }
+        if current_replaced {
+            *self.current_song.borrow_mut() = None;
+        }
+        let mut index = self.items.len();
+        while index > 0 {
+            index -= 1;
+            if Some(index) != self.current_index && deleted.contains(&self.items[index]) {
+                self.remove_at(index);
+            }
+        }
+    }
+
     pub fn get_current_song_id(&self) -> Option<Cuid> {
         self.current_index
             .and_then(|idx| self.items.get(idx).cloned())

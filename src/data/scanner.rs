@@ -17,8 +17,8 @@ use tracing::{debug, error, info, warn};
 use crate::data::config::Config;
 use crate::data::db::{BatchTrack, Database, ScanCache};
 use crate::data::jobs::Jobs;
-use crate::data::metadata::{AudioMetadata, read_track};
-use crate::data::models::Cuid;
+use crate::data::metadata::{AudioMetadata, read_audio_format, read_track};
+use crate::data::models::AudioFormat;
 use crate::data::telemetry::Telemetry;
 use crate::ui::components::context_menu::{BackgroundUiEvent, BackgroundUiNotifier};
 use crate::ui::layout::navbar;
@@ -30,6 +30,7 @@ const SUPPORTED_EXTENSIONS: &[&str] = &[
 ];
 
 const DB_FLUSH_SIZE: usize = 4096;
+const FORMAT_BACKFILL_CHUNK: usize = 512;
 const FLUSH_INTERVAL: Duration = Duration::from_secs(1);
 const UI_REFRESH_INTERVAL: Duration = Duration::from_millis(500);
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
@@ -83,6 +84,7 @@ pub struct Scanner {
     cancel_flag: Arc<AtomicBool>,
     scan_generation: Arc<AtomicU64>,
     force_pending: Arc<AtomicBool>,
+    format_backfill_running: Arc<AtomicBool>,
     pending_changed_paths: Arc<AsyncMutex<HashSet<PathBuf>>>,
     incremental_worker_running: Arc<AtomicBool>,
 
@@ -106,6 +108,7 @@ impl Scanner {
             cancel_flag: Arc::new(AtomicBool::new(false)),
             scan_generation: Arc::new(AtomicU64::new(0)),
             force_pending: Arc::new(AtomicBool::new(false)),
+            format_backfill_running: Arc::new(AtomicBool::new(false)),
             pending_changed_paths: Arc::new(AsyncMutex::new(HashSet::new())),
             incremental_worker_running: Arc::new(AtomicBool::new(false)),
             jobs: Jobs::new(executor.clone(), background_ui.clone()),
@@ -185,9 +188,9 @@ impl Scanner {
         Ok(moved)
     }
 
-    pub async fn delete_songs_exclusive(&self, db: &Database, ids: &[Cuid]) -> Result<usize> {
+    pub async fn delete_files_exclusive(&self, db: &Database, paths: &[String]) -> Result<usize> {
         let _scan_guard = self.scan_lock.lock().await;
-        db.delete_songs(ids)
+        db.delete_local_files(paths)
     }
 
     pub async fn delete_path_exclusive(&self, db: &Database, dir: &str) -> Result<usize> {
@@ -431,6 +434,8 @@ impl Scanner {
             all_files.extend(files);
         }
 
+        let downloads = crate::data::downloads::downloads_dir();
+        all_files.retain(|path| !path.starts_with(&downloads));
         Ok(all_files)
     }
 
@@ -474,7 +479,9 @@ impl Scanner {
             info!("Merged {merged} stale song(s) into their moved copies");
         }
 
-        let stale_paths = self.find_missing_songs(db, scanned_files)?;
+        let mut stale_paths = self.find_missing_songs(db, scanned_files)?;
+        let pruned = db.prune_redundant_sources(&stale_paths)?;
+        stale_paths.retain(|p| !pruned.contains(p));
         if set_missing(stale_paths.clone())
             && let Some(ui) = &self.background_ui
         {
@@ -492,6 +499,22 @@ impl Scanner {
         }
 
         Ok((merged, stale_paths.len()))
+    }
+
+    fn start_format_backfill(&self, db: &Database) {
+        if self.format_backfill_running.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let db = db.clone();
+        let running = self.format_backfill_running.clone();
+        self.executor
+            .spawn(async move {
+                if let Err(e) = backfill_formats(&db) {
+                    warn!("Failed to fill in audio formats: {e}");
+                }
+                running.store(false, Ordering::Release);
+            })
+            .detach();
     }
 
     async fn scan_with_options(&self, db: &Database, options: ScanOptions) -> Result<ScanStats> {
@@ -699,6 +722,10 @@ impl Scanner {
         let missing_started = Instant::now();
         let (merged, missing) = self.remove_missing_songs(db, &scanned_files)?;
         let missing_time = missing_started.elapsed();
+        if let Err(e) = db.merge_local_with_server_copies() {
+            warn!("Failed to merge server copies: {e}");
+        }
+        self.start_format_backfill(db);
 
         info!(
             "Scan complete: {} scanned, {} added, {} updated, {} skipped, {} failed, {} missing",
@@ -800,7 +827,7 @@ impl Scanner {
             let key = path.to_string_lossy().into_owned();
             if path.exists() {
                 back.insert(key);
-            } else if db.get_song_by_path(&key).ok().flatten().is_some() {
+            } else if db.get_local_file_state(&key).ok().flatten().is_some() {
                 gone.push(key);
             } else if !Self::is_audio_file(path) {
                 gone.extend(
@@ -811,6 +838,10 @@ impl Scanner {
                         .filter(|p| !Path::new(p).exists()),
                 );
             }
+        }
+        match db.prune_redundant_sources(&gone) {
+            Ok(pruned) => gone.retain(|p| !pruned.contains(p)),
+            Err(e) => warn!("Failed to prune replaced files: {e}"),
         }
         update_missing(&back, gone)
     }
@@ -825,7 +856,10 @@ impl Scanner {
         let touched: Vec<PathBuf> = changed_paths.clone();
 
         for path in changed_paths {
-            if !path.is_file() || !Self::is_audio_file(&path) {
+            if !path.is_file()
+                || !Self::is_audio_file(&path)
+                || path.starts_with(crate::data::downloads::downloads_dir())
+            {
                 continue;
             }
 
@@ -846,14 +880,11 @@ impl Scanner {
                 .unwrap_or(0);
 
             let existing = db
-                .get_song_by_path(path.to_string_lossy().as_ref())
+                .get_local_file_state(path.to_string_lossy().as_ref())
                 .ok()
                 .flatten();
 
-            if let Some(existing) = existing
-                && existing.file_size == file_size
-                && existing.file_modified == file_modified
-            {
+            if existing == Some((file_size, file_modified)) {
                 continue;
             }
 
@@ -877,6 +908,9 @@ impl Scanner {
 
         let (added, updated) = self.flush_batch(db, &pending, &mut cache)?;
         if added > 0 || updated > 0 {
+            if let Err(e) = db.merge_local_with_server_copies() {
+                warn!("Failed to merge server copies: {e}");
+            }
             db.rebuild_search_index();
         }
 
@@ -1031,6 +1065,8 @@ impl Scanner {
                     album_artist: meta.album_artist.as_deref(),
                     file_path: &paths[i],
                     audio_hash: &track.audio_hash,
+                    format: meta.format.map(|format| format.codec),
+                    bitrate: meta.format.and_then(|format| format.bitrate),
                     duration: meta.duration.as_millis() as i32,
                     track_number: meta.track_number.map(|n| n as i32),
                     year: meta.year,
@@ -1039,6 +1075,8 @@ impl Scanner {
                     file_modified: track.file_modified,
                     lufs: meta.lufs,
                     isrc: meta.isrc.as_deref(),
+                    disc_number: meta.disc_number.map(|n| n as i32),
+                    mbid: meta.mbid.as_deref(),
                     upc: meta.upc.as_deref(),
                     omm_song_id: meta.omm_song_id.as_deref(),
                     omm_album_id: meta.omm_album_id.as_deref(),
@@ -1120,6 +1158,30 @@ fn process_pool() -> Arc<rayon::ThreadPool> {
     );
     *slot = Arc::downgrade(&pool);
     pool
+}
+
+fn backfill_formats(db: &Database) -> Result<()> {
+    let paths = db.get_sources_missing_format()?;
+    for chunk in paths.chunks(FORMAT_BACKFILL_CHUNK) {
+        let formats: Vec<_> = process_pool().install(|| {
+            chunk
+                .par_iter()
+                .filter(|path| Path::new(path).is_file())
+                .map(|path| {
+                    let format = read_audio_format(Path::new(path)).unwrap_or_else(|e| {
+                        debug!("No audio format for {path}: {e}");
+                        AudioFormat {
+                            codec: "unknown",
+                            bitrate: None,
+                        }
+                    });
+                    (path.clone(), format)
+                })
+                .collect()
+        });
+        db.store_source_formats(&formats)?;
+    }
+    Ok(())
 }
 
 fn process_one_file(
@@ -1533,6 +1595,8 @@ mod tests {
                 album_artist: t.metadata.album_artist.as_deref(),
                 file_path: &paths[i],
                 audio_hash: &t.audio_hash,
+                format: None,
+                bitrate: None,
                 duration: t.metadata.duration.as_millis() as i32,
                 track_number: t.metadata.track_number.map(|n| n as i32),
                 year: t.metadata.year,
@@ -1545,6 +1609,8 @@ mod tests {
                 omm_song_id: None,
                 omm_album_id: None,
                 omm_artist_id: None,
+                disc_number: None,
+                mbid: None,
             })
             .collect();
 

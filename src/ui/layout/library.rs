@@ -15,6 +15,7 @@ use crate::ui::components::scrollbar::ScrollableElement;
 use crate::ui::{
     app::MainWindow,
     components::{
+        button::Button,
         cover::cover,
         div::flex_col,
         icons,
@@ -453,16 +454,9 @@ impl Render for Library {
                                                 this.child(p_count.to_string())
                                             })
                                             .child(
-                                                div()
-                                                    .id("create-playlist-btn")
-                                                    .cursor_pointer()
-                                                    .child(
-                                                        icon(icons::PLUS)
-                                                            .text_color(variables.text_secondary)
-                                                            .hover_style(|s| {
-                                                                s.text_color(variables.text)
-                                                            }),
-                                                    )
+                                                Button::new("create-playlist-btn")
+                                                    .icon(icons::PLUS)
+                                                    .m(px(-8.0))
                                                     .on_mouse_down(
                                                         MouseButton::Left,
                                                         move |_event, window, cx| {

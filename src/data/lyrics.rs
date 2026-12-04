@@ -320,6 +320,15 @@ impl Found {
         }
     }
 
+    fn server(content: String, synced: bool) -> Self {
+        Self {
+            source: "server",
+            content,
+            synced,
+            instrumental: false,
+        }
+    }
+
     fn online(hits: Vec<LrclibHit>) -> Option<Self> {
         let source = "lrclib";
         let synced = hits.iter().find_map(|hit| {
@@ -366,6 +375,24 @@ fn store(db: &Database, song: &Song, found: Option<Found>) -> Option<Lyrics> {
     found.map(|f| f.lyrics())
 }
 
+fn server_lyrics(db: &Database, song: &Song) -> Option<Found> {
+    let mut choices = db.remote_choices(&song.id).ok()?;
+    choices.truncate(1);
+    let choice = choices.pop()?;
+    let client = crate::data::subsonic::Client::connect(
+        &choice.server.url,
+        crate::data::subsonic::AuthKind::parse(&choice.server.auth)?,
+        choice.server.username.as_deref().unwrap_or_default(),
+        &crate::data::sync::load_secret(db, &choice.server.id).ok()?,
+    )
+    .ok()?;
+    let artist = song.artists.first().map_or("", String::as_str);
+    let (content, synced) = client
+        .song_lyrics(&choice.remote_id, &song.title, artist)
+        .ok()??;
+    Some(Found::server(content, synced))
+}
+
 pub fn resolve(db: &Database, client: &LrclibClient, song: &Song) -> Option<Lyrics> {
     if let Ok(Some(stored)) = db.get_lyrics(&song.id, RETRY_DAYS)
         && (stored.synced || stored.instrumental || !stored.stale)
@@ -373,9 +400,21 @@ pub fn resolve(db: &Database, client: &LrclibClient, song: &Song) -> Option<Lyri
         return Lyrics::from_stored(&stored);
     }
 
-    let embedded = read_embedded(Path::new(&song.file_path)).map(Found::embedded);
+    let embedded = song
+        .file_path
+        .as_deref()
+        .and_then(|path| read_embedded(Path::new(path)))
+        .map(Found::embedded);
     if embedded.as_ref().is_some_and(|f| f.synced) {
         return store(db, song, embedded);
+    }
+    let from_server = if embedded.is_none() {
+        server_lyrics(db, song)
+    } else {
+        None
+    };
+    if from_server.as_ref().is_some_and(|f| f.synced) {
+        return store(db, song, from_server);
     }
 
     let album = song
@@ -394,14 +433,15 @@ pub fn resolve(db: &Database, client: &LrclibClient, song: &Song) -> Option<Lyri
         Ok(hits) => Found::online(hits),
         Err(e) => {
             debug!("lrclib lookup failed: {e}");
-            return embedded.map(|f| f.lyrics());
+            return embedded.or(from_server).map(|f| f.lyrics());
         }
     };
 
-    let chosen = match (embedded, online) {
-        (_, Some(online)) if online.synced => Some(online),
-        (Some(embedded), _) => Some(embedded),
-        (None, online) => online,
+    let chosen = match (embedded, from_server, online) {
+        (_, _, Some(online)) if online.synced => Some(online),
+        (Some(embedded), _, _) => Some(embedded),
+        (None, Some(server), _) => Some(server),
+        (None, None, online) => online,
     };
     store(db, song, chosen)
 }

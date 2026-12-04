@@ -38,6 +38,7 @@ impl Database {
             Ok(index) => *self.search_index.lock() = index,
             Err(e) => tracing::error!("rebuild_search_index failed: {e}"),
         }
+        self.rebuild_origins();
         let _ = self.index_conn.lock().release_memory();
     }
 

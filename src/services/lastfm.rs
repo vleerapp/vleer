@@ -215,6 +215,7 @@ struct CachedSongInfo {
     started_at: i64,
     now_playing_sent: bool,
     scrobbled: bool,
+    route: Option<crate::data::models::ScrobbleRoute>,
 }
 
 pub struct LastfmScrobbler {}
@@ -226,11 +227,21 @@ impl LastfmScrobbler {
         cx.spawn(async move |cx| {
             let mut cached_song_id: Option<Cuid> = None;
             let mut cached_song_info: Option<CachedSongInfo> = None;
+            let mut last_scrobble_retry =
+                std::time::Instant::now() - std::time::Duration::from_secs(60);
 
             loop {
                 cx.background_executor()
                     .timer(std::time::Duration::from_secs(2))
                     .await;
+
+                if last_scrobble_retry.elapsed() >= std::time::Duration::from_secs(60) {
+                    last_scrobble_retry = std::time::Instant::now();
+                    let retry_db = db.clone();
+                    cx.background_executor()
+                        .spawn(async move { retry_pending_scrobbles(&retry_db) })
+                        .detach();
+                }
 
                 let (session_key, listenbrainz, threshold) = cx.update(|app| {
                     let cfg = app.global::<Config>().get();
@@ -248,12 +259,6 @@ impl LastfmScrobbler {
                         cfg.integrations.lastfm.scrobble_threshold,
                     )
                 });
-                if session_key.is_none() && listenbrainz.is_none() {
-                    cached_song_id = None;
-                    cached_song_info = None;
-                    continue;
-                };
-
                 let song_id = cx.update(|app| {
                     app.try_global::<Queue>()
                         .and_then(|q| q.get_current_song_id())
@@ -279,6 +284,7 @@ impl LastfmScrobbler {
                                     started_at: unix_now_i64(),
                                     now_playing_sent: false,
                                     scrobbled: false,
+                                    route: db.scrobble_route(id).ok().flatten(),
                                 })
                             }
                             _ => None,
@@ -292,6 +298,16 @@ impl LastfmScrobbler {
                 };
 
                 if info.artist.is_empty() {
+                    continue;
+                }
+                let (session_key, listenbrainz) = match &info.route {
+                    Some(route) => (
+                        session_key.filter(|_| !route.scrobbles),
+                        listenbrainz.filter(|_| !route.scrobbles),
+                    ),
+                    None => (session_key, listenbrainz),
+                };
+                if session_key.is_none() && listenbrainz.is_none() && info.route.is_none() {
                     continue;
                 }
 
@@ -318,8 +334,11 @@ impl LastfmScrobbler {
                     let artist = info.artist.clone();
                     let album = info.album.clone();
                     let duration = info.duration;
+                    let route = info.route.clone();
+                    let server_db = db.clone();
                     cx.background_executor()
                         .spawn(async move {
+                            send_to_server(&server_db, route.as_ref(), None, false);
                             if let Some(session_key) = session_key {
                                 client.update_now_playing(
                                     &session_key,
@@ -358,8 +377,23 @@ impl LastfmScrobbler {
                     let album = info.album.clone();
                     let duration = info.duration;
                     let started_at = info.started_at;
+                    let route = info.route.clone();
+                    let server_db = db.clone();
+                    let song_for_scrobble = song_id.clone();
                     cx.background_executor()
                         .spawn(async move {
+                            let unreachable = send_to_server(
+                                &server_db,
+                                route.as_ref(),
+                                Some(started_at * 1000),
+                                true,
+                            );
+                            if unreachable
+                                && let (Some(song), Some(route)) = (song_for_scrobble, route)
+                            {
+                                let _ =
+                                    server_db.mark_scrobble_pending(&song, &route.choice.server.id);
+                            }
                             if let Some(session_key) = session_key {
                                 client.scrobble(
                                     &session_key,
@@ -387,6 +421,71 @@ impl LastfmScrobbler {
             }
         })
         .detach();
+    }
+}
+
+fn send_to_server(
+    db: &Database,
+    route: Option<&crate::data::models::ScrobbleRoute>,
+    started_ms: Option<i64>,
+    submission: bool,
+) -> bool {
+    let Some(route) = route else {
+        return false;
+    };
+    let sent = crate::data::streaming::client_for(db, &route.choice)
+        .and_then(|client| client.scrobble(&route.choice.remote_id, started_ms, submission));
+    match sent {
+        Ok(()) => false,
+        Err(e) => {
+            debug!("server scrobble failed: {e}");
+            submission && crate::data::subsonic::is_unreachable(&e)
+        }
+    }
+}
+
+fn retry_pending_scrobbles(db: &Database) {
+    let pending = match db.pending_scrobbles() {
+        Ok(pending) => pending,
+        Err(e) => {
+            debug!("could not list queued scrobbles: {e}");
+            return;
+        }
+    };
+    if pending.is_empty() {
+        return;
+    }
+    let servers = db.get_servers().unwrap_or_default();
+    for (event_id, server_id, remote_id, started_ms) in pending {
+        let Some(server) = servers
+            .iter()
+            .find(|server| server.id == server_id)
+            .cloned()
+        else {
+            let _ = db.mark_event_scrobbled(&event_id);
+            continue;
+        };
+        let choice = crate::data::models::RemoteChoice {
+            server,
+            remote_id,
+            format: None,
+            bitrate: None,
+        };
+        let result = crate::data::streaming::client_for(db, &choice)
+            .and_then(|client| client.scrobble(&choice.remote_id, Some(started_ms), true));
+        match result {
+            Ok(()) => {
+                debug!("resent queued scrobble to {}", choice.server.name);
+                let _ = db.mark_event_scrobbled(&event_id);
+            }
+            Err(e) if crate::data::subsonic::is_unreachable(&e) => {
+                debug!("server still unreachable, keeping queued scrobble");
+            }
+            Err(e) => {
+                debug!("dropping queued scrobble: {e}");
+                let _ = db.mark_event_scrobbled(&event_id);
+            }
+        }
     }
 }
 
