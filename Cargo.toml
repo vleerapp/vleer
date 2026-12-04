@@ -10,8 +10,8 @@ license = "AGPL-3.0"
 categories = ["multimedia::audio"]
 
 [dependencies]
-gpui-ce = { git = "https://github.com/gpui-ce/gpui-ce", rev = "50ac6f68d30805bad5b29ecfd45f2f061e02170e", features = ["font-kit", "x11", "wayland", "hot-patching"] }
-gpui_ce_platform = { git = "https://github.com/gpui-ce/gpui-ce", rev = "50ac6f68d30805bad5b29ecfd45f2f061e02170e", features = ["font-kit", "x11", "wayland"] }
+gpui-ce = { git = "https://github.com/gpui-ce/gpui-ce", rev = "b4c6e1186c8e849c162528ec11b4a5b28442da9b", features = ["font-kit", "x11", "wayland", "hot-patching"] }
+gpui_ce_platform = { git = "https://github.com/gpui-ce/gpui-ce", rev = "b4c6e1186c8e849c162528ec11b4a5b28442da9b", features = ["font-kit", "x11", "wayland"] }
 anyhow = "1.0.105"
 dirs = "7.0.0"
 tracing = "0.1.44"
@@ -62,7 +62,7 @@ mpris-server = "0.11.0"
 zbus = "6.6.0"
 
 [target.'cfg(any(target_os = "windows", target_os = "macos"))'.dependencies]
-tray-icon = "0.27.0"
+tray-icon = "0.28.0"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6.2"
