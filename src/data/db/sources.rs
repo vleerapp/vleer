@@ -1,8 +1,8 @@
 use super::scan::{artist_id_cached, genre_id_cached, merge_songs, upsert_album_cached};
 use super::{Database, ScanCache};
 use crate::data::models::{
-    Cuid, Origin, PendingDownload, RemoteChoice, RemoteSong, ScrobbleRoute, Server, ServerRemoval,
-    SourceState, SyncStats,
+    Cuid, Origin, PendingDownload, RemoteChoice, RemoteSong, ScrobbleRoute, Server, ServerEntry,
+    ServerRemoval, SourceState, SyncStats,
 };
 use anyhow::{Result, bail};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
@@ -690,7 +690,8 @@ impl OriginIndex {
 fn load_origins(conn: &Connection) -> Result<OriginIndex> {
     let mut index = OriginIndex::default();
     let mut server_slots: HashMap<Cuid, usize> = HashMap::new();
-    let mut stmt = conn.prepare("SELECT id, name FROM servers ORDER BY priority, id")?;
+    let mut stmt =
+        conn.prepare("SELECT id, name FROM servers WHERE config_state != 2 ORDER BY priority, id")?;
     for row in stmt.query_map([], |row| {
         Ok((row.get::<_, Cuid>(0)?, row.get::<_, String>(1)?))
     })? {
@@ -859,7 +860,7 @@ const SERVER_SELECT: &str = "SELECT sv.id, sv.name, sv.url, sv.username, sv.auth
         sv.sync_marker, sv.last_synced,
         (SELECT COUNT(DISTINCT src.local_id) FROM sources src
          WHERE src.server_id = sv.id AND src.kind = 'song') AS song_count,
-        sv.scrobbles_lastfm, sv.scrobbles_listenbrainz
+        sv.scrobbles
      FROM servers sv";
 
 fn server_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Server> {
@@ -873,8 +874,7 @@ fn server_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Server> {
         sync_marker: row.get(6)?,
         last_synced: row.get(7)?,
         song_count: row.get(8)?,
-        scrobbles_lastfm: row.get(9)?,
-        scrobbles_listenbrainz: row.get(10)?,
+        scrobbles: row.get(9)?,
     })
 }
 
@@ -883,7 +883,7 @@ impl Database {
         let conn = self.conn.lock();
         super::collect_mapped(
             &conn,
-            &format!("{SERVER_SELECT} ORDER BY sv.priority, sv.id"),
+            &format!("{SERVER_SELECT} WHERE sv.config_state != 2 ORDER BY sv.priority, sv.id"),
             [],
             server_from_row,
         )
@@ -899,8 +899,113 @@ impl Database {
     ) -> Result<()> {
         self.conn.lock().execute(
             "INSERT INTO servers (id, name, url, username, auth, priority)
-             VALUES (?1, ?2, ?3, ?4, ?5, (SELECT COALESCE(MAX(priority), -1) + 1 FROM servers))",
+             VALUES (?1, ?2, ?3, ?4, ?5, (SELECT COALESCE(MAX(priority), -1) + 1 FROM servers))
+             ON CONFLICT (id) DO UPDATE SET name = excluded.name, url = excluded.url,
+                 username = excluded.username, auth = excluded.auth, sync_marker = '',
+                 config_state = 0",
             params![id, name, url, username, auth],
+        )?;
+        self.rebuild_origins();
+        Ok(())
+    }
+
+    pub fn offline_server_id(&self, url: &str, username: Option<&str>) -> Result<Option<Cuid>> {
+        Ok(self
+            .conn
+            .lock()
+            .query_row(
+                "SELECT id FROM servers
+                 WHERE config_state = 2 AND url = ?1 AND username IS ?2 LIMIT 1",
+                params![url, username],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    pub fn apply_server_entries(&self, entries: &[ServerEntry]) -> Result<()> {
+        {
+            let mut conn = self.conn.lock();
+            let tx = conn.transaction()?;
+            let known: Vec<(Cuid, String, Option<String>)> = tx
+                .prepare("SELECT id, url, username FROM servers")?
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+                .collect::<rusqlite::Result<_>>()?;
+            let mut used: HashSet<Cuid> = HashSet::new();
+            for (priority, entry) in entries.iter().enumerate() {
+                let id = known
+                    .iter()
+                    .find(|(id, url, username)| {
+                        !used.contains(id) && *url == entry.url && *username == entry.username
+                    })
+                    .map_or_else(Cuid::new, |(id, ..)| id.clone());
+                let auth = match entry.auth.as_str() {
+                    "apikey" => "apikey",
+                    "password" => "password",
+                    _ => "token",
+                };
+                tx.execute(
+                    "INSERT INTO servers (id, name, url, username, auth, priority,
+                                          scrobbles, config_state)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1)
+                     ON CONFLICT (id) DO UPDATE SET
+                         sync_marker = CASE WHEN url IS NOT excluded.url
+                             OR username IS NOT excluded.username
+                             OR auth IS NOT excluded.auth THEN '' ELSE sync_marker END,
+                         name = excluded.name, url = excluded.url,
+                         username = excluded.username, auth = excluded.auth,
+                         priority = excluded.priority,
+                         scrobbles = excluded.scrobbles,
+                         config_state = 1",
+                    params![
+                        id,
+                        entry.name,
+                        entry.url,
+                        entry.username,
+                        auth,
+                        priority as i64,
+                        entry.scrobbles
+                    ],
+                )?;
+                used.insert(id);
+            }
+            let written: Vec<Cuid> = tx
+                .prepare("SELECT id FROM servers WHERE config_state = 1")?
+                .query_map([], |row| row.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            for id in written.iter().filter(|id| !used.contains(id)) {
+                tx.execute(
+                    "UPDATE servers SET config_state = 2 WHERE id = ?1",
+                    params![id],
+                )?;
+                tx.execute(
+                    "UPDATE sources SET download_requested = 0 WHERE server_id = ?1",
+                    params![id],
+                )?;
+            }
+            tx.commit()?;
+        }
+        self.rebuild_origins();
+        Ok(())
+    }
+
+    pub fn server_entries(&self) -> Result<Vec<ServerEntry>> {
+        Ok(self
+            .get_servers()?
+            .into_iter()
+            .map(|server| ServerEntry {
+                name: server.name,
+                url: server.url,
+                username: server.username,
+                auth: server.auth,
+                scrobbles: server.scrobbles,
+            })
+            .collect())
+    }
+
+    pub fn mark_servers_written(&self) -> Result<()> {
+        self.conn.lock().execute(
+            "UPDATE servers SET config_state = 1 WHERE config_state = 0",
+            [],
         )?;
         Ok(())
     }
@@ -944,10 +1049,10 @@ impl Database {
             requested += tx.execute(
                 "UPDATE sources SET download_requested = 1
                  WHERE id = (SELECT src.id FROM sources src
-                             JOIN servers sv ON sv.id = src.server_id
+                             JOIN servers sv ON sv.id = src.server_id AND sv.config_state != 2
                              WHERE src.kind = 'song' AND src.local_id = ?1
                              ORDER BY sv.priority, sv.id, src.rowid LIMIT 1)
-                   AND download_file IS NULL AND download_requested = 0
+                   AND download_file IS NULL AND download_requested != 1
                    AND NOT EXISTS (SELECT 1 FROM sources local WHERE local.kind = 'song'
                                      AND local.local_id = ?1 AND local.server_id IS NULL)
                    AND NOT EXISTS (SELECT 1 FROM sources done WHERE done.kind = 'song'
@@ -964,7 +1069,7 @@ impl Database {
         let mut stmt = conn.prepare_cached(
             "SELECT src.id, src.local_id, sv.id, sv.name, sv.url, sv.username, sv.auth, sv.priority,
                     src.remote_id, src.format, src.bitrate, src.size
-             FROM sources src JOIN servers sv ON sv.id = src.server_id
+             FROM sources src JOIN servers sv ON sv.id = src.server_id AND sv.config_state != 2
              WHERE src.kind = 'song' AND src.download_requested = 1 AND src.download_file IS NULL
              ORDER BY src.rowid",
         )?;
@@ -985,8 +1090,7 @@ impl Database {
                             sync_marker: None,
                             last_synced: None,
                             song_count: 0,
-                            scrobbles_lastfm: false,
-                            scrobbles_listenbrainz: false,
+                            scrobbles: false,
                         },
                         remote_id: row.get(8)?,
                         format: row.get(9)?,
@@ -998,8 +1102,50 @@ impl Database {
         Ok(rows)
     }
 
-    pub fn refresh_origins(&self) {
-        self.rebuild_origins();
+    pub fn mark_downloaded(&self, song_id: &Cuid) {
+        let containing = (|| -> Result<[Vec<Cuid>; 3]> {
+            let conn = self.conn.lock();
+            let ids = |sql: &str| -> Result<Vec<Cuid>> {
+                Ok(conn
+                    .prepare_cached(sql)?
+                    .query_map(params![song_id], |row| row.get(0))?
+                    .collect::<rusqlite::Result<_>>()?)
+            };
+            Ok([
+                ids("SELECT album_id FROM songs WHERE id = ?1 AND album_id IS NOT NULL")?,
+                ids("SELECT artist_id FROM songs_artists WHERE song_id = ?1")?,
+                ids("SELECT playlist_id FROM playlist_songs WHERE song_id = ?1")?,
+            ])
+        })();
+        let [albums, artists, playlists] = match containing {
+            Ok(containing) => containing,
+            Err(e) => {
+                tracing::error!("mark_downloaded failed: {e}");
+                return;
+            }
+        };
+        let mut guard = self.origins.write();
+        let index = &mut *guard;
+        let Some(song) = index.songs.get_mut(song_id) else {
+            return;
+        };
+        if std::mem::replace(&mut song.downloaded, true) || song.local {
+            return;
+        }
+        for (tallies, ids) in [
+            (&mut index.albums, albums),
+            (&mut index.artists, artists),
+            (&mut index.playlists, playlists),
+        ] {
+            for id in ids {
+                if let Some(tally) = tallies.get_mut(&id) {
+                    tally.streamed = tally.streamed.saturating_sub(1);
+                    tally.downloaded += 1;
+                }
+            }
+        }
+        self.origin_generation
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
     }
 
     pub fn finish_download(
@@ -1009,7 +1155,7 @@ impl Database {
         bitrate: Option<i32>,
     ) -> Result<bool> {
         let changed = self.conn.lock().execute(
-            "UPDATE sources SET download_file = ?2, download_bitrate = ?3, download_requested = 0
+            "UPDATE sources SET download_file = ?2, download_bitrate = ?3
              WHERE id = ?1 AND download_requested = 1",
             params![source_id, file, bitrate],
         )?;
@@ -1018,8 +1164,40 @@ impl Database {
 
     pub fn cancel_download_request(&self, source_id: &Cuid) -> Result<()> {
         self.conn.lock().execute(
-            "UPDATE sources SET download_requested = 0 WHERE id = ?1",
+            "UPDATE sources SET download_requested = 2 WHERE id = ?1 AND download_requested = 1",
             params![source_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn is_download_requested(&self, source_id: &Cuid) -> bool {
+        self.conn
+            .lock()
+            .query_row(
+                "SELECT download_requested = 1 FROM sources WHERE id = ?1",
+                params![source_id],
+                |row| row.get(0),
+            )
+            .unwrap_or(false)
+    }
+
+    pub fn download_batch(&self) -> Result<(u32, u32)> {
+        Ok(self.conn.lock().query_row(
+            "SELECT COUNT(*) FILTER (WHERE download_file IS NOT NULL OR download_requested = 2),
+                    COUNT(*)
+             FROM sources WHERE kind = 'song' AND download_requested != 0",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?)
+    }
+
+    pub fn end_download_batch(&self) -> Result<()> {
+        self.conn.lock().execute(
+            "UPDATE sources SET download_requested = 0
+             WHERE download_requested != 0
+               AND NOT EXISTS (SELECT 1 FROM sources WHERE kind = 'song'
+                                 AND download_requested = 1 AND download_file IS NULL)",
+            [],
         )?;
         Ok(())
     }
@@ -1055,7 +1233,7 @@ impl Database {
         let files = self.referenced_download_files()?.into_iter().collect();
         self.conn.lock().execute(
             "UPDATE sources SET download_requested = 0, download_bitrate = NULL, download_file = NULL
-             WHERE download_file IS NOT NULL OR download_requested = 1",
+             WHERE download_file IS NOT NULL OR download_requested != 0",
             [],
         )?;
         self.rebuild_origins();
@@ -1136,10 +1314,10 @@ impl Database {
         Ok(())
     }
 
-    pub fn set_server_scrobbles(&self, id: &Cuid, lastfm: bool, listenbrainz: bool) -> Result<()> {
+    pub fn set_server_scrobbles(&self, id: &Cuid, scrobbles: bool) -> Result<()> {
         self.conn.lock().execute(
-            "UPDATE servers SET scrobbles_lastfm = ?2, scrobbles_listenbrainz = ?3 WHERE id = ?1",
-            params![id, lastfm, listenbrainz],
+            "UPDATE servers SET scrobbles = ?2 WHERE id = ?1",
+            params![id, scrobbles],
         )?;
         Ok(())
     }
@@ -1150,16 +1328,15 @@ impl Database {
             .query_row(
                 "SELECT sv.id, sv.name, sv.url, sv.username, sv.auth, sv.priority,
                         src.remote_id, src.format, src.bitrate,
-                        sv.scrobbles_lastfm, sv.scrobbles_listenbrainz
-                 FROM sources src JOIN servers sv ON sv.id = src.server_id
+                        sv.scrobbles
+                 FROM sources src JOIN servers sv ON sv.id = src.server_id AND sv.config_state != 2
                  WHERE src.kind = 'song' AND src.local_id = ?1
-                 ORDER BY (sv.scrobbles_lastfm OR sv.scrobbles_listenbrainz) DESC,
+                 ORDER BY sv.scrobbles DESC,
                           sv.priority, sv.id, src.rowid
                  LIMIT 1",
                 params![song_id],
                 |row| {
-                    let lastfm: bool = row.get(9)?;
-                    let listenbrainz: bool = row.get(10)?;
+                    let scrobbles: bool = row.get(9)?;
                     Ok(ScrobbleRoute {
                         choice: RemoteChoice {
                             server: Server {
@@ -1172,15 +1349,13 @@ impl Database {
                                 sync_marker: None,
                                 last_synced: None,
                                 song_count: 0,
-                                scrobbles_lastfm: lastfm,
-                                scrobbles_listenbrainz: listenbrainz,
+                                scrobbles,
                             },
                             remote_id: row.get(6)?,
                             format: row.get(7)?,
                             bitrate: row.get(8)?,
                         },
-                        lastfm,
-                        listenbrainz,
+                        scrobbles,
                     })
                 },
             )
@@ -1236,7 +1411,7 @@ impl Database {
         let mut stmt = conn.prepare_cached(
             "SELECT sv.id, sv.name, sv.url, sv.username, sv.auth, sv.priority,
                     src.remote_id, src.format, src.bitrate
-             FROM sources src JOIN servers sv ON sv.id = src.server_id
+             FROM sources src JOIN servers sv ON sv.id = src.server_id AND sv.config_state != 2
              WHERE src.kind = 'song' AND src.local_id = ?1
              ORDER BY sv.priority, sv.id, src.rowid",
         )?;
@@ -1253,8 +1428,7 @@ impl Database {
                         sync_marker: None,
                         last_synced: None,
                         song_count: 0,
-                        scrobbles_lastfm: false,
-                        scrobbles_listenbrainz: false,
+                        scrobbles: false,
                     },
                     remote_id: row.get(6)?,
                     format: row.get(7)?,
@@ -1599,7 +1773,7 @@ impl Database {
         let mut conn = self.conn.lock();
         let tx = conn.transaction()?;
         let present: bool = tx.query_row(
-            "SELECT EXISTS (SELECT 1 FROM servers WHERE id = ?1)",
+            "SELECT EXISTS (SELECT 1 FROM servers WHERE id = ?1 AND config_state != 2)",
             params![server_id],
             |row| row.get(0),
         )?;
@@ -2483,6 +2657,7 @@ mod tests {
                 .unwrap()
         };
         let (local, remote_only) = (id("Local"), id("Remote Only"));
+        db.rebuild_origins();
 
         assert_eq!(
             db.request_downloads(&[local, remote_only.clone()]).unwrap(),
@@ -2501,7 +2676,19 @@ mod tests {
             db.finish_download(&pending[0].source_id, "abc.flac", Some(900))
                 .unwrap()
         );
-        db.refresh_origins();
+        db.mark_downloaded(&remote_only);
+        db.mark_downloaded(&remote_only);
+        let album = db
+            .get_song(&remote_only)
+            .unwrap()
+            .unwrap()
+            .album_id
+            .unwrap();
+        let counts = db.album_origin(&album);
+        assert_eq!((counts.downloaded, counts.streamed), (1, 0));
+        db.rebuild_origins();
+        let rebuilt = db.album_origin(&album);
+        assert_eq!((rebuilt.downloaded, rebuilt.streamed), (1, 0));
         assert!(db.pending_downloads().unwrap().is_empty());
         assert_eq!(
             db.downloaded_file(&remote_only).unwrap().as_deref(),
@@ -2535,6 +2722,78 @@ mod tests {
         );
         assert_eq!(db.remove_all_downloads().unwrap(), ["def.mp3"]);
         assert!(db.referenced_download_files().unwrap().is_empty());
+        cleanup(&path);
+    }
+
+    #[test]
+    fn a_download_batch_keeps_its_size_until_every_song_is_through() {
+        let (db, path) = named_db("download_batch");
+        let a = server(&db, "a");
+        apply(
+            &db,
+            &a,
+            &[
+                remote("1", "One", "Ellis", "Dawn"),
+                remote("2", "Two", "Ellis", "Dawn"),
+            ],
+        );
+        let songs: Vec<Cuid> = {
+            let conn = db.conn.lock();
+            let mut stmt = conn.prepare("SELECT id FROM songs").unwrap();
+            stmt.query_map([], |row| row.get(0))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap()
+        };
+        db.request_downloads(&songs).unwrap();
+        let pending = db.pending_downloads().unwrap();
+        db.finish_download(&pending[0].source_id, "one.flac", None)
+            .unwrap();
+        db.end_download_batch().unwrap();
+        assert_eq!(db.download_batch().unwrap(), (1, 2));
+
+        db.cancel_download_request(&pending[1].source_id).unwrap();
+        assert_eq!(db.download_batch().unwrap(), (2, 2));
+        assert!(db.pending_downloads().unwrap().is_empty());
+
+        db.end_download_batch().unwrap();
+        assert_eq!(db.download_batch().unwrap(), (0, 0));
+        assert_eq!(db.request_downloads(&songs).unwrap(), 1);
+        cleanup(&path);
+    }
+
+    #[test]
+    fn config_entries_drive_the_servers_and_removed_ones_go_offline_without_loss() {
+        let (db, path) = named_db("server_config");
+        let a = server(&db, "a");
+        apply(&db, &a, &[remote("1", "One", "Ellis", "Dawn")]);
+        db.rebuild_origins();
+        let song: Cuid = db
+            .conn
+            .lock()
+            .query_row("SELECT id FROM songs", [], |row| row.get(0))
+            .unwrap();
+
+        db.apply_server_entries(&[]).unwrap();
+        assert_eq!(db.get_servers().unwrap().len(), 1);
+        let entries = db.server_entries().unwrap();
+        db.mark_servers_written().unwrap();
+
+        db.apply_server_entries(&[]).unwrap();
+        assert!(db.get_servers().unwrap().is_empty());
+        assert!(db.remote_choices(&song).unwrap().is_empty());
+        assert_eq!(db.song_origin(&song).state, SourceState::Unavailable);
+
+        db.apply_server_entries(&entries).unwrap();
+        assert_eq!(db.get_servers().unwrap()[0].id, a);
+        assert_eq!(db.song_origin(&song).state, SourceState::Remote);
+
+        db.apply_server_entries(&[]).unwrap();
+        assert_eq!(
+            db.offline_server_id(&entries[0].url, entries[0].username.as_deref())
+                .unwrap(),
+            Some(a)
+        );
         cleanup(&path);
     }
 
@@ -2622,18 +2881,15 @@ mod tests {
 
         let plain = db.scrobble_route(&song).unwrap().unwrap();
         assert_eq!(plain.choice.server.name, "first");
-        assert!(!plain.lastfm && !plain.listenbrainz);
+        assert!(!plain.scrobbles);
 
-        db.set_server_scrobbles(&second, true, false).unwrap();
+        db.set_server_scrobbles(&second, true).unwrap();
         let forwarding = db.scrobble_route(&song).unwrap().unwrap();
         assert_eq!(forwarding.choice.server.name, "second");
         assert_eq!(forwarding.choice.remote_id, "b");
-        assert!(forwarding.lastfm && !forwarding.listenbrainz);
+        assert!(forwarding.scrobbles);
         assert_eq!(
-            count(
-                &db,
-                "SELECT COUNT(*) FROM servers WHERE scrobbles_lastfm = 1"
-            ),
+            count(&db, "SELECT COUNT(*) FROM servers WHERE scrobbles = 1"),
             1
         );
 

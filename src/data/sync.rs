@@ -1,8 +1,10 @@
+use crate::data::config::Config;
 use crate::data::db::{Database, plan_favorite, plan_playlist};
-use crate::data::models::{Cuid, RemoteSong, Server, SyncStats};
+use crate::data::models::{Cuid, RemoteSong, Server, ServerEntry, SyncStats};
 use crate::data::subsonic::{AuthKind, Client, Marker, is_juuz_song_id, normalize_url};
 use crate::ui::components::context_menu::{BackgroundUiEvent, BackgroundUiNotifier};
 use anyhow::{Context, Result, anyhow, bail};
+use gpui::BorrowAppContext;
 use gpui::{App, BackgroundExecutor, Global};
 use parking_lot::Mutex;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -734,12 +736,15 @@ impl SyncManager {
                 let secret = load_secret(db, &server.id)?;
                 let username = server.username.as_deref().unwrap_or_default();
                 let client = Client::connect(&server.url, auth, username, &secret)?;
-                if let Some((lastfm, listenbrainz)) = client.forwarding_status() {
-                    let _ = db.set_server_scrobbles(
-                        &server.id,
-                        lastfm.unwrap_or(server.scrobbles_lastfm),
-                        listenbrainz.unwrap_or(server.scrobbles_listenbrainz),
-                    );
+                let forwards = client.forwarding_status().and_then(|status| match status {
+                    (Some(true), _) | (_, Some(true)) => Some(true),
+                    (Some(false), Some(false)) => Some(false),
+                    _ => None,
+                });
+                if let Some(forwards) = forwards.filter(|forwards| *forwards != server.scrobbles)
+                    && db.set_server_scrobbles(&server.id, forwards).is_ok()
+                {
+                    self.notify(BackgroundUiEvent::ServerConfigChanged);
                 }
                 let stats = sync_with_client(db, &server, &client, force, &|progress| {
                     self.set_progress(&server, progress)
@@ -817,6 +822,7 @@ impl SyncManager {
                 };
                 match saved {
                     Ok(saved) => {
+                        manager.notify(BackgroundUiEvent::ServerConfigChanged);
                         manager.set_connect_status(
                             target,
                             ConnectStatus::Connected {
@@ -901,6 +907,7 @@ impl SyncManager {
                             warn!("could not delete the saved login: {e}");
                         }
                         manager.set_server_status(&server_id, None);
+                        manager.notify(BackgroundUiEvent::ServerConfigChanged);
                         manager.notify(BackgroundUiEvent::SongsReplaced(Arc::new(removal)));
                         manager.notify(BackgroundUiEvent::LibraryDataChanged);
                     }
@@ -974,11 +981,62 @@ fn chosen_name(login: &Login, url: &str) -> String {
     }
 }
 
+pub fn load_server_config(cx: &mut App) {
+    let config = cx.global::<Config>();
+    if config.parse_warning.is_some() {
+        return;
+    }
+    let entries: Vec<ServerEntry> = config
+        .get()
+        .servers
+        .opensubsonic
+        .iter()
+        .cloned()
+        .map(|mut entry| {
+            if let Ok(url) = normalize_url(&entry.url) {
+                entry.url = url;
+            }
+            if entry.name.trim().is_empty() {
+                entry.name = display_name(&entry.url);
+            }
+            entry.username = entry.username.filter(|name| !name.is_empty());
+            entry
+        })
+        .collect();
+    if let Err(e) = cx.global::<Database>().apply_server_entries(&entries) {
+        warn!("could not read the servers from the config file: {e:#}");
+        return;
+    }
+    save_server_config(cx);
+}
+
+pub fn save_server_config(cx: &mut App) {
+    if cx.global::<Config>().parse_warning.is_some() {
+        return;
+    }
+    let db = cx.global::<Database>().clone();
+    let outcome = (|| -> Result<()> {
+        let entries = db.server_entries()?;
+        if cx.global::<Config>().get().servers.opensubsonic != entries {
+            cx.update_global::<Config, _>(|config, _| {
+                config.set(|settings| settings.servers.opensubsonic = entries);
+                config.save()
+            })?;
+        }
+        db.mark_servers_written()
+    })();
+    if let Err(e) = outcome {
+        warn!("could not write the servers to the config file: {e:#}");
+    }
+}
+
 fn save_new_server(db: &Database, login: &Login) -> Result<Saved> {
     let (client, secret) = sign_in(login)?;
     let username = account_name(&client, login);
     ensure_not_added(db, None, client.url(), username)?;
-    let id = Cuid::new();
+    let id = db
+        .offline_server_id(client.url(), username)?
+        .unwrap_or_else(Cuid::new);
     let secret_file = store_secret(db, &id, secret)?;
     if let Err(e) = db.add_server(
         &id,
@@ -1105,8 +1163,7 @@ mod tests {
             sync_marker: None,
             last_synced: None,
             song_count: 0,
-            scrobbles_lastfm: false,
-            scrobbles_listenbrainz: false,
+            scrobbles: false,
         };
         let login = |username: &str| Login {
             name: String::new(),

@@ -176,6 +176,19 @@ pub struct RemoteSong {
     pub lufs: Option<f32>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServerEntry {
+    #[serde(default)]
+    pub name: String,
+    pub url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
+    #[serde(default)]
+    pub auth: String,
+    #[serde(default)]
+    pub scrobbles: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Server {
     pub id: Cuid,
@@ -187,15 +200,13 @@ pub struct Server {
     pub sync_marker: Option<String>,
     pub last_synced: Option<String>,
     pub song_count: i64,
-    pub scrobbles_lastfm: bool,
-    pub scrobbles_listenbrainz: bool,
+    pub scrobbles: bool,
 }
 
 #[derive(Debug, Clone)]
 pub struct ScrobbleRoute {
     pub choice: RemoteChoice,
-    pub lastfm: bool,
-    pub listenbrainz: bool,
+    pub scrobbles: bool,
 }
 
 #[derive(Debug, Clone)]

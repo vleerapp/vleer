@@ -1681,7 +1681,7 @@ impl SettingsView {
             ))
             .children(open.target.clone().and_then(|id| {
                 let server = self.servers.iter().find(|server| server.id == id)?;
-                let enabled = server.scrobbles_lastfm || server.scrobbles_listenbrainz;
+                let enabled = server.scrobbles;
                 Some(setting(
                     variables,
                     "Server scrobbles",
@@ -1690,7 +1690,8 @@ impl SettingsView {
                         move |value, _window, cx| {
                             let _ = cx
                                 .global::<Database>()
-                                .set_server_scrobbles(&id, value, value);
+                                .set_server_scrobbles(&id, value);
+                            crate::data::sync::save_server_config(cx);
                             cx.set_global(ServersChanged);
                         },
                     ),

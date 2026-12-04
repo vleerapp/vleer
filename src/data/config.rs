@@ -1,3 +1,4 @@
+use crate::data::models::ServerEntry;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -320,6 +321,8 @@ pub struct ServerSettings {
     pub stream: QualitySetting,
     #[serde(default)]
     pub download: QualitySetting,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub opensubsonic: Vec<ServerEntry>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -657,6 +660,26 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn servers_survive_a_round_trip_and_can_be_written_by_hand() {
+        let mut settings = SettingsConfig::default();
+        settings.servers.opensubsonic = vec![ServerEntry {
+            name: "Home".into(),
+            url: "https://music.example.com".into(),
+            username: Some("me".into()),
+            auth: "token".into(),
+            scrobbles: true,
+        }];
+        let text = toml::to_string_pretty(&settings).unwrap();
+        assert!(text.contains("[[servers.opensubsonic]]"), "{text}");
+        let (parsed, _) = parse(&text).unwrap();
+        assert_eq!(parsed.servers.opensubsonic, settings.servers.opensubsonic);
+
+        let by_hand = "version = 2\n[[servers.opensubsonic]]\nurl = \"https://a.test\"\n";
+        let (parsed, _) = parse(by_hand).unwrap();
+        assert_eq!(parsed.servers.opensubsonic[0].url, "https://a.test");
+    }
 
     #[test]
     fn migrates_v1_layout() {

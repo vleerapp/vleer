@@ -302,8 +302,8 @@ impl LastfmScrobbler {
                 }
                 let (session_key, listenbrainz) = match &info.route {
                     Some(route) => (
-                        session_key.filter(|_| !route.lastfm),
-                        listenbrainz.filter(|_| !route.listenbrainz),
+                        session_key.filter(|_| !route.scrobbles),
+                        listenbrainz.filter(|_| !route.scrobbles),
                     ),
                     None => (session_key, listenbrainz),
                 };
