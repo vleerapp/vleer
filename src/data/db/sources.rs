@@ -589,8 +589,7 @@ fn delete_if_unused(conn: &Connection, song_id: &Cuid) -> Result<usize> {
             "DELETE FROM songs WHERE id = ?1
                AND COALESCE(favorite, 0) = 0 AND COALESCE(pinned, 0) = 0
                AND NOT EXISTS (SELECT 1 FROM sources WHERE kind = 'song' AND local_id = ?1)
-               AND NOT EXISTS (SELECT 1 FROM playlist_songs WHERE song_id = ?1)
-               AND NOT EXISTS (SELECT 1 FROM events WHERE song_id = ?1)",
+               AND NOT EXISTS (SELECT 1 FROM playlist_songs WHERE song_id = ?1)",
         )?
         .execute(params![song_id])?)
 }
