@@ -266,4 +266,32 @@ mod tests {
         assert_eq!(items.len(), 1);
         cleanup(&path);
     }
+
+    #[test]
+    fn play_history_keeps_song_details_after_the_song_is_gone() {
+        let (db, path) = named_db("event_snapshot");
+        db.upsert_tracks(
+            &[BatchTrack {
+                artists: &["Ellis"],
+                album: Some("Dawn"),
+                ..track("/music/1.flac", false)
+            }],
+            &mut ScanCache::default(),
+        )
+        .unwrap();
+        let song = song_id_for(&db, "/music/1.flac");
+        db.insert_event(crate::data::models::EventType::Play, &song, None, None, 0.0)
+            .unwrap();
+        db.conn.lock().execute("DELETE FROM songs", []).unwrap();
+
+        assert_eq!(
+            count(
+                &db,
+                "SELECT COUNT(*) FROM events WHERE title = 'Title' AND artist = 'Ellis'
+                   AND album = 'Dawn' AND duration = 180000",
+            ),
+            1
+        );
+        cleanup(&path);
+    }
 }
