@@ -8,6 +8,11 @@ on:
   schedule:
     - cron: "0 0 * * *"
   workflow_dispatch:
+    inputs:
+      skip_release:
+        description: Build only, do not publish a nightly release
+        type: boolean
+        default: true
 
 env:
   S3_REGION: us-east-1
@@ -18,12 +23,65 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       changed: ${{ steps.check.outputs.changed }}
+      base: ${{ steps.base.outputs.sha }}
     steps:
-      - name: Check for changes since last nightly
+      - name: Find base commit
+        id: base
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          REPO="${{ github.repository }}"
+          HEAD="${{ github.sha }}"
+
+          BASE=""
+          BEST=""
+
+          distance() {
+            gh api "repos/$REPO/compare/$1...$HEAD" \
+              --jq 'select(.status == "ahead" or .status == "identical") | .ahead_by' 2>/dev/null || true
+          }
+
+          closer() {
+            [ -n "$1" ] && { [ -z "$BEST" ] || [ "$1" -lt "$BEST" ]; }
+          }
+
+          RUNS=$(gh api "repos/$REPO/actions/workflows/nightly.yml/runs?status=success&per_page=100" \
+            --jq '.workflow_runs[] | "\(.id) \(.head_sha)"')
+
+          declare -A SEEN
+          while read -r id sha; do
+            [ -n "$id" ] && [ -z "${SEEN[$sha]:-}" ] || continue
+            PUBLISHED=$(gh api "repos/$REPO/actions/runs/$id/jobs?per_page=100" \
+              --jq '[.jobs[] | select(.name == "publish" and .conclusion == "success")] | length')
+            [ "$PUBLISHED" -gt 0 ] || continue
+            SEEN[$sha]=1
+            AHEAD=$(distance "$sha")
+            if closer "$AHEAD"; then
+              BASE="$sha"
+              BEST="$AHEAD"
+            fi
+          done <<<"$RUNS"
+          echo "closest nightly: ${BASE:-none} (${BEST:-?} commits behind)"
+
+          if TAG=$(gh api "repos/$REPO/releases/latest" --jq .tag_name 2>/dev/null) && [ -n "$TAG" ]; then
+            RELEASE=$(gh api "repos/$REPO/commits/$TAG" --jq .sha)
+            AHEAD=$(distance "$RELEASE")
+            if closer "$AHEAD"; then
+              BASE="$RELEASE"
+              echo "release $TAG is newer than the last nightly, using it as base"
+            fi
+          fi
+
+          echo "sha=$BASE" >> $GITHUB_OUTPUT
+
+      - name: Check for changes since base
         id: check
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BASE: ${{ steps.base.outputs.sha }}
         run: |
           set -euo pipefail
           if [ "${{ github.event_name }}" != "schedule" ]; then
@@ -32,44 +90,33 @@ jobs:
             exit 0
           fi
 
-          LAST=$(gh api "repos/${{ github.repository }}/actions/workflows/nightly.yml/runs?status=success&per_page=1" \
-            --jq '.workflow_runs[0].head_sha // ""')
-
-          if [ -z "$LAST" ]; then
-            echo "no previous successful run, building"
+          if [ -z "$BASE" ]; then
+            echo "no previous nightly or release, building"
             echo "changed=true" >> $GITHUB_OUTPUT
             exit 0
           fi
 
-          if [ "$LAST" = "${{ github.sha }}" ]; then
-            echo "no commits since last nightly ($LAST), skipping"
+          if [ "$BASE" = "${{ github.sha }}" ]; then
+            echo "no commits since $BASE, skipping"
             echo "changed=false" >> $GITHUB_OUTPUT
             exit 0
           fi
 
-          if ! CMP=$(gh api "repos/${{ github.repository }}/compare/${LAST}...${{ github.sha }}"); then
+          if ! CMP=$(gh api "repos/${{ github.repository }}/compare/${BASE}...${{ github.sha }}"); then
             echo "compare failed, building"
             echo "changed=true" >> $GITHUB_OUTPUT
             exit 0
           fi
 
-          STATUS=$(jq -r .status <<<"$CMP")
           FILES=$(jq -r '.files[]?.filename' <<<"$CMP")
-
-          if [ "$STATUS" != "ahead" ]; then
-            echo "history diverged from $LAST ($STATUS), building"
-            echo "changed=true" >> $GITHUB_OUTPUT
-            exit 0
-          fi
-
           COUNT=$(printf '%s\n' "$FILES" | grep -c . || true)
           CODE=$(printf '%s\n' "$FILES" | grep -vE '\.md$|^docs/|^\.github/' || true)
 
           if [ "$COUNT" -ge 300 ] || [ -n "$CODE" ] || printf '%s\n' "$FILES" | grep -qx '.github/workflows/nightly.yml'; then
-            echo "code changes since $LAST, building"
+            echo "code changes since $BASE, building"
             echo "changed=true" >> $GITHUB_OUTPUT
           else
-            echo "only docs/ci changes since $LAST, skipping"
+            echo "only docs/ci changes since $BASE, skipping"
             echo "changed=false" >> $GITHUB_OUTPUT
           fi
 
@@ -98,6 +145,7 @@ jobs:
           echo "building $FULL (installer version $PKG)"
 
       - name: Check S3 credentials are configured
+        if: ${{ !inputs.skip_release }}
         env:
           S3_ENDPOINT: ${{ secrets.S3_ENDPOINT }}
           S3_ACCESS_KEY_ID: ${{ secrets.S3_ACCESS_KEY_ID }}
@@ -136,49 +184,17 @@ jobs:
           echo "S3 preflight ok"
 
   changelog:
-    needs: version
+    needs: [check, version]
     runs-on: ubuntu-24.04
     outputs:
       markdown: ${{ steps.changelog.outputs.markdown }}
     steps:
-      - name: Find changelog base commit
-        id: base
-        shell: bash
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          BASE=$(gh api "repos/${{ github.repository }}/actions/workflows/nightly.yml/runs?status=success&per_page=1" \
-            --jq '.workflow_runs[0].head_sha // ""')
-
-          RELEASE=""
-          if TAG=$(gh api "repos/${{ github.repository }}/releases/latest" --jq .tag_name 2>/dev/null) && [ -n "$TAG" ]; then
-            RELEASE=$(gh api "repos/${{ github.repository }}/commits/${TAG}" --jq .sha 2>/dev/null || true)
-          fi
-
-          if [ -n "$RELEASE" ]; then
-            if [ -z "$BASE" ]; then
-              BASE="$RELEASE"
-              echo "no previous nightly, using release $TAG"
-            else
-              STATUS=$(gh api "repos/${{ github.repository }}/compare/${RELEASE}...${BASE}" --jq .status 2>/dev/null || true)
-              case "$STATUS" in
-                behind|diverged)
-                  BASE="$RELEASE"
-                  echo "release $TAG is newer than the last nightly, using it as base"
-                  ;;
-              esac
-            fi
-          fi
-
-          echo "sha=$BASE" >> $GITHUB_OUTPUT
-
       - name: Changelog
         id: changelog
         uses: 0PandaDEV/changelog@main
         with:
           head: ${{ github.sha }}
-          base: ${{ steps.base.outputs.sha }}
+          base: ${{ needs.check.outputs.base }}
           step-summary: "true"
 
   build:
@@ -502,6 +518,7 @@ jobs:
           archive: false
 
       - name: Upload to S3
+        if: ${{ !inputs.skip_release }}
         shell: bash
         run: |
           set -euo pipefail
@@ -541,6 +558,7 @@ jobs:
 
   publish:
     needs: [version, build, changelog]
+    if: ${{ !inputs.skip_release }}
     runs-on: ubuntu-24.04
     env:
       VERSION: ${{ needs.version.outputs.full }}
