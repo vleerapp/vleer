@@ -19,6 +19,7 @@ use crate::{
             button::Button,
             context_menu::{
                 ContextMenu, LibraryDataChanged, QueueChanged, album_context_menu_items,
+                artist_context_menu_items,
             },
             cover::avatar,
             div::{flex_col, flex_row},
@@ -437,21 +438,31 @@ impl Render for AlbumView {
 
             let artists_data = self.artists_data.clone();
 
+            let menu_for_artists = context_menu.clone();
             let artists_list = flex_col().gap(px(variables.padding_16)).children(
                 artists_data
                     .into_iter()
                     .enumerate()
                     .map(|(i, (artist_id, name, image_id))| {
                         let tile_id = format!("album-artist-{}", i);
+                        let menu = menu_for_artists.clone();
                         flex_row()
                             .id(ElementId::Name(tile_id.clone().into()))
                             .gap(px(variables.padding_8))
                             .items_center()
                             .when_some(artist_id, |this, artist_id| {
+                                let artist_id_menu = artist_id.clone();
                                 this.cursor_pointer()
                                     .hover_style(|s| s.text_color(variables.text_hover).underline())
                                     .on_click(move |_event, window, cx| {
                                         open_artist(artist_id.clone(), window, cx);
+                                    })
+                                    .on_mouse_down(MouseButton::Right, move |event, _window, cx| {
+                                        let items =
+                                            artist_context_menu_items(artist_id_menu.clone(), cx);
+                                        menu.update(cx, |menu, cx| {
+                                            menu.show(event.position, items, cx);
+                                        });
                                     })
                             })
                             .child(avatar(image_id.as_deref(), 36.0, &variables))
