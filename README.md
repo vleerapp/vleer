@@ -5,7 +5,7 @@
 
 A fast, native, open-source music player that keeps your music library clean.
 
-<a href="https://docs.vleer.app">Docs</a> · <a href="https://discord.gg/invites/PEX37vvWyU">Discord</a>
+<a href="https://docs.vleer.app">Docs</a> · <a href="https://discord.gg/invites/PEX37vvWyU">Discord</a> · <a href="https://vleer.app/stats">Stats</a> 
 
 </div>
 <br>
@@ -14,30 +14,26 @@ A fast, native, open-source music player that keeps your music library clean.
 
 ## Features
 
-- Native and fast, written in Rust with a GPU-rendered UI
-- Song and artist matching through [OpenMusicMetadata](https://docs.vleer.app) for clean names and artwork
-- No account required, telemetry covers only OS, version, and song count and is public
-- Fixes messy tags, merges duplicate artists, and fills in missing years and artwork without modifying your files
-- Songs identified by audio, so renaming or moving files doesn't break favorites, playlists, or history
-- Fuzzy search across songs, artists, albums, and playlists
-- Embedded lyrics first, then synced lyrics from LRCLIB
-- Fast scanner that indexes about 60,000 songs in 10 seconds
+- GPU-rendered UI running at monitor Hz
 - FLAC, MP3, OGG Vorbis, Opus, AAC, and WAV
-- Loudness normalization using ReplayGain tags
-- Parametric equalizer
-- Last.fm scrobbling
-- ListenBrainz, Koito and Maloja scrobbling
-- Discord Rich Presence
-- Live SQLite library that watches your folders
+- Deduplication & Metadata tagging with [OpenMusicMetadata](https://docs.vleer.app/openmusicmetadata)
+- Songs identified by audio hash
+- Fuzzy search across whole library
+- Embedded lyrics or synced from LRCLIB
+- Fast scanner that indexes about 60,000 songs in 10 seconds
+- Loudness normalization
+- 10 band Parametric equalizer
+- Last.fm & ListenBrainz API scrobbling
+- Discord RPC
 - Spectrum visualizer
-- Self-updating, with stable and nightly channels
 
 ## Roadmap
 
 Not final, and nothing here is shipped yet.
 
-- [ ] Navidrome, Subsonic, and OpenSubsonic support
+- [x] OpenSubsonic
 - [ ] Soulseek integration
+- [ ] Apple Music integration
 - [ ] Recommendations based on your listening habits
 
 ## Installation
