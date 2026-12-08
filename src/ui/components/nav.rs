@@ -41,18 +41,6 @@ pub fn open_artist_named(name: &str, window: &mut Window, cx: &mut App) {
     }
 }
 
-fn artist_click_handler(
-    text: &str,
-    ranges: &[Range<usize>],
-) -> impl Fn(usize, &mut Window, &mut App) + 'static {
-    let names: Vec<String> = ranges.iter().map(|r| text[r.clone()].to_string()).collect();
-    move |ix, window, cx| {
-        if let Some(name) = names.get(ix) {
-            open_artist_named(name, window, cx);
-        }
-    }
-}
-
 #[derive(IntoElement)]
 pub struct ArtistLine {
     id: SharedString,
@@ -99,11 +87,11 @@ impl RenderOnce for ArtistLine {
             )]);
         }
 
-        let on_click = artist_click_handler(&text, &ranges);
-        let click_ranges = ranges.clone();
+        let names: Vec<String> = ranges.iter().map(|r| text[r.clone()].to_string()).collect();
         let hovered_for_text = hovered.clone();
         let hovered_for_leave = hovered.clone();
-        let hovered_for_down = hovered;
+        let hovered_for_down = hovered.clone();
+        let hovered_for_click = hovered;
 
         div()
             .id(ElementId::Name(id.clone()))
@@ -123,9 +111,14 @@ impl RenderOnce for ArtistLine {
                     cx.stop_propagation();
                 }
             })
+            .on_click(move |_event, window, cx| {
+                let current = *hovered_for_click.read(cx);
+                if let Some(name) = current.and_then(|ix| names.get(ix)) {
+                    open_artist_named(name, window, cx);
+                }
+            })
             .child(
                 InteractiveText::new(ElementId::Name(format!("{id}-text").into()), styled)
-                    .on_click(click_ranges, on_click)
                     .on_hover(move |ix, _event, _window, cx| {
                         let next = ix.and_then(|ix| ranges.iter().position(|r| r.contains(&ix)));
                         hovered_for_text.update(cx, |state, cx| {
