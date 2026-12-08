@@ -5,7 +5,7 @@
 
 A fast, native, open-source music player that keeps your music library clean.
 
-<a href="https://docs.vleer.app">Docs</a> · <a href="https://discord.gg/invites/PEX37vvWyU">Discord</a> · <a href="https://vleer.app/stats">Stats</a> 
+<a href="https://docs.vleer.app">Docs</a> · <a href="https://discord.gg/8qUzCBydmC">Discord</a> · <a href="https://vleer.app/stats">Stats</a> 
 
 </div>
 <br>
