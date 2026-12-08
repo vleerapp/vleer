@@ -5,6 +5,7 @@ use super::read_ahead::{ReadAhead, Silence};
 use crate::data::config::{Config, EqualizerSettings};
 use crate::data::db::Database;
 use crate::data::models::{Cuid, EventType};
+use crate::data::sync::SyncManager;
 use crate::media::controller::{MediaController, PlaybackState};
 use crate::media::visualizer::{VisualizerSource, VisualizerState};
 use crate::ui::components::context_menu::{BackgroundUiEvent, BackgroundUiNotifier, QueueChanged};
@@ -25,6 +26,7 @@ use tokio::sync::mpsc;
 use tracing::{debug, error};
 
 const REMOTE_PLAYBACK_STATUS: &str = "playback.error";
+const STREAM_FAILED: &str = "Could not stream this song";
 
 enum PlaybackInput {
     File(String),
@@ -290,6 +292,10 @@ impl Playback {
     }
 
     fn load_song_by_id(&mut self, cx: &mut App, song_id: Cuid) {
+        self.load_song(cx, song_id, true);
+    }
+
+    fn load_song(&mut self, cx: &mut App, song_id: Cuid, may_resync: bool) {
         let db = cx.global::<Database>().clone();
         let config = cx.global::<Config>().clone();
         let eq_settings = config.get().playback.equalizer.clone();
@@ -314,6 +320,7 @@ impl Playback {
             let stream_db = db.clone();
             let stream_song = song_id.clone();
             let stream_quality = stream_quality.clone();
+            let retry_song = song_id.clone();
             let song = executor.spawn(async move { db.get_song(&song_id) }).await;
 
             let Some(song) = song.ok().flatten() else {
@@ -321,6 +328,14 @@ impl Playback {
                     cx.update_global::<Playback, _>(|playback, _cx| {
                         if playback.load_token == token {
                             playback.loading = false;
+                            if !may_resync {
+                                navbar::status().set(
+                                    REMOTE_PLAYBACK_STATUS,
+                                    "This song is no longer on the server".to_string(),
+                                    None,
+                                    StatusColor::Warning,
+                                );
+                            }
                         }
                     });
                 });
@@ -352,7 +367,7 @@ impl Playback {
                                 &stream_song,
                                 &stream_quality,
                             )
-                            .context("Could not stream this song")?;
+                            .context(STREAM_FAILED)?;
                             if lufs.is_none() {
                                 crate::data::loudness::measure_when_streamed(
                                     &reader,
@@ -380,6 +395,32 @@ impl Playback {
                 Ok(prepared) => prepared,
                 Err(e) => {
                     error!("Failed to open track: {:#}", e);
+                    if may_resync && e.to_string() == STREAM_FAILED {
+                        let sync = cx.update(|cx| {
+                            if cx.global::<Playback>().load_token != token {
+                                return None;
+                            }
+                            let sync = cx.try_global::<SyncManager>()?.clone();
+                            navbar::status().set(
+                                REMOTE_PLAYBACK_STATUS,
+                                "Syncing with the server".to_string(),
+                                None,
+                                StatusColor::Accent,
+                            );
+                            Some(sync.sync_task(cx.global::<Database>().clone(), false))
+                        });
+                        if let Some(sync) = sync {
+                            sync.await;
+                            cx.update(|cx| {
+                                cx.update_global::<Playback, _>(|playback, cx| {
+                                    if playback.load_token == token {
+                                        playback.load_song(cx, retry_song, false);
+                                    }
+                                });
+                            });
+                            return;
+                        }
+                    }
                     cx.update(|cx| {
                         cx.update_global::<Playback, _>(|playback, _cx| {
                             if playback.load_token == token {
