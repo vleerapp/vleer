@@ -1,4 +1,5 @@
 use crate::data::config::Config;
+use crate::data::db::Database;
 use crate::data::images::priority;
 use crate::data::models::{Cuid, Song};
 use crate::media::playback::Playback;
@@ -10,7 +11,7 @@ use crate::ui::components::context_menu::{
     ContextMenu, QueueChanged, song_context_menu_items, song_in_playlist_context_menu_items,
 };
 use crate::ui::components::div::{flex_col, flex_row};
-use crate::ui::components::icons::{self, icon};
+use crate::ui::components::icons::{self, SourceStyle, icon, source_marker};
 use crate::ui::components::nav::{ArtistLine, open_album};
 use crate::ui::components::scrollbar::{Scrollbar, ScrollbarAxis, ScrollbarHandle};
 use crate::ui::components::scroller::{ShiftAnimator, SmoothScrollable, drive_shift};
@@ -26,6 +27,7 @@ use tracing::debug;
 const ANIMATION_FPS: f32 = 15.0;
 const COVER_SIZE: f32 = 36.0;
 const ROW_PITCH: f32 = COVER_SIZE + 16.0;
+const SOURCE_WIDTH: f32 = 6.0 * 8.5 + 40.0;
 const GENRE_HIDE_WIDTH: f32 = 800.0;
 const ALBUM_HIDE_WIDTH: f32 = 600.0;
 
@@ -42,6 +44,7 @@ pub enum SongColumn {
     Album,
     Genre,
     Duration,
+    Source,
 }
 
 impl SongColumn {
@@ -52,6 +55,7 @@ impl SongColumn {
             SongColumn::Album => "Album",
             SongColumn::Genre => "Genre",
             SongColumn::Duration => "Duration",
+            SongColumn::Source => "Source",
         }
     }
 
@@ -62,14 +66,16 @@ impl SongColumn {
             SongColumn::Album => ColumnSize::Flex(),
             SongColumn::Duration => ColumnSize::Fixed(duration_width),
             SongColumn::Genre => ColumnSize::Flex(),
+            SongColumn::Source => ColumnSize::Fixed(SOURCE_WIDTH),
         }
     }
 
-    const ALL: [SongColumn; 5] = [
+    const ALL: [SongColumn; 6] = [
         SongColumn::Number,
         SongColumn::Title,
         SongColumn::Album,
         SongColumn::Genre,
+        SongColumn::Source,
         SongColumn::Duration,
     ];
 }
@@ -92,12 +98,13 @@ pub struct SongEntry {
     pub cover_uri: Option<String>,
     pub track_number: Option<i32>,
     pub genre: String,
+    pub entry_id: Option<Cuid>,
 }
 
 impl SongEntry {
     fn get_column_value(&self, column: SongColumn) -> SharedString {
         match column {
-            SongColumn::Number => unreachable!(),
+            SongColumn::Number | SongColumn::Source => unreachable!(),
             SongColumn::Title => self.title.clone().into(),
             SongColumn::Album => self.album.clone().into(),
             SongColumn::Genre => self.genre.clone().into(),
@@ -114,6 +121,7 @@ enum SortKey {
 
 fn sort_key(entry: &SongEntry, column: SongColumn) -> SortKey {
     match column {
+        SongColumn::Source => SortKey::Seconds(0),
         SongColumn::Number => SortKey::Seconds(entry.track_number.unwrap_or(0).max(0) as u32),
         SongColumn::Title => SortKey::Text(entry.title.to_lowercase()),
         SongColumn::Album => SortKey::Text(entry.album.to_lowercase()),
@@ -214,6 +222,7 @@ pub fn song_entry_from_song(song: &Song) -> Arc<SongEntry> {
         )),
         track_number: song.track_number,
         genre: String::new(),
+        entry_id: None,
     })
 }
 
@@ -488,13 +497,14 @@ impl Render for SongTableItem {
             })
             .when_some(row_data.clone(), |div, data| {
                 let song_id = data.id.clone();
+                let entry_id = data.entry_id.clone();
                 let ctx_menu = context_menu_entity.clone();
                 let playlist = self.playlist.clone();
                 div.on_mouse_down(MouseButton::Right, move |event, _window, cx| {
                     let playlist_id = playlist.as_ref().and_then(|p| p.borrow().clone());
-                    let items = match playlist_id {
-                        Some(playlist_id) => {
-                            song_in_playlist_context_menu_items(song_id.clone(), playlist_id, cx)
+                    let items = match playlist_id.and(entry_id.clone()) {
+                        Some(entry_id) => {
+                            song_in_playlist_context_menu_items(song_id.clone(), entry_id, cx)
                         }
                         None => song_context_menu_items(song_id.clone(), cx),
                     };
@@ -529,6 +539,7 @@ impl Render for SongTableItem {
                     .cursor_move();
             }
 
+            let show_source = cx.global::<Database>().has_servers();
             let is_current = cx
                 .global::<Queue>()
                 .get_current_song(cx)
@@ -600,6 +611,9 @@ impl Render for SongTableItem {
                 if matches!(column, SongColumn::Genre) && !show_genre {
                     continue;
                 }
+                if matches!(column, SongColumn::Source) && !show_source {
+                    continue;
+                }
                 let size = if matches!(column, SongColumn::Number) && !show_cover {
                     ColumnSize::Fixed(COVER_SIZE)
                 } else {
@@ -614,6 +628,19 @@ impl Render for SongTableItem {
                     ColumnSize::Flex() => {
                         column_div = column_div.flex_1().min_w_0();
                     }
+                }
+
+                if matches!(column, SongColumn::Source) {
+                    let origin = cx.global::<Database>().song_origin(&data.id);
+                    row = row.child(column_div.flex().items_center().justify_center().child(
+                        source_marker(
+                            format!("song-{}-source", self.row_index),
+                            &origin,
+                            &variables,
+                            SourceStyle::IconOnly,
+                        ),
+                    ));
+                    continue;
                 }
 
                 if matches!(column, SongColumn::Title) {
@@ -711,7 +738,6 @@ impl Render for SongTableItem {
                             .id("title-and-artist")
                             .flex_1()
                             .min_w_0()
-                            .gap(px(2.0))
                             .items_start()
                             .child(
                                 div()
@@ -1114,19 +1140,25 @@ impl Render for SongTable {
             if matches!(column_id, SongColumn::Genre) && !show_genre {
                 continue;
             }
+            if matches!(column_id, SongColumn::Source) && !cx.global::<Database>().has_servers() {
+                continue;
+            }
             let size = if matches!(column_id, SongColumn::Number) && !show_cover {
                 ColumnSize::Fixed(COVER_SIZE)
             } else {
                 column.size(number_width, duration_width)
             };
-            let is_sortable = !matches!(column_id, SongColumn::Number);
+            let is_sortable = !matches!(column_id, SongColumn::Number | SongColumn::Source);
             let number_no_cover = matches!(column_id, SongColumn::Number) && !show_cover;
 
             let mut header_col = flex_row()
                 .id(ElementId::Name(format!("header-col-{}", i).into()))
                 .gap(px(variables.padding_8))
                 .items_center()
-                .when(number_no_cover, |this| this.justify_center())
+                .when(
+                    number_no_cover || matches!(column_id, SongColumn::Source),
+                    |this| this.justify_center(),
+                )
                 .when(is_sortable, |div| div.cursor_pointer());
 
             match size {

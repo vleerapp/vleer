@@ -2,7 +2,7 @@ use crate::data::search::SearchIndex;
 use anyhow::Result;
 use gpui::Global;
 use parking_lot::Mutex;
-use rusqlite::Connection;
+use rusqlite::{Connection, TransactionBehavior};
 use rust_embed::RustEmbed;
 use std::path::Path;
 use std::sync::Arc;
@@ -17,17 +17,23 @@ mod playlists;
 mod scan;
 mod search;
 mod songs;
+mod sources;
 
 pub use images::AlbumImageTarget;
 pub use metadata::{AlbumLookup, AlbumMetadata, ArtistMetadata, SongBackfill, SongLookup};
 pub use scan::{BatchTrack, ScanCache, write_profile};
+pub use sources::{ServerSongMap, plan_favorite, plan_playlist};
 
 #[derive(RustEmbed)]
 #[folder = "./migrations"]
 struct MigrationFiles;
 
+const SONG_PATH_COLUMN: &str = "(SELECT src.path FROM sources src
+    WHERE src.kind = 'song' AND src.local_id = s.id AND src.path IS NOT NULL
+    ORDER BY src.rowid LIMIT 1) AS file_path";
+
 fn open_connection(path: &Path, busy_timeout_ms: u32, cache_kib: u32) -> Result<Connection> {
-    let conn = Connection::open(path)?;
+    let mut conn = Connection::open(path)?;
     conn.execute_batch(&format!(
         "PRAGMA journal_mode = WAL;
          PRAGMA synchronous = NORMAL;
@@ -37,6 +43,7 @@ fn open_connection(path: &Path, busy_timeout_ms: u32, cache_kib: u32) -> Result<
          PRAGMA cache_size = -{cache_kib};"
     ))?;
     conn.set_prepared_statement_cache_capacity(64);
+    conn.set_transaction_behavior(TransactionBehavior::Immediate);
     Ok(conn)
 }
 
@@ -88,10 +95,12 @@ where
 pub struct Database {
     conn: Arc<Mutex<Connection>>,
     pub image_conn: Arc<Mutex<Connection>>,
-    image_write_conn: Arc<Mutex<Connection>>,
+    write_conn: Arc<Mutex<Connection>>,
 
     index_conn: Arc<Mutex<Connection>>,
     search_index: Arc<Mutex<SearchIndex>>,
+    origins: Arc<parking_lot::RwLock<sources::OriginIndex>>,
+    origin_generation: Arc<std::sync::atomic::AtomicU64>,
     path: Arc<std::path::PathBuf>,
 }
 
@@ -102,22 +111,28 @@ fn placeholders(count: usize) -> String {
 impl Global for Database {}
 
 impl Database {
+    pub fn data_dir(&self) -> &Path {
+        self.path.parent().unwrap_or(Path::new("."))
+    }
+
     pub fn new(path: &Path) -> Result<Self> {
         let mut bootstrap = Connection::open(path)?;
         run_migrations(&mut bootstrap)?;
         drop(bootstrap);
 
-        let conn = open_connection(path, 3000, 8192)?;
+        let conn = open_connection(path, 15000, 8192)?;
         let image_conn = open_connection(path, 5000, 1024)?;
 
-        let image_write_conn = open_connection(path, 15000, 1024)?;
+        let write_conn = open_connection(path, 15000, 1024)?;
         let index_conn = open_connection(path, 5000, 2048)?;
         let db = Self {
             conn: Arc::new(Mutex::new(conn)),
             image_conn: Arc::new(Mutex::new(image_conn)),
-            image_write_conn: Arc::new(Mutex::new(image_write_conn)),
+            write_conn: Arc::new(Mutex::new(write_conn)),
             index_conn: Arc::new(Mutex::new(index_conn)),
             search_index: Arc::new(Mutex::new(SearchIndex::default())),
+            origins: Arc::default(),
+            origin_generation: Arc::default(),
             path: Arc::new(path.to_path_buf()),
         };
         db.rebuild_search_index();
@@ -158,6 +173,8 @@ mod test_util {
             album_artist: None,
             file_path,
             audio_hash: file_path,
+            format: None,
+            bitrate: None,
             duration: 180_000,
             track_number: None,
             year: None,
@@ -170,6 +187,8 @@ mod test_util {
             omm_song_id: None,
             omm_album_id: None,
             omm_artist_id: None,
+            disc_number: None,
+            mbid: None,
         }
     }
 
@@ -209,9 +228,75 @@ mod tests {
     use super::*;
     use crate::data::db::test_util::*;
     use crate::data::db::{BatchTrack, ScanCache};
-    use crate::data::models::SongSort;
+    use crate::data::models::{Cuid, SongSort};
 
     use std::time::Instant;
+
+    #[test]
+    fn migrating_to_sources_keeps_every_row() {
+        let path =
+            std::path::PathBuf::from(format!("/tmp/vleer_migrate_{}.db", std::process::id()));
+        cleanup(&path);
+        let initial = MigrationFiles::get("20251112135450_init.sql").unwrap();
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(std::str::from_utf8(&initial.data).unwrap())
+            .unwrap();
+        conn.execute_batch(
+            "PRAGMA user_version = 1;
+             INSERT INTO artists (id, name) VALUES ('ar', 'Artist');
+             INSERT INTO albums (id, title) VALUES ('al', 'Album');
+             INSERT INTO songs (id, title, album_id, file_path, file_size, file_modified, duration, audio_hash, favorite, pinned)
+             VALUES ('s1', 'One', 'al', '/music/1.flac', 10, 20, 1000, 'h1', 1, 1),
+                    ('s2', 'Two', 'al', '/music/2.flac', 11, 21, 2000, NULL, 0, 0);
+             INSERT INTO songs_artists (song_id, artist_id) VALUES ('s1', 'ar');
+             INSERT INTO genres (id, name) VALUES ('g', 'Genre');
+             INSERT INTO songs_genres (song_id, genre_id) VALUES ('s1', 'g');
+             INSERT INTO playlists (id, name) VALUES ('p', 'Mix');
+             INSERT INTO playlist_songs (id, playlist_id, song_id, position) VALUES ('e', 'p', 's1', 0);
+             INSERT INTO lyrics (song_id, source, content) VALUES ('s1', 'lrclib', 'text');
+             INSERT INTO events (id, event_type, song_id) VALUES ('ev', 'PLAY', 's1');",
+        )
+        .unwrap();
+        drop(conn);
+
+        let db = Database::new(&path).unwrap();
+
+        for table in [
+            "songs_artists",
+            "songs_genres",
+            "playlist_songs",
+            "lyrics",
+            "events",
+        ] {
+            assert_eq!(
+                count(&db, &format!("SELECT COUNT(*) FROM {table}")),
+                1,
+                "{table}"
+            );
+        }
+        assert_eq!(count(&db, "SELECT COUNT(*) FROM songs"), 2);
+        assert_eq!(
+            count(&db, "SELECT COUNT(*) FROM pragma_foreign_key_check"),
+            0
+        );
+        assert_eq!(
+            count(
+                &db,
+                "SELECT COUNT(*) FROM sources WHERE kind = 'song' AND server_id IS NULL
+                   AND ((local_id = 's1' AND path = '/music/1.flac' AND size = 10 AND modified = 20 AND audio_hash = 'h1')
+                     OR (local_id = 's2' AND path = '/music/2.flac' AND audio_hash IS NULL))"
+            ),
+            2
+        );
+        let song = db.get_song(&Cuid::from("s1".to_string())).unwrap().unwrap();
+        assert_eq!(song.file_path.as_deref(), Some("/music/1.flac"));
+        assert!(song.favorite && song.pinned);
+
+        db.delete_song(&song.id).unwrap();
+        assert_eq!(count(&db, "SELECT COUNT(*) FROM sources"), 1);
+        assert_eq!(count(&db, "SELECT COUNT(*) FROM lyrics"), 0);
+        cleanup(&path);
+    }
 
     #[test]
     #[ignore]
@@ -246,6 +331,8 @@ mod tests {
                         album_artist: None,
                         file_path: &paths[i],
                         audio_hash: &paths[i],
+                        format: None,
+                        bitrate: None,
                         duration: 180_000,
                         track_number: None,
                         year: None,
@@ -258,6 +345,8 @@ mod tests {
                         omm_song_id: None,
                         omm_album_id: None,
                         omm_artist_id: None,
+                        disc_number: None,
+                        mbid: None,
                     })
                     .collect();
                 db.upsert_tracks(&batch, &mut cache).unwrap();
@@ -452,6 +541,8 @@ mod tests {
                     album_artist: None,
                     file_path: &paths[i],
                     audio_hash: &paths[i],
+                    format: None,
+                    bitrate: None,
                     duration: (180 + (i as i32 % 300)) * 1000,
                     track_number: Some((i as i32 % 20) + 1),
                     year: Some(2000 + (i as i32 % 24)),
@@ -464,6 +555,8 @@ mod tests {
                     omm_song_id: None,
                     omm_album_id: None,
                     omm_artist_id: None,
+                    disc_number: None,
+                    mbid: None,
                 })
                 .collect();
             db.upsert_tracks(&batch, &mut cache).unwrap();

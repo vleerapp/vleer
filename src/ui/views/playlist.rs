@@ -21,7 +21,7 @@ use crate::{
                 ContextMenu, LibraryDataChanged, QueueChanged, playlist_context_menu_items,
             },
             div::{flex_col, flex_row},
-            icons,
+            icons::{self, SourceStyle, source_suffix},
             input::{InputEvent, TextInput},
             song_table::{
                 GetRowCountHandler, GetRowHandler, PlaylistContext, QueueHandler, ReorderHandler,
@@ -73,6 +73,7 @@ fn song_entry_from_track(track: &PlaylistTrack) -> Arc<SongEntry> {
         )),
         track_number: song.track_number,
         genre: String::new(),
+        entry_id: Some(track.id.clone()),
     })
 }
 
@@ -147,7 +148,7 @@ impl PlaylistView {
                     }
                     let entry = cache.remove(from);
                     cache.insert(to, entry);
-                    cache.iter().map(|e| e.id.clone()).collect()
+                    cache.iter().filter_map(|e| e.entry_id.clone()).collect()
                 };
                 table
                     .update(cx, |_, cx| cx.emit(SongTableEvent::NewRows))
@@ -422,6 +423,9 @@ impl Render for PlaylistView {
             let songs_for_shuffle = self.songs_cache.clone();
             let menu_for_button = context_menu.clone();
 
+            let origin = cx
+                .global::<Database>()
+                .playlist_origin(&self.playlist_id.clone().unwrap_or_default());
             let meta_line = format!("{} songs \u{00B7} {}", song_count, duration);
 
             let title = div()
@@ -438,7 +442,26 @@ impl Render for PlaylistView {
                 .flex_shrink_0()
                 .gap(px(variables.padding_8))
                 .child(title)
-                .child(div().text_color(variables.text_secondary).child(meta_line))
+                .child(
+                    flex_row()
+                        .gap(px(variables.padding_8))
+                        .items_center()
+                        .child(
+                            div()
+                                .min_w_0()
+                                .whitespace_nowrap()
+                                .overflow_x_hidden()
+                                .text_ellipsis()
+                                .text_color(variables.text_secondary)
+                                .child(meta_line),
+                        )
+                        .children(source_suffix(
+                            "playlist-source",
+                            &origin,
+                            &variables,
+                            SourceStyle::IconAndLabel,
+                        )),
+                )
                 .child(
                     flex_row()
                         .gap(px(variables.padding_8))

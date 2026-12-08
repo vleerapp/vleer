@@ -9,7 +9,8 @@ use crate::{
         app::MainWindow,
         components::{
             card::{
-                CARD_GRID_GAP, Card, ViewportWidth, card_columns, card_row_height, card_spacer,
+                CARD_GRID_GAP, CARD_TEXT_HEIGHT, Card, ViewportWidth, card_columns,
+                card_row_height, card_spacer,
             },
             context_menu::{ContextMenu, LibraryDataChanged, playlist_context_menu_items},
             div::{flex_col, flex_row},
@@ -421,7 +422,9 @@ impl Render for PlaylistsView {
                                                             .aspect_square()
                                                             .bg(variables.border),
                                                     )
-                                                    .child(div().h(px(36.0))),
+                                                    .child(
+                                                        div().h(px(CARD_TEXT_HEIGHT * 2.0 + 4.0)),
+                                                    ),
                                             );
                                         }
                                     }

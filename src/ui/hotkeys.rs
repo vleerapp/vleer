@@ -1,3 +1,4 @@
+use crate::ui::components::context_menu::{LibraryDataChanged, ServersChanged};
 use gpui::{App, BorrowAppContext, Context, KeyBinding, Window, actions};
 use tracing::{debug, error, info};
 
@@ -158,6 +159,10 @@ fn reload_config(_: &ReloadConfig, cx: &mut App) {
             error!("Failed to reload config: {}", e);
         }
     });
+
+    crate::data::sync::load_server_config(cx);
+    cx.set_global(ServersChanged);
+    cx.set_global(LibraryDataChanged);
 
     let config = cx.global::<Config>().clone();
     let (eq_enabled, gains, q_values) = {

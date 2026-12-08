@@ -1,9 +1,11 @@
 use super::equalizer::{Equalizer, EqualizerSource};
 use super::gain::{GainControl, GainSource};
 use super::queue::Queue;
+use super::read_ahead::{ReadAhead, Silence};
 use crate::data::config::{Config, EqualizerSettings};
 use crate::data::db::Database;
 use crate::data::models::{Cuid, EventType};
+use crate::data::sync::SyncManager;
 use crate::media::controller::{MediaController, PlaybackState};
 use crate::media::visualizer::{VisualizerSource, VisualizerState};
 use crate::ui::components::context_menu::{BackgroundUiEvent, BackgroundUiNotifier, QueueChanged};
@@ -18,8 +20,18 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use crate::status::StatusColor;
+use crate::ui::layout::navbar;
 use tokio::sync::mpsc;
 use tracing::{debug, error};
+
+const REMOTE_PLAYBACK_STATUS: &str = "playback.error";
+const STREAM_FAILED: &str = "Could not stream this song";
+
+enum PlaybackInput {
+    File(String),
+    Remote(crate::data::streaming::RemoteReader, String),
+}
 
 const DEFAULT_TARGET_LUFS: f32 = -14.0;
 const SILENCE_POLL: Duration = Duration::from_millis(5);
@@ -48,17 +60,71 @@ struct ExistingMixer {
 struct PreparedPlayback {
     _device: Option<MixerDeviceSink>,
     mixer: Mixer,
-    sink: Sink,
+    sink: Arc<Sink>,
     gain: Arc<GainControl>,
     current_file: String,
     lufs: Option<f32>,
     device_lost: Option<Arc<AtomicBool>>,
+    silence: Option<Silence>,
+}
+
+type PendingSeek = Arc<Mutex<Option<(u64, f32)>>>;
+
+struct SeekJob {
+    sink: Arc<Sink>,
+    gain: Option<Arc<GainControl>>,
+    position: f32,
+    resume: bool,
+    generation: u64,
+    pending: PendingSeek,
+}
+
+impl SeekJob {
+    fn run(self) {
+        if let Err(e) = self.sink.try_seek(Duration::from_secs_f32(self.position)) {
+            debug!("Seek failed: {}", e);
+        }
+        {
+            let mut pending = self.pending.lock();
+            if pending.is_some_and(|(generation, _)| generation == self.generation) {
+                *pending = None;
+            }
+        }
+        if self.resume {
+            self.sink.play();
+            if let Some(gain) = &self.gain {
+                gain.set_muted(false);
+            }
+        }
+    }
+}
+
+fn seek_sender() -> &'static std::sync::mpsc::Sender<SeekJob> {
+    static SEEK_TX: OnceLock<std::sync::mpsc::Sender<SeekJob>> = OnceLock::new();
+    SEEK_TX.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<SeekJob>();
+        std::thread::Builder::new()
+            .name("seek".into())
+            .spawn(move || {
+                while let Ok(mut job) = rx.recv() {
+                    while let Ok(newer) = rx.try_recv() {
+                        job = newer;
+                    }
+                    job.run();
+                }
+            })
+            .expect("could not start the seek thread");
+        tx
+    })
 }
 
 pub struct Playback {
     _device: Option<MixerDeviceSink>,
     mixer: Option<Mixer>,
-    sink: Option<Sink>,
+    sink: Option<Arc<Sink>>,
+    silence: Option<Silence>,
+    pending_seek: PendingSeek,
+    seek_generation: u64,
     gain: Option<Arc<GainControl>>,
     equalizer: Arc<Mutex<Equalizer>>,
     volume: f32,
@@ -106,7 +172,7 @@ impl Playback {
     }
 
     fn prepare_playback(
-        path: String,
+        input: PlaybackInput,
         lufs: Option<f32>,
         volume: f32,
         eq_settings: EqualizerSettings,
@@ -114,9 +180,23 @@ impl Playback {
         visualizer_state: VisualizerState,
         existing_mixer: Option<ExistingMixer>,
     ) -> Result<PreparedPlayback> {
-        let decoder = crate::data::metadata::open_decoder(&path)
-            .with_context(|| format!("Failed to decode audio file: {:?}", path))?;
-        let source = decoder;
+        let mut silence = None;
+        let (source, path): (Box<dyn Source + Send>, String) = match input {
+            PlaybackInput::File(path) => (
+                Box::new(
+                    crate::data::metadata::open_decoder(&path)
+                        .with_context(|| format!("Failed to decode audio file: {:?}", path))?,
+                ),
+                path,
+            ),
+            PlaybackInput::Remote(reader, label) => {
+                let decoder = crate::data::metadata::open_remote_decoder(reader)
+                    .context("Failed to decode the streamed audio")?;
+                let buffered = ReadAhead::new(decoder).context("could not buffer the stream")?;
+                silence = Some(buffered.silence());
+                (Box::new(buffered), label)
+            }
+        };
         let sample_rate = source.sample_rate();
         let channels = source.channels();
 
@@ -167,12 +247,26 @@ impl Playback {
         Ok(PreparedPlayback {
             _device: new_device,
             mixer,
-            sink,
+            sink: Arc::new(sink),
             gain: gain_control,
             current_file: path,
             lufs,
             device_lost: lost,
+            silence,
         })
+    }
+
+    pub fn replace_current_song(&mut self, remapped: &[(Cuid, Cuid)]) {
+        let Some(id) = self
+            .current_file
+            .as_deref()
+            .and_then(|file| file.strip_prefix("remote:"))
+        else {
+            return;
+        };
+        if let Some((_, new)) = remapped.iter().find(|(old, _)| old.as_str() == id) {
+            self.current_file = Some(format!("remote:{new}"));
+        }
     }
 
     pub fn refresh_normalization(&mut self, cx: &App) {
@@ -198,13 +292,19 @@ impl Playback {
     }
 
     fn load_song_by_id(&mut self, cx: &mut App, song_id: Cuid) {
+        self.load_song(cx, song_id, true);
+    }
+
+    fn load_song(&mut self, cx: &mut App, song_id: Cuid, may_resync: bool) {
         let db = cx.global::<Database>().clone();
         let config = cx.global::<Config>().clone();
         let eq_settings = config.get().playback.equalizer.clone();
         let equalizer = self.equalizer.clone();
         let visualizer_state = self.visualizer_state.clone();
         let volume = self.volume;
+        let stream_quality = config.get().servers.stream.clone();
         let executor = cx.background_executor().clone();
+        let notifier = cx.try_global::<BackgroundUiNotifier>().cloned();
 
         self.load_token = self.load_token.wrapping_add(1);
         let token = self.load_token;
@@ -213,34 +313,74 @@ impl Playback {
         let existing_mixer = if self.device_lost() {
             None
         } else {
-            self._device.as_ref().map(|d| ExistingMixer {
-                mixer: d.mixer().clone(),
-                sample_rate: d.config().sample_rate(),
-                channels: d.config().channel_count(),
-            })
+            self.existing_mixer()
         };
 
         cx.spawn(async move |cx| {
+            let stream_db = db.clone();
+            let stream_song = song_id.clone();
+            let stream_quality = stream_quality.clone();
+            let retry_song = song_id.clone();
             let song = executor.spawn(async move { db.get_song(&song_id) }).await;
 
-            let Ok(Some(song)) = song else {
+            let Some(song) = song.ok().flatten() else {
                 cx.update(|cx| {
                     cx.update_global::<Playback, _>(|playback, _cx| {
                         if playback.load_token == token {
                             playback.loading = false;
+                            if !may_resync {
+                                navbar::status().set(
+                                    REMOTE_PLAYBACK_STATUS,
+                                    "This song is no longer on the server".to_string(),
+                                    None,
+                                    StatusColor::Warning,
+                                );
+                            }
                         }
                     });
                 });
                 return;
             };
 
-            let path = song.file_path.clone();
             let lufs = song.lufs;
+            let local = song
+                .file_path
+                .clone()
+                .filter(|path| std::path::Path::new(path).exists());
 
             let prepared = executor
                 .spawn(async move {
+                    let downloaded = stream_db
+                        .downloaded_file(&stream_song)
+                        .ok()
+                        .flatten()
+                        .map(|name| crate::data::downloads::downloads_dir().join(name))
+                        .filter(|path| path.exists());
+                    let input = match (local, downloaded) {
+                        (Some(path), _) => PlaybackInput::File(path),
+                        (None, Some(path)) => {
+                            PlaybackInput::File(path.to_string_lossy().into_owned())
+                        }
+                        (None, None) => {
+                            let reader = crate::data::streaming::open_remote(
+                                &stream_db,
+                                &stream_song,
+                                &stream_quality,
+                            )
+                            .context(STREAM_FAILED)?;
+                            if lufs.is_none() {
+                                crate::data::loudness::measure_when_streamed(
+                                    &reader,
+                                    stream_db.clone(),
+                                    stream_song.clone(),
+                                    notifier,
+                                );
+                            }
+                            PlaybackInput::Remote(reader, format!("remote:{stream_song}"))
+                        }
+                    };
                     Playback::prepare_playback(
-                        path,
+                        input,
                         lufs,
                         volume,
                         eq_settings,
@@ -255,10 +395,42 @@ impl Playback {
                 Ok(prepared) => prepared,
                 Err(e) => {
                     error!("Failed to open track: {:#}", e);
+                    if may_resync && e.to_string() == STREAM_FAILED {
+                        let sync = cx.update(|cx| {
+                            if cx.global::<Playback>().load_token != token {
+                                return None;
+                            }
+                            let sync = cx.try_global::<SyncManager>()?.clone();
+                            navbar::status().set(
+                                REMOTE_PLAYBACK_STATUS,
+                                "Syncing with the server".to_string(),
+                                None,
+                                StatusColor::Accent,
+                            );
+                            Some(sync.sync_task(cx.global::<Database>().clone(), false))
+                        });
+                        if let Some(sync) = sync {
+                            sync.await;
+                            cx.update(|cx| {
+                                cx.update_global::<Playback, _>(|playback, cx| {
+                                    if playback.load_token == token {
+                                        playback.load_song(cx, retry_song, false);
+                                    }
+                                });
+                            });
+                            return;
+                        }
+                    }
                     cx.update(|cx| {
                         cx.update_global::<Playback, _>(|playback, _cx| {
                             if playback.load_token == token {
                                 playback.loading = false;
+                                navbar::status().set(
+                                    REMOTE_PLAYBACK_STATUS,
+                                    format!("Could not play this song: {e}"),
+                                    None,
+                                    StatusColor::Warning,
+                                );
                             }
                         });
                     });
@@ -267,6 +439,7 @@ impl Playback {
             };
 
             debug!("Track prepared, applying to playback state");
+            navbar::status().clear(REMOTE_PLAYBACK_STATUS);
 
             cx.update(|cx| {
                 debug!("Inside cx.update");
@@ -290,6 +463,8 @@ impl Playback {
                         }
                     }
                     playback.sink = Some(prepared.sink);
+                    playback.silence = prepared.silence;
+                    *playback.pending_seek.lock() = None;
                     playback.gain = Some(prepared.gain);
                     playback.current_file = Some(prepared.current_file);
                     playback.current_lufs = prepared.lufs;
@@ -300,6 +475,7 @@ impl Playback {
                     applied = true;
                     debug!("Song applied to playback");
                     playback.log_event(cx, EventType::Play, Some(song.id.clone()));
+                    playback.adopt_download(cx);
                 });
 
                 if !applied {
@@ -334,6 +510,9 @@ impl Playback {
             _device: None,
             mixer: None,
             sink: None,
+            silence: None,
+            pending_seek: Arc::default(),
+            seek_generation: 0,
             gain: None,
             equalizer,
             volume: 0.5,
@@ -447,6 +626,7 @@ impl Playback {
             self.resume = Some((self.get_position(), !self.paused));
         }
         self.gain = None;
+        self.silence = None;
         let old = (self._device.take(), self.mixer.take(), self.sink.take());
         let executor = cx.background_executor().clone();
 
@@ -464,13 +644,26 @@ impl Playback {
         let eq_settings = cx.global::<Config>().get().playback.equalizer.clone();
         let equalizer = self.equalizer.clone();
         let visualizer_state = self.visualizer_state.clone();
+        let db = cx.global::<Database>().clone();
+        let stream_quality = cx.global::<Config>().get().servers.stream.clone();
 
         cx.spawn(async move |cx| {
             let prepared = executor
                 .spawn(async move {
                     drop(old);
+                    let input = match path.strip_prefix("remote:") {
+                        Some(id) => PlaybackInput::Remote(
+                            crate::data::streaming::open_remote(
+                                &db,
+                                &Cuid::from(id.to_string()),
+                                &stream_quality,
+                            )?,
+                            path.clone(),
+                        ),
+                        None => PlaybackInput::File(path),
+                    };
                     Playback::prepare_playback(
-                        path,
+                        input,
                         lufs,
                         volume,
                         eq_settings,
@@ -493,18 +686,17 @@ impl Playback {
                             playback._device = prepared._device;
                             playback.mixer = Some(prepared.mixer);
                             playback.sink = Some(prepared.sink);
+                            playback.silence = prepared.silence;
                             playback.gain = Some(prepared.gain);
                             if let Some(lost) = prepared.device_lost {
                                 playback.device_lost = lost;
                             }
                             playback.recover_attempt = None;
-                            playback.paused = true;
                             let (position, was_playing) =
                                 playback.resume.take().unwrap_or((0.0, false));
-                            playback.seek_raw(position).ok();
-                            if was_playing {
-                                playback.play(cx);
-                            }
+                            playback.resume_at(position, was_playing, cx);
+                            playback.recovering = false;
+                            playback.adopt_download(cx);
                             debug!("Recovered audio device at {:.1}s", position);
                         }
                         Err(e) => error!("Failed to recover audio device: {:#}", e),
@@ -513,6 +705,123 @@ impl Playback {
             });
         })
         .detach();
+    }
+
+    fn resume_at(&mut self, position: f32, was_playing: bool, cx: &mut App) {
+        self.paused = true;
+        let resumes_after_seek =
+            self.seek_raw(position, was_playing).unwrap_or(false) && was_playing;
+        if resumes_after_seek {
+            self.paused = false;
+            self.pause_token = self.pause_token.wrapping_add(1);
+            if let Some(mc) = cx.try_global::<MediaController>() {
+                mc.set_state(PlaybackState::Playing).ok();
+            }
+        } else if was_playing {
+            self.play(cx);
+        }
+    }
+
+    pub fn adopt_download(&mut self, cx: &mut App) {
+        if self.loading || self.recovering || self.device_lost() || self.sink.is_none() {
+            return;
+        }
+        let Some(streamed) = self.current_file.clone() else {
+            return;
+        };
+        let Some(id) = streamed.strip_prefix("remote:") else {
+            return;
+        };
+        let Some(path) = cx
+            .global::<Database>()
+            .downloaded_file(&Cuid::from(id.to_string()))
+            .ok()
+            .flatten()
+            .map(|name| crate::data::downloads::downloads_dir().join(name))
+            .filter(|path| path.exists())
+        else {
+            return;
+        };
+
+        let input = PlaybackInput::File(path.to_string_lossy().into_owned());
+        let token = self.load_token;
+        let lufs = self.current_lufs;
+        let volume = self.volume;
+        let eq_settings = cx.global::<Config>().get().playback.equalizer.clone();
+        let equalizer = self.equalizer.clone();
+        let visualizer_state = self.visualizer_state.clone();
+        let existing_mixer = self.existing_mixer();
+        let executor = cx.background_executor().clone();
+
+        cx.spawn(async move |cx| {
+            let prepared = executor
+                .spawn(async move {
+                    Playback::prepare_playback(
+                        input,
+                        lufs,
+                        volume,
+                        eq_settings,
+                        equalizer,
+                        visualizer_state,
+                        existing_mixer,
+                    )
+                })
+                .await;
+            let prepared = match prepared {
+                Ok(prepared) => prepared,
+                Err(e) => {
+                    error!("Failed to switch to the downloaded file: {:#}", e);
+                    return;
+                }
+            };
+            cx.update(|cx| {
+                cx.update_global::<Playback, _>(|playback, cx| {
+                    if playback.load_token != token
+                        || playback.current_file.as_deref() != Some(streamed.as_str())
+                        || playback.loading
+                        || playback.recovering
+                        || playback.scrubbing
+                        || playback.device_lost()
+                    {
+                        return;
+                    }
+                    let position = playback.get_position();
+                    let was_playing = !playback.paused;
+                    playback.retire_sink(cx);
+                    if let Some(device) = prepared._device {
+                        if let Some(old) = playback._device.replace(device) {
+                            cx.background_executor()
+                                .spawn(async move { drop(old) })
+                                .detach();
+                        }
+                        playback.mixer = Some(prepared.mixer);
+                        if let Some(lost) = prepared.device_lost {
+                            playback.device_lost = lost;
+                        }
+                    }
+                    prepared
+                        .gain
+                        .set_volume(Self::compute_log_volume(playback.volume));
+                    prepared
+                        .gain
+                        .set_norm(Self::compute_normalization_gain_for(playback.current_lufs));
+                    playback.sink = Some(prepared.sink);
+                    playback.gain = Some(prepared.gain);
+                    playback.current_file = Some(prepared.current_file);
+                    playback.resume_at(position, was_playing, cx);
+                    debug!("Switched to the downloaded file at {:.1}s", position);
+                });
+            });
+        })
+        .detach();
+    }
+
+    fn existing_mixer(&self) -> Option<ExistingMixer> {
+        self._device.as_ref().map(|d| ExistingMixer {
+            mixer: d.mixer().clone(),
+            sample_rate: d.config().sample_rate(),
+            channels: d.config().channel_count(),
+        })
     }
 
     async fn wait_silent(executor: &BackgroundExecutor, gain: Option<&GainControl>) {
@@ -527,6 +836,8 @@ impl Playback {
 
     fn retire_sink(&mut self, cx: &App) {
         let sink = self.sink.take();
+        self.silence = None;
+        *self.pending_seek.lock() = None;
         let gain = self.gain.take();
         if let Some(gain) = &gain {
             gain.set_muted(true);
@@ -638,30 +949,39 @@ impl Playback {
     }
 
     pub fn seek(&mut self, position: f32, cx: &App) -> Result<()> {
-        if self.seek_raw(position)? {
+        if self.seek_raw(position, false)? {
             let song_id = cx.global::<Queue>().get_current_song_id();
             self.log_event(cx, EventType::Seek, song_id);
         }
         Ok(())
     }
 
-    fn seek_raw(&mut self, position: f32) -> Result<bool> {
+    fn seek_raw(&mut self, position: f32, resume: bool) -> Result<bool> {
         if self.loading || self.device_lost() {
             return Ok(false);
         }
-        let Some(sink) = &self.sink else {
+        let Some(sink) = self.sink.clone() else {
             return Ok(false);
         };
         if sink.empty() {
             return Ok(false);
         }
-        match sink.try_seek(Duration::from_secs_f32(position.max(0.0))) {
-            Ok(()) => Ok(true),
-            Err(e) => {
-                debug!("Seek failed: {}", e);
-                Ok(false)
-            }
+        let position = position.max(0.0);
+        self.seek_generation = self.seek_generation.wrapping_add(1);
+        *self.pending_seek.lock() = Some((self.seek_generation, position));
+        let job = SeekJob {
+            sink,
+            gain: self.gain.clone(),
+            position,
+            resume,
+            generation: self.seek_generation,
+            pending: self.pending_seek.clone(),
+        };
+        if seek_sender().send(job).is_err() {
+            *self.pending_seek.lock() = None;
+            return Ok(false);
         }
+        Ok(true)
     }
 
     pub fn scrub(&mut self, position: f32, cx: &mut App) {
@@ -676,7 +996,7 @@ impl Playback {
             return;
         }
         self.last_scrub = Some(Instant::now());
-        if self.seek_raw(position).unwrap_or(false) && self.scrub_resume {
+        if self.seek_raw(position, false).unwrap_or(false) && self.scrub_resume {
             self.play_scrub_snippet(cx);
         }
     }
@@ -719,15 +1039,18 @@ impl Playback {
         .detach();
     }
 
-    pub fn finish_scrub(&mut self, position: f32, cx: &App) -> Result<()> {
+    pub fn finish_scrub(&mut self, position: f32, cx: &mut App) -> Result<()> {
         let resume = self.scrubbing && self.scrub_resume;
         self.scrubbing = false;
         self.scrub_resume = false;
         self.last_scrub = None;
         self.pause_token = self.pause_token.wrapping_add(1);
 
-        let seeked = self.seek_raw(position)?;
-        if resume && let Some(sink) = &self.sink {
+        let seeked = self.seek_raw(position, resume)?;
+        if resume
+            && !seeked
+            && let Some(sink) = &self.sink
+        {
             sink.play();
             if let Some(gain) = &self.gain {
                 gain.set_muted(false);
@@ -737,6 +1060,7 @@ impl Playback {
             let song_id = cx.global::<Queue>().get_current_song_id();
             self.log_event(cx, EventType::Seek, song_id);
         }
+        self.adopt_download(cx);
         Ok(())
     }
 
@@ -772,8 +1096,15 @@ impl Playback {
     }
 
     pub fn get_position(&self) -> f32 {
+        if let Some((_, position)) = *self.pending_seek.lock() {
+            return position;
+        }
         if let Some(sink) = &self.sink {
-            sink.get_pos().as_secs_f32()
+            let buffering = self
+                .silence
+                .as_ref()
+                .map_or(Duration::ZERO, Silence::elapsed);
+            sink.get_pos().saturating_sub(buffering).as_secs_f32()
         } else {
             self.resume.map_or(0.0, |(position, _)| position)
         }
@@ -994,10 +1325,17 @@ impl Playback {
     }
 }
 
-fn stream_error_callback<E: std::fmt::Display + 'static>(
+fn stream_error_callback(
     lost: Arc<AtomicBool>,
-) -> impl FnMut(E) + Clone + Send + 'static {
+) -> impl FnMut(rodio::CpalError) + Clone + Send + 'static {
     move |err| {
+        if matches!(
+            err.kind(),
+            rodio::CpalErrorKind::DeviceChanged | rodio::CpalErrorKind::RealtimeDenied
+        ) {
+            debug!("audio stream notice: {err}");
+            return;
+        }
         error!("audio stream error: {err}");
         lost.store(true, Ordering::SeqCst);
     }

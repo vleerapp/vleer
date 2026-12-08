@@ -74,6 +74,7 @@ fn song_entry_from_list_item(item: SongListItem) -> Arc<SongEntry> {
         cover_uri: Some(cover),
         track_number: None,
         genre: item.genres.unwrap_or_default(),
+        entry_id: None,
     })
 }
 

@@ -18,20 +18,20 @@ impl Database {
             ),
             image_groups AS (
                 SELECT
-                    COALESCE(rs.image_id, 'album_' || rs.album_id, 'no_image_' || rs.id) AS group_key,
+                    COALESCE('album_' || rs.album_id, rs.image_id, 'no_image_' || rs.id) AS group_key,
                     rs.image_id,
                     rs.album_id,
                     MAX(rs.rowid) AS latest_rowid,
                     COUNT(*) AS song_count,
                     rs.id AS first_song_id
                 FROM recent_songs rs
-                GROUP BY group_key, rs.image_id, rs.album_id
+                GROUP BY group_key
             )
             SELECT
                 ig.song_count,
                 ig.first_song_id,
                 s.title AS first_song_title,
-                ig.image_id,
+                COALESCE(al.image_id, ig.image_id) AS image_id,
                 s.date AS first_year,
                 ig.album_id,
                 al.title AS album_title,
@@ -228,6 +228,42 @@ mod tests {
         };
         assert_eq!(*first, song_id_for(&db, "/music/2.flac"));
         assert_eq!(*second, song_id_for(&db, "/music/1.flac"));
+        cleanup(&path);
+    }
+
+    #[test]
+    fn recently_added_merges_an_album_whose_songs_carry_different_images() {
+        let (db, path) = named_db("recent_split_images");
+        db.upsert_tracks(
+            &[
+                BatchTrack {
+                    audio_hash: "1",
+                    album: Some("Bloom"),
+                    ..track("/music/1.flac", false)
+                },
+                BatchTrack {
+                    audio_hash: "2",
+                    album: Some("Bloom"),
+                    ..track("/music/2.flac", false)
+                },
+            ],
+            &mut ScanCache::default(),
+        )
+        .unwrap();
+        let first = song_id_for(&db, "/music/1.flac");
+        {
+            let conn = db.conn.lock();
+            conn.execute_batch("INSERT INTO images (id, data) VALUES ('a', x'00'), ('b', x'01');")
+                .unwrap();
+            conn.execute(
+                "UPDATE songs SET image_id = CASE WHEN id = ?1 THEN 'a' ELSE 'b' END",
+                rusqlite::params![first],
+            )
+            .unwrap();
+        }
+
+        let items = db.get_recently_added(10).unwrap();
+        assert_eq!(items.len(), 1);
         cleanup(&path);
     }
 }

@@ -180,7 +180,7 @@ mod tests {
         )
         .unwrap();
         db.write_image_row("shared", b"shared").unwrap();
-        db.image_write_conn
+        db.write_conn
             .lock()
             .execute(
                 "UPDATE artists SET image_id = 'shared' WHERE id = ?1",

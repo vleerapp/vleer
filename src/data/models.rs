@@ -48,6 +48,191 @@ impl std::fmt::Display for Cuid {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AudioFormat {
+    pub codec: &'static str,
+    pub bitrate: Option<i32>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ServerRemoval {
+    pub removed: usize,
+    pub remapped: Vec<(Cuid, Cuid)>,
+    pub deleted: Vec<Cuid>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SourceState {
+    OnDevice,
+    Remote,
+    Unavailable,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Origin {
+    pub state: SourceState,
+    pub songs: u32,
+    pub local: u32,
+    pub downloaded: u32,
+    pub streamed: u32,
+    pub unavailable: u32,
+    pub has_local_files: bool,
+    pub servers: Vec<String>,
+    pub servers_exist: bool,
+    pub hosts: Option<Vec<String>>,
+}
+
+impl Origin {
+    pub fn visible(&self) -> bool {
+        self.servers_exist && (self.hosts.is_some() || self.songs > 0)
+    }
+
+    pub fn label(&self) -> Option<String> {
+        if !self.visible() {
+            return None;
+        }
+        if let Some(hosts) = &self.hosts {
+            let mut places = vec!["Local".to_string()];
+            places.extend(hosts.iter().cloned());
+            return Some(places.join(", "));
+        }
+        let mut places = Vec::new();
+        if self.has_local_files {
+            places.push("Local".to_string());
+        }
+        places.extend(self.servers.iter().cloned());
+        if places.is_empty() {
+            return Some("Missing".to_string());
+        }
+        Some(places.join(", "))
+    }
+
+    pub fn describe(&self) -> String {
+        if let Some(hosts) = &self.hosts {
+            return if hosts.is_empty() {
+                "This playlist only exists in Vleer and is not on any server".to_string()
+            } else {
+                format!("This playlist is synced with {}", hosts.join(", "))
+            };
+        }
+        let names = self.servers.join(", ");
+        if self.songs <= 1 {
+            return match self.state {
+                SourceState::OnDevice if self.local == 0 => format!("Downloaded from {names}"),
+                SourceState::OnDevice if names.is_empty() => "Local file".to_string(),
+                SourceState::OnDevice => format!("Local file, also on {names}"),
+                SourceState::Remote => format!("Streamed from {names}"),
+                SourceState::Unavailable => {
+                    "Not available. The file is missing and no server has it".to_string()
+                }
+            };
+        }
+        if self.local == self.songs && names.is_empty() {
+            return "All songs are local files".to_string();
+        }
+        let mut parts = Vec::new();
+        for (count, label) in [
+            (self.local, "local"),
+            (self.downloaded, "downloaded"),
+            (self.streamed, "streamed"),
+            (self.unavailable, "not available"),
+        ] {
+            if count > 0 {
+                parts.push(format!("{count} {label}"));
+            }
+        }
+        let mut places = Vec::new();
+        if self.has_local_files {
+            places.push("this computer".to_string());
+        }
+        if !names.is_empty() {
+            places.push(names);
+        }
+        format!("{}. From {}", parts.join(", "), places.join(", "))
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RemoteSong {
+    pub id: String,
+    pub title: String,
+    pub album: Option<String>,
+    pub album_id: Option<String>,
+    pub album_artist: Option<String>,
+    pub artists: Vec<String>,
+    pub genres: Vec<String>,
+    pub track_number: Option<i32>,
+    pub disc_number: Option<i32>,
+    pub year: Option<i32>,
+    pub duration: i32,
+    pub created: Option<String>,
+    pub mbid: Option<String>,
+    pub isrc: Option<String>,
+    pub cover_id: Option<String>,
+    pub audio_hash: Option<String>,
+    pub format: Option<String>,
+    pub bitrate: Option<i32>,
+    pub size: Option<i64>,
+    pub lufs: Option<f32>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServerEntry {
+    #[serde(default)]
+    pub name: String,
+    pub url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
+    #[serde(default)]
+    pub auth: String,
+    #[serde(default)]
+    pub scrobbles: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Server {
+    pub id: Cuid,
+    pub name: String,
+    pub url: String,
+    pub username: Option<String>,
+    pub auth: String,
+    pub priority: i64,
+    pub sync_marker: Option<String>,
+    pub last_synced: Option<String>,
+    pub song_count: i64,
+    pub scrobbles: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct ScrobbleRoute {
+    pub choice: RemoteChoice,
+    pub scrobbles: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct RemoteChoice {
+    pub server: Server,
+    pub remote_id: String,
+    pub format: Option<String>,
+    pub bitrate: Option<i32>,
+}
+
+#[derive(Debug, Clone)]
+pub struct PendingDownload {
+    pub source_id: Cuid,
+    pub song_id: Cuid,
+    pub size: Option<i64>,
+    pub choice: RemoteChoice,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SyncStats {
+    pub added: usize,
+    pub matched: usize,
+    pub updated: usize,
+    pub removed: usize,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Image {
     pub id: Cuid,
@@ -62,9 +247,7 @@ pub struct Song {
     pub title: String,
     pub artists: Vec<String>,
     pub album_id: Option<Cuid>,
-    pub file_path: String,
-    pub file_size: i64,
-    pub file_modified: i64,
+    pub file_path: Option<String>,
     pub genres: Vec<String>,
     pub date: Option<String>,
     pub duration: i32,
@@ -286,8 +469,6 @@ impl Song {
             artists: split_concat(row.get::<_, Option<String>>("artists")?),
             album_id: row.get("album_id")?,
             file_path: row.get("file_path")?,
-            file_size: row.get("file_size")?,
-            file_modified: row.get("file_modified")?,
             genres: split_concat(row.get::<_, Option<String>>("genres")?),
             date: row.get("date")?,
             duration: row.get("duration")?,

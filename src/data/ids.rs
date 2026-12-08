@@ -61,13 +61,6 @@ impl Cuid {
         Self::derive("genre", &[fold_key(name).as_bytes()])
     }
 
-    pub fn for_playlist_song(playlist_id: &Cuid, song_id: &Cuid) -> Self {
-        Self::derive(
-            "playlist_song",
-            &[playlist_id.as_str().as_bytes(), song_id.as_str().as_bytes()],
-        )
-    }
-
     pub fn for_image(bytes: &[u8]) -> Self {
         Self::derive("image", &[bytes])
     }

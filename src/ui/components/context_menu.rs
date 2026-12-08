@@ -1,5 +1,8 @@
+use crate::data::config::Config;
 use crate::data::db::Database;
-use crate::data::models::{Album, Artist, Cuid, Playlist, PlaylistListItem, Song};
+use crate::data::downloads::DownloadManager;
+use crate::data::models::{Album, Artist, Cuid, Origin, Playlist, PlaylistListItem, Song};
+use crate::data::sync::SyncManager;
 use crate::media::playback::{
     play_album_last, play_album_next, play_artist_now, play_playlist_last, play_playlist_next,
 };
@@ -38,13 +41,21 @@ impl Global for CoversChanged {}
 pub struct QueueChanged;
 impl Global for QueueChanged {}
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Default)]
+pub struct ServersChanged;
+impl Global for ServersChanged {}
+
+#[derive(Clone, Debug)]
 #[allow(clippy::enum_variant_names)]
 pub enum BackgroundUiEvent {
     HomeDataChanged,
     LibraryDataChanged,
     CoversChanged,
     LoudnessChanged,
+    DownloadFinished,
+    ServerConfigChanged,
+    ServersChanged,
+    SongsReplaced(std::sync::Arc<crate::data::models::ServerRemoval>),
 }
 
 #[derive(Clone)]
@@ -513,7 +524,7 @@ fn write_and_notify_pinned(cx: &mut App, write: impl FnOnce(&Database)) {
     cx.set_global(PinnedItemsChanged);
 }
 
-pub fn song_context_menu_items(song_id: Cuid, cx: &App) -> Vec<ContextMenuItem> {
+fn base_song_context_menu_items(song_id: Cuid, cx: &App) -> Vec<ContextMenuItem> {
     let db = cx.global::<Database>().clone();
     let song = db.get_song(&song_id).ok().flatten();
     let artist_name = song.as_ref().and_then(|s| s.artists.first().cloned());
@@ -556,7 +567,7 @@ pub fn song_context_menu_items(song_id: Cuid, cx: &App) -> Vec<ContextMenuItem> 
             let song_id = song_id.clone();
             move |playlist_id, cx| {
                 let db = cx.global::<Database>().clone();
-                if let Err(e) = db.upsert_playlist_song(&playlist_id, &song_id) {
+                if let Err(e) = db.add_playlist_song(&playlist_id, &song_id) {
                     error!("append_song_to_playlist failed: {e}");
                 }
                 cx.set_global(LibraryDataChanged);
@@ -621,26 +632,26 @@ pub fn song_context_menu_items(song_id: Cuid, cx: &App) -> Vec<ContextMenuItem> 
 
 pub fn song_in_playlist_context_menu_items(
     song_id: Cuid,
-    playlist_id: Cuid,
+    entry_id: Cuid,
     cx: &App,
 ) -> Vec<ContextMenuItem> {
-    let mut items = song_context_menu_items(song_id.clone(), cx);
+    let mut items = song_context_menu_items(song_id, cx);
     let remove = ContextMenuItem::entry("Remove from playlist", icons::X, move |_, cx| {
         let db = cx.global::<Database>().clone();
-        if let Err(e) = db.delete_playlist_song(&playlist_id, &song_id) {
+        if let Err(e) = db.delete_playlist_entry(&entry_id) {
             error!("remove_song_from_playlist failed: {e}");
         }
         cx.set_global(LibraryDataChanged);
     });
     let at = items
         .iter()
-        .position(|item| item.label.as_ref() == "Remove from library")
+        .position(|item| item.is_destructive)
         .unwrap_or(items.len());
     items.insert(at, remove);
     items
 }
 
-pub fn album_context_menu_items(album_id: Cuid, cx: &App) -> Vec<ContextMenuItem> {
+fn base_album_context_menu_items(album_id: Cuid, cx: &App) -> Vec<ContextMenuItem> {
     let db = cx.global::<Database>().clone();
     let album = db.get_album(&album_id).ok().flatten();
     let artist_name = album.as_ref().and_then(|a| a.artists.first().cloned());
@@ -675,8 +686,8 @@ pub fn album_context_menu_items(album_id: Cuid, cx: &App) -> Vec<ContextMenuItem
                 let db = cx.global::<Database>().clone();
                 if let Ok(songs) = db.get_album_songs(&album_id) {
                     for song in &songs {
-                        if let Err(e) = db.upsert_playlist_song(&playlist_id, &song.id) {
-                            error!("upsert_playlist_song failed: {e}");
+                        if let Err(e) = db.add_playlist_song(&playlist_id, &song.id) {
+                            error!("add_playlist_song failed: {e}");
                         }
                     }
                 }
@@ -780,7 +791,7 @@ pub fn artist_context_menu_items(artist_id: Cuid, cx: &App) -> Vec<ContextMenuIt
     ]
 }
 
-pub fn playlist_context_menu_items(playlist_id: Cuid, cx: &App) -> Vec<ContextMenuItem> {
+fn base_playlist_context_menu_items(playlist_id: Cuid, cx: &App) -> Vec<ContextMenuItem> {
     let db = cx.global::<Database>().clone();
     let playlist = db.get_playlist(&playlist_id).ok().flatten();
     let pinned = playlist.map(|p| p.pinned).unwrap_or(false);
@@ -810,7 +821,7 @@ pub fn playlist_context_menu_items(playlist_id: Cuid, cx: &App) -> Vec<ContextMe
             }
         }),
         ContextMenuItem::separator(),
-        ContextMenuItem::entry("Clear playlist", icons::X, {
+        ContextMenuItem::entry("Clear playlist", icons::ERASER, {
             let id = playlist_id.clone();
             move |_, cx| {
                 let id = &id;
@@ -844,4 +855,171 @@ pub fn playlist_context_menu_items(playlist_id: Cuid, cx: &App) -> Vec<ContextMe
             }
         }),
     ]
+}
+
+fn download_items(
+    origin: &Origin,
+    songs: Vec<Cuid>,
+    noun: &str,
+    pending: usize,
+) -> (Vec<ContextMenuItem>, Option<ContextMenuItem>) {
+    let mut items = Vec::new();
+    let mut remove = None;
+    if origin.streamed as usize > pending {
+        let ids = songs.clone();
+        items.push(ContextMenuItem::entry(
+            if origin.songs == 1 {
+                "Download".to_string()
+            } else {
+                format!("Download {noun}")
+            },
+            icons::DOWNLOAD,
+            move |_, cx| {
+                let db = cx.global::<Database>().clone();
+                let setting = cx.global::<Config>().get().servers.download.clone();
+                cx.global::<DownloadManager>()
+                    .clone()
+                    .request(db, ids.clone(), setting);
+            },
+        ));
+    }
+    if origin.downloaded > 0 || pending > 0 {
+        remove = Some(ContextMenuItem::destructive(
+            match (origin.downloaded > 0, origin.songs == 1) {
+                (true, true) => "Remove download",
+                (true, false) => "Remove downloads",
+                (false, true) => "Cancel download",
+                (false, false) => "Cancel downloads",
+            }
+            .to_string(),
+            icons::DOWNLOAD_OFF,
+            move |_, cx| {
+                let db = cx.global::<Database>().clone();
+                cx.global::<DownloadManager>().clone().remove(&db, &songs);
+                cx.set_global(LibraryDataChanged);
+            },
+        ));
+    }
+    (items, remove)
+}
+
+fn with_downloads(
+    mut items: Vec<ContextMenuItem>,
+    origin: Origin,
+    songs: Vec<Cuid>,
+    noun: &str,
+    db: &Database,
+) -> Vec<ContextMenuItem> {
+    let pending = db
+        .pending_downloads()
+        .unwrap_or_default()
+        .iter()
+        .filter(|download| songs.contains(&download.song_id))
+        .count();
+    let (extra, remove) = download_items(&origin, songs, noun, pending);
+    for (offset, item) in extra.into_iter().enumerate() {
+        items.insert(offset, item);
+    }
+    if let Some(remove) = remove {
+        match items.iter().position(|item| item.is_destructive) {
+            Some(index) => items.insert(index, remove),
+            None => {
+                items.push(ContextMenuItem::separator());
+                items.push(remove);
+            }
+        }
+    }
+    items
+}
+
+pub fn song_context_menu_items(song_id: Cuid, cx: &App) -> Vec<ContextMenuItem> {
+    let origin = cx.global::<Database>().song_origin(&song_id);
+    with_downloads(
+        base_song_context_menu_items(song_id.clone(), cx),
+        origin,
+        vec![song_id],
+        "songs",
+        cx.global::<Database>(),
+    )
+}
+
+pub fn album_context_menu_items(album_id: Cuid, cx: &App) -> Vec<ContextMenuItem> {
+    let db = cx.global::<Database>();
+    let origin = db.album_origin(&album_id);
+    let songs = db
+        .get_album_songs(&album_id)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|song| song.id)
+        .collect();
+    with_downloads(
+        base_album_context_menu_items(album_id, cx),
+        origin,
+        songs,
+        "album",
+        db,
+    )
+}
+
+fn server_playlist_items(playlist_id: &Cuid, cx: &App) -> Vec<ContextMenuItem> {
+    let db = cx.global::<Database>();
+    let servers = db.get_servers().unwrap_or_default();
+    if servers.is_empty() {
+        return Vec::new();
+    }
+    let hosts = db.playlist_server_ids(playlist_id).unwrap_or_default();
+    let mut items = vec![ContextMenuItem::separator()];
+    for server in servers {
+        let playlist_id = playlist_id.clone();
+        if hosts.contains(&server.id) {
+            items.push(ContextMenuItem::entry(
+                format!("Unlink from {}", server.name),
+                icons::UNLINK,
+                move |_, cx| {
+                    let (playlist_id, server_id) = (&playlist_id, &server.id);
+                    write_and_notify(cx, move |db| {
+                        if let Err(e) = db.stop_syncing_playlist(playlist_id, server_id) {
+                            error!("stop_syncing_playlist failed: {e}");
+                        }
+                    });
+                },
+            ));
+        } else {
+            items.push(ContextMenuItem::entry(
+                format!("Upload to {}", server.name),
+                icons::UPLOAD,
+                move |_, cx| {
+                    let db = cx.global::<Database>().clone();
+                    cx.global::<SyncManager>().clone().push_playlist(
+                        db,
+                        playlist_id.clone(),
+                        server.id.clone(),
+                    );
+                },
+            ));
+        }
+    }
+    items
+}
+
+pub fn playlist_context_menu_items(playlist_id: Cuid, cx: &App) -> Vec<ContextMenuItem> {
+    let db = cx.global::<Database>();
+    let origin = db.playlist_origin(&playlist_id);
+    let songs = db.playlist_songs_in_order(&playlist_id).unwrap_or_default();
+    let server_items = server_playlist_items(&playlist_id, cx);
+    let mut items = with_downloads(
+        base_playlist_context_menu_items(playlist_id, cx),
+        origin,
+        songs,
+        "songs",
+        db,
+    );
+    let after_pin = items
+        .iter()
+        .position(|item| matches!(item.label.as_ref(), "Pin" | "Unpin"))
+        .map_or(items.len(), |index| index + 1);
+    for (offset, item) in server_items.into_iter().enumerate() {
+        items.insert(after_pin + offset, item);
+    }
+    items
 }

@@ -22,7 +22,7 @@ use crate::{
             },
             cover::avatar,
             div::{flex_col, flex_row},
-            icons,
+            icons::{self, SourceStyle, source_suffix},
             nav::open_artist,
             scrollbar::{Scrollbar, ScrollbarAxis},
             song_table::{
@@ -346,6 +346,7 @@ impl Render for AlbumView {
             } else {
                 format!(" \u{00B7} {}", self.genres.join(", "))
             };
+            let origin = cx.global::<Database>().album_origin(&album.id);
             let meta_line = match year {
                 Some(y) => format!(
                     "{} \u{00B7} {} songs \u{00B7} {}{}",
@@ -369,7 +370,26 @@ impl Render for AlbumView {
                         .min_w_0()
                         .child(album.title.clone()),
                 )
-                .child(div().text_color(variables.text_secondary).child(meta_line))
+                .child(
+                    flex_row()
+                        .gap(px(variables.padding_8))
+                        .items_center()
+                        .child(
+                            div()
+                                .min_w_0()
+                                .whitespace_nowrap()
+                                .overflow_x_hidden()
+                                .text_ellipsis()
+                                .text_color(variables.text_secondary)
+                                .child(meta_line),
+                        )
+                        .children(source_suffix(
+                            "album-source",
+                            &origin,
+                            &variables,
+                            SourceStyle::IconAndLabel,
+                        )),
+                )
                 .child(
                     flex_row()
                         .gap(px(variables.padding_8))
@@ -443,6 +463,7 @@ impl Render for AlbumView {
                                     .overflow_hidden()
                                     .whitespace_nowrap()
                                     .text_ellipsis()
+                                    .line_height(px(18.0))
                                     .child(name),
                             )
                             .into_any_element()
