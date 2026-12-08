@@ -1759,6 +1759,10 @@ impl SettingsView {
             .children(
                 self.servers
                     .iter()
+                    .filter(|server| {
+                        cx.try_global::<SyncManager>()
+                            .is_none_or(|sync| !sync.is_removing(&server.id))
+                    })
                     .map(|server| self.server_row(variables, &view, Some(server), cx)),
             )
             .when(adding, |this| {

@@ -5,7 +5,7 @@ use crate::data::subsonic::{AuthKind, Client, Marker, is_juuz_song_id, normalize
 use crate::ui::components::context_menu::{BackgroundUiEvent, BackgroundUiNotifier};
 use anyhow::{Context, Result, anyhow, bail};
 use gpui::BorrowAppContext;
-use gpui::{App, BackgroundExecutor, Global};
+use gpui::{App, BackgroundExecutor, Global, Task};
 use parking_lot::Mutex;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Write;
@@ -617,6 +617,7 @@ pub enum ConnectStatus {
 #[derive(Default)]
 struct State {
     servers: HashMap<Cuid, ServerStatus>,
+    removing: HashSet<Cuid>,
     connect: (Option<Cuid>, ConnectStatus),
 }
 
@@ -658,6 +659,10 @@ impl SyncManager {
 
     pub fn status(&self, server_id: &Cuid) -> Option<ServerStatus> {
         self.state.lock().servers.get(server_id).cloned()
+    }
+
+    pub fn is_removing(&self, server_id: &Cuid) -> bool {
+        self.state.lock().removing.contains(server_id)
     }
 
     pub fn connect_status(&self) -> (Option<Cuid>, ConnectStatus) {
@@ -788,10 +793,13 @@ impl SyncManager {
     }
 
     pub fn sync_all(&self, db: Database, force: bool) {
+        self.sync_task(db, force).detach();
+    }
+
+    pub fn sync_task(&self, db: Database, force: bool) -> Task<()> {
         let manager = self.clone();
         self.executor
             .spawn(async move { manager.sync_servers(&db, force, None).await })
-            .detach();
     }
 
     pub fn sync_one(&self, db: Database, server_id: Cuid) {
@@ -890,6 +898,7 @@ impl SyncManager {
     }
 
     pub fn remove_server(&self, db: Database, server_id: Cuid) {
+        self.state.lock().removing.insert(server_id.clone());
         let manager = self.clone();
         self.executor
             .spawn(async move {
@@ -911,8 +920,14 @@ impl SyncManager {
                         manager.notify(BackgroundUiEvent::SongsReplaced(Arc::new(removal)));
                         manager.notify(BackgroundUiEvent::LibraryDataChanged);
                     }
-                    Err(e) => manager
-                        .set_server_status(&server_id, Some(ServerStatus::Failed(e.to_string()))),
+                    Err(e) => {
+                        warn!("could not remove the server: {e:#}");
+                        manager.state.lock().removing.remove(&server_id);
+                        manager.set_server_status(
+                            &server_id,
+                            Some(ServerStatus::Failed(e.to_string())),
+                        );
+                    }
                 }
             })
             .detach();
