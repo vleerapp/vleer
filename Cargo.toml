@@ -20,7 +20,7 @@ tokio = { version = "1.54.1", features = ["sync"] }
 futures = "0.3.34"
 rusqlite = { version = "0.43.0", features = ["bundled", "jiff"] }
 parking_lot = "0.13.0"
-serde = { version = "1.0.229", features = ["derive"] }
+serde = { version = "1.0.230", features = ["derive"] }
 toml = "1.2.3"
 rodio = { git = "https://github.com/vleerapp/rodio", rev = "8e5961ca2cc88cbff5f1a5686d8253b6e655ad8d", features = [
   "symphonia",
