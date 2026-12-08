@@ -1668,7 +1668,7 @@ impl Database {
         image_id: &str,
         data: Option<&[u8]>,
     ) -> Result<bool> {
-        let mut conn = self.image_write_conn.lock();
+        let mut conn = self.write_conn.lock();
         let tx = conn.transaction()?;
         if let Some(data) = data {
             tx.execute(
@@ -1717,7 +1717,7 @@ impl Database {
     pub fn remove_server(&self, id: &Cuid) -> Result<ServerRemoval> {
         let mut outcome = ServerRemoval::default();
         {
-            let mut conn = self.conn.lock();
+            let mut conn = self.write_conn.lock();
             let tx = conn.transaction()?;
             let quoted = id.as_str().replace('\'', "''");
             let held = MatchIndex::load(

@@ -88,7 +88,7 @@ fn on_existing_files(
 
 impl Database {
     pub fn get_pending_songs(&self, limit: i64, checked_only: bool) -> Result<Vec<SongLookup>> {
-        let conn = self.image_write_conn.lock();
+        let conn = self.write_conn.lock();
         let rows = conn
             .prepare_cached(&format!(
                 "{SONG_LOOKUP_SELECT} WHERE s.omm_id IS NULL AND (?2 = 0 OR s.image_checked = 1) LIMIT ?1"
@@ -102,7 +102,7 @@ impl Database {
         if ids.is_empty() {
             return Ok(Vec::new());
         }
-        let conn = self.image_write_conn.lock();
+        let conn = self.write_conn.lock();
         let sql = format!(
             "{SONG_LOOKUP_SELECT} WHERE s.omm_id IS NULL AND s.id IN ({})",
             placeholders(ids.len())
@@ -116,7 +116,7 @@ impl Database {
     }
 
     pub fn get_songs_missing_lufs(&self, limit: i64) -> Result<Vec<(Cuid, String)>> {
-        let conn = self.image_write_conn.lock();
+        let conn = self.write_conn.lock();
         let rows = conn
             .prepare_cached(&format!(
                 "SELECT s.id, {SONG_PATH_COLUMN} FROM songs s
@@ -131,7 +131,7 @@ impl Database {
         if ids.is_empty() {
             return Ok(Vec::new());
         }
-        let conn = self.image_write_conn.lock();
+        let conn = self.write_conn.lock();
         let sql = format!(
             "SELECT s.id, {SONG_PATH_COLUMN} FROM songs s
              WHERE s.lufs IS NULL AND file_path IS NOT NULL AND s.id IN ({})",
@@ -151,7 +151,7 @@ impl Database {
         if album_ids.is_empty() {
             return Ok(Vec::new());
         }
-        let conn = self.image_write_conn.lock();
+        let conn = self.write_conn.lock();
         let sql = format!(
             "SELECT s.album_id, s.id, {SONG_PATH_COLUMN} FROM songs s
              WHERE s.lufs IS NULL AND file_path IS NOT NULL AND s.album_id IN ({})
@@ -176,7 +176,7 @@ impl Database {
         if values.is_empty() {
             return Ok(());
         }
-        let mut conn = self.image_write_conn.lock();
+        let mut conn = self.write_conn.lock();
         let tx = conn.transaction()?;
         {
             let mut stmt = tx.prepare_cached("UPDATE songs SET lufs = ?2 WHERE id = ?1")?;
@@ -189,7 +189,7 @@ impl Database {
     }
 
     pub fn get_pending_albums(&self, limit: i64) -> Result<Vec<AlbumLookup>> {
-        let conn = self.image_write_conn.lock();
+        let conn = self.write_conn.lock();
         let rows = conn
             .prepare_cached(&format!(
                 "{ALBUM_LOOKUP_SELECT} WHERE al.omm_id IS NULL LIMIT ?1"
@@ -203,7 +203,7 @@ impl Database {
         if ids.is_empty() {
             return Ok(Vec::new());
         }
-        let conn = self.image_write_conn.lock();
+        let conn = self.write_conn.lock();
         let sql = format!(
             "{ALBUM_LOOKUP_SELECT} WHERE al.omm_id IS NULL AND al.id IN ({})",
             placeholders(ids.len())
@@ -217,7 +217,7 @@ impl Database {
     }
 
     pub fn get_pending_artists(&self, limit: i64) -> Result<Vec<(Cuid, String)>> {
-        let conn = self.image_write_conn.lock();
+        let conn = self.write_conn.lock();
         let rows = conn
             .prepare_cached("SELECT id, name FROM artists WHERE omm_id IS NULL LIMIT ?1")?
             .query_map(params![limit], |row| Ok((row.get(0)?, row.get(1)?)))?
@@ -229,7 +229,7 @@ impl Database {
         if song_ids.is_empty() {
             return Ok(Vec::new());
         }
-        let conn = self.image_write_conn.lock();
+        let conn = self.write_conn.lock();
         let sql = format!(
             "{ALBUM_LOOKUP_SELECT} WHERE al.omm_id IS NULL AND al.id IN (
                 SELECT album_id FROM songs WHERE id IN ({}) AND album_id IS NOT NULL)",
@@ -246,7 +246,7 @@ impl Database {
         if song_ids.is_empty() {
             return Ok(Vec::new());
         }
-        let conn = self.image_write_conn.lock();
+        let conn = self.write_conn.lock();
         let sql = format!(
             "SELECT DISTINCT ar.id, ar.name FROM songs_artists sa
              JOIN artists ar ON ar.id = sa.artist_id
@@ -263,7 +263,7 @@ impl Database {
     }
 
     pub fn has_stale_omm_ids(&self) -> Result<bool> {
-        let conn = self.image_write_conn.lock();
+        let conn = self.write_conn.lock();
         let stale = |table: &str| {
             format!(
                 "SELECT 1 FROM {table}
@@ -283,7 +283,7 @@ impl Database {
     }
 
     pub fn store_song_metadata(&self, song_id: &Cuid, metadata: &SongBackfill<'_>) -> Result<bool> {
-        let mut conn = self.image_write_conn.lock();
+        let mut conn = self.write_conn.lock();
         let tx = conn.transaction()?;
 
         if let Some((image_id, Some(data))) = metadata.image {
@@ -384,7 +384,7 @@ impl Database {
         album_id: &Cuid,
         metadata: &AlbumMetadata<'_>,
     ) -> Result<bool> {
-        let mut conn = self.image_write_conn.lock();
+        let mut conn = self.write_conn.lock();
         let tx = conn.transaction()?;
 
         if let Some((image_id, Some(data))) = metadata.image {
@@ -417,7 +417,7 @@ impl Database {
         artist_id: &Cuid,
         metadata: &ArtistMetadata<'_>,
     ) -> Result<Option<Cuid>> {
-        let mut conn = self.image_write_conn.lock();
+        let mut conn = self.write_conn.lock();
         let tx = conn.transaction()?;
 
         let Some(current_name): Option<String> = tx
@@ -484,28 +484,28 @@ impl Database {
     }
 
     pub fn mark_song_unmatched(&self, song_id: &Cuid) -> Result<()> {
-        let conn = self.image_write_conn.lock();
+        let conn = self.write_conn.lock();
         conn.prepare_cached("UPDATE songs SET omm_id = '' WHERE id = ?1 AND omm_id IS NULL")?
             .execute(params![song_id])?;
         Ok(())
     }
 
     pub fn mark_album_unmatched(&self, album_id: &Cuid) -> Result<()> {
-        let conn = self.image_write_conn.lock();
+        let conn = self.write_conn.lock();
         conn.prepare_cached("UPDATE albums SET omm_id = '' WHERE id = ?1 AND omm_id IS NULL")?
             .execute(params![album_id])?;
         Ok(())
     }
 
     pub fn mark_artist_unmatched(&self, artist_id: &Cuid) -> Result<()> {
-        let conn = self.image_write_conn.lock();
+        let conn = self.write_conn.lock();
         conn.prepare_cached("UPDATE artists SET omm_id = '' WHERE id = ?1 AND omm_id IS NULL")?
             .execute(params![artist_id])?;
         Ok(())
     }
 
     pub fn reset_omm_ids(&self, keep_matched: bool) -> Result<()> {
-        let mut conn = self.image_write_conn.lock();
+        let mut conn = self.write_conn.lock();
         let tx = conn.transaction()?;
         let condition = if keep_matched {
             "omm_id = ''"
@@ -661,13 +661,13 @@ mod tests {
         db.upsert_tracks(&[track("/music/1.flac", false)], &mut ScanCache::default())
             .unwrap();
         let set = |value: &str| {
-            db.image_write_conn
+            db.write_conn
                 .lock()
                 .execute("UPDATE songs SET omm_id = ?1", params![value])
                 .unwrap();
         };
         let read = || -> Option<String> {
-            db.image_write_conn
+            db.write_conn
                 .lock()
                 .query_row("SELECT omm_id FROM songs", [], |r| r.get(0))
                 .unwrap()
@@ -690,7 +690,7 @@ mod tests {
         db.upsert_tracks(&[track("/music/1.flac", false)], &mut ScanCache::default())
             .unwrap();
         let check = |value: Option<&str>| {
-            db.image_write_conn
+            db.write_conn
                 .lock()
                 .execute("UPDATE songs SET omm_id = ?1", params![value])
                 .unwrap();
@@ -708,7 +708,7 @@ mod tests {
         db.reset_omm_ids(false).unwrap();
         assert!(!db.has_stale_omm_ids().unwrap());
         let nulls: i64 = db
-            .image_write_conn
+            .write_conn
             .lock()
             .query_row("SELECT COUNT(*) FROM songs WHERE omm_id IS NULL", [], |r| {
                 r.get(0)

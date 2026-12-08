@@ -86,7 +86,7 @@ impl Database {
     }
 
     pub fn store_genre_cover(&self, genre_id: &Cuid, image_id: &str, data: &[u8]) -> Result<()> {
-        let mut conn = self.image_write_conn.lock();
+        let mut conn = self.write_conn.lock();
         let tx = conn.transaction()?;
         let previous: Option<String> = tx
             .prepare_cached("SELECT image_id FROM genres WHERE id = ?1")?

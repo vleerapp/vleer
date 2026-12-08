@@ -2,7 +2,7 @@ use crate::data::search::SearchIndex;
 use anyhow::Result;
 use gpui::Global;
 use parking_lot::Mutex;
-use rusqlite::Connection;
+use rusqlite::{Connection, TransactionBehavior};
 use rust_embed::RustEmbed;
 use std::path::Path;
 use std::sync::Arc;
@@ -33,7 +33,7 @@ const SONG_PATH_COLUMN: &str = "(SELECT src.path FROM sources src
     ORDER BY src.rowid LIMIT 1) AS file_path";
 
 fn open_connection(path: &Path, busy_timeout_ms: u32, cache_kib: u32) -> Result<Connection> {
-    let conn = Connection::open(path)?;
+    let mut conn = Connection::open(path)?;
     conn.execute_batch(&format!(
         "PRAGMA journal_mode = WAL;
          PRAGMA synchronous = NORMAL;
@@ -43,6 +43,7 @@ fn open_connection(path: &Path, busy_timeout_ms: u32, cache_kib: u32) -> Result<
          PRAGMA cache_size = -{cache_kib};"
     ))?;
     conn.set_prepared_statement_cache_capacity(64);
+    conn.set_transaction_behavior(TransactionBehavior::Immediate);
     Ok(conn)
 }
 
@@ -94,7 +95,7 @@ where
 pub struct Database {
     conn: Arc<Mutex<Connection>>,
     pub image_conn: Arc<Mutex<Connection>>,
-    image_write_conn: Arc<Mutex<Connection>>,
+    write_conn: Arc<Mutex<Connection>>,
 
     index_conn: Arc<Mutex<Connection>>,
     search_index: Arc<Mutex<SearchIndex>>,
@@ -119,15 +120,15 @@ impl Database {
         run_migrations(&mut bootstrap)?;
         drop(bootstrap);
 
-        let conn = open_connection(path, 3000, 8192)?;
+        let conn = open_connection(path, 15000, 8192)?;
         let image_conn = open_connection(path, 5000, 1024)?;
 
-        let image_write_conn = open_connection(path, 15000, 1024)?;
+        let write_conn = open_connection(path, 15000, 1024)?;
         let index_conn = open_connection(path, 5000, 2048)?;
         let db = Self {
             conn: Arc::new(Mutex::new(conn)),
             image_conn: Arc::new(Mutex::new(image_conn)),
-            image_write_conn: Arc::new(Mutex::new(image_write_conn)),
+            write_conn: Arc::new(Mutex::new(write_conn)),
             index_conn: Arc::new(Mutex::new(index_conn)),
             search_index: Arc::new(Mutex::new(SearchIndex::default())),
             origins: Arc::default(),

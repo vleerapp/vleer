@@ -45,7 +45,7 @@ impl Database {
     }
 
     pub fn has_image(&self, image_id: &str) -> Result<bool> {
-        let conn = self.image_write_conn.lock();
+        let conn = self.write_conn.lock();
         let found: Option<i64> = conn
             .prepare_cached("SELECT 1 FROM images WHERE id = ?1")?
             .query_row(params![image_id], |row| row.get(0))
@@ -54,7 +54,7 @@ impl Database {
     }
 
     pub fn get_song_image_target(&self, song_id: &Cuid) -> Result<Option<SongImageTarget>> {
-        let conn = self.image_write_conn.lock();
+        let conn = self.write_conn.lock();
         let row = conn
             .prepare_cached(&format!(
                 "SELECT {SONG_PATH_COLUMN}, s.image_id, s.image_checked FROM songs s WHERE s.id = ?1"
@@ -75,7 +75,7 @@ impl Database {
     }
 
     pub fn get_album_image_target(&self, album_id: &Cuid) -> Result<Option<AlbumImageTarget>> {
-        let conn = self.image_write_conn.lock();
+        let conn = self.write_conn.lock();
 
         let existing: Option<String> = conn
             .prepare_cached("SELECT image_id FROM albums WHERE id = ?1")?
@@ -115,7 +115,7 @@ impl Database {
     }
 
     pub fn get_song_album_image(&self, song_id: &Cuid) -> Result<Option<String>> {
-        let conn = self.image_write_conn.lock();
+        let conn = self.write_conn.lock();
         let image: Option<String> = conn
             .prepare_cached(
                 "SELECT a.image_id FROM albums a
@@ -128,7 +128,7 @@ impl Database {
     }
 
     pub fn album_needs_image(&self, album_id: &Cuid) -> Result<bool> {
-        let conn = self.image_write_conn.lock();
+        let conn = self.write_conn.lock();
         let missing: Option<bool> = conn
             .prepare_cached("SELECT image_id IS NULL FROM albums WHERE id = ?1")?
             .query_row(params![album_id], |row| row.get(0))
@@ -137,7 +137,7 @@ impl Database {
     }
 
     pub fn song_album_needs_image(&self, song_id: &Cuid) -> Result<bool> {
-        let conn = self.image_write_conn.lock();
+        let conn = self.write_conn.lock();
         let missing: Option<bool> = conn
             .prepare_cached(
                 "SELECT a.image_id IS NULL FROM albums a
@@ -149,7 +149,7 @@ impl Database {
     }
 
     pub fn song_artist_needs_image(&self, song_id: &Cuid) -> Result<bool> {
-        let conn = self.image_write_conn.lock();
+        let conn = self.write_conn.lock();
         let found: Option<i64> = conn
             .prepare_cached(
                 "SELECT 1 FROM songs_artists sa
@@ -162,7 +162,7 @@ impl Database {
     }
 
     pub fn get_songs_without_image(&self, limit: i64) -> Result<Vec<Cuid>> {
-        let conn = self.image_write_conn.lock();
+        let conn = self.write_conn.lock();
         let rows = conn
             .prepare_cached(
                 "SELECT id FROM songs
@@ -178,7 +178,7 @@ impl Database {
         if ids.is_empty() {
             return Ok(Vec::new());
         }
-        let conn = self.image_write_conn.lock();
+        let conn = self.write_conn.lock();
         let sql = format!(
             "SELECT id FROM songs WHERE image_checked = 0 AND image_id IS NULL AND id IN ({})",
             placeholders(ids.len())
@@ -198,7 +198,7 @@ impl Database {
         if album_ids.is_empty() {
             return Ok(Vec::new());
         }
-        let conn = self.image_write_conn.lock();
+        let conn = self.write_conn.lock();
         let sql = format!(
             "SELECT s.album_id, s.id FROM songs s
              JOIN albums a ON a.id = s.album_id
@@ -235,7 +235,7 @@ impl Database {
 
     #[cfg(test)]
     pub fn write_image_row(&self, image_id: &str, data: &[u8]) -> Result<()> {
-        let conn = self.image_write_conn.lock();
+        let conn = self.write_conn.lock();
         conn.prepare_cached(
             "INSERT INTO images (id, data) VALUES (?1, ?2)
              ON CONFLICT(id) DO UPDATE SET data = excluded.data",
@@ -250,7 +250,7 @@ impl Database {
         image_id: &str,
         data: Option<&[u8]>,
     ) -> Result<()> {
-        let mut conn = self.image_write_conn.lock();
+        let mut conn = self.write_conn.lock();
         let tx = conn.transaction()?;
 
         if let Some(data) = data {
@@ -280,7 +280,7 @@ impl Database {
         image_id: &str,
         data: Option<&[u8]>,
     ) -> Result<bool> {
-        let mut conn = self.image_write_conn.lock();
+        let mut conn = self.write_conn.lock();
         let tx = conn.transaction()?;
 
         if let Some(data) = data {
@@ -306,7 +306,7 @@ impl Database {
     }
 
     pub fn mark_song_image_missing(&self, song_id: &Cuid) -> Result<()> {
-        let conn = self.image_write_conn.lock();
+        let conn = self.write_conn.lock();
         conn.prepare_cached("UPDATE songs SET image_checked = 1 WHERE id = ?1")?
             .execute(params![song_id])?;
         Ok(())
