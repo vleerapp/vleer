@@ -22,7 +22,7 @@ prepare() {
 build() {
   cd "vleer-${pkgver}"
   export RUSTUP_TOOLCHAIN=stable
-  cargo build --profile dist --offline
+  cargo build --profile dist --offline -p vleer
 }
 
 package() {

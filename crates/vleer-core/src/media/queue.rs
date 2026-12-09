@@ -1,0 +1,852 @@
+use crate::data::{
+    db::Database,
+    models::{Cuid, Song},
+};
+use parking_lot::Mutex;
+use rand::seq::SliceRandom;
+use std::cell::RefCell;
+use std::sync::Arc;
+use tracing::debug;
+
+struct QueueState {
+    items: Vec<Cuid>,
+    current_index: Option<usize>,
+    shuffle: bool,
+    shuffle_order: Vec<usize>,
+    shuffle_position: Option<usize>,
+    repeat_mode: RepeatMode,
+    current_song: RefCell<Option<(Cuid, Song)>>,
+    current_playlist_id: Option<Cuid>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum RepeatMode {
+    Off,
+    All,
+    One,
+}
+
+impl QueueState {
+    fn new() -> Self {
+        Self {
+            items: Vec::new(),
+            current_index: None,
+            shuffle: false,
+            shuffle_order: Vec::new(),
+            shuffle_position: None,
+            repeat_mode: RepeatMode::Off,
+            current_song: RefCell::new(None),
+            current_playlist_id: None,
+        }
+    }
+
+    pub fn add_song(&mut self, song_id: Cuid) {
+        let new_idx = self.items.len();
+        self.items.push(song_id);
+
+        if self.current_index.is_none() {
+            self.current_index = Some(0);
+        }
+
+        if self.shuffle {
+            if let Some(pos) = self.shuffle_position {
+                let tail: Vec<usize> = self.shuffle_order.drain(pos + 1..).collect();
+                self.shuffle_order.push(new_idx);
+                self.shuffle_order.extend(tail);
+            } else {
+                self.shuffle_order.push(new_idx);
+            }
+        }
+
+        debug!("Added song to queue. Queue size: {}", self.items.len());
+    }
+
+    pub fn add_song_at(&mut self, song_id: Cuid, position: usize) {
+        self.add_song_at_offset(song_id, position, 0);
+    }
+
+    fn add_song_at_offset(&mut self, song_id: Cuid, position: usize, shuffle_offset: usize) {
+        let position = position.min(self.items.len());
+        self.items.insert(position, song_id);
+
+        if let Some(current) = self.current_index
+            && position <= current
+        {
+            self.current_index = Some(current + 1);
+        }
+
+        if self.shuffle {
+            for idx in self.shuffle_order.iter_mut() {
+                if *idx >= position {
+                    *idx += 1;
+                }
+            }
+            if let Some(pos) = self.shuffle_position {
+                let insert_at = (pos + 1 + shuffle_offset).min(self.shuffle_order.len());
+                self.shuffle_order.insert(insert_at, position);
+            } else {
+                self.shuffle_order.push(position);
+            }
+        }
+
+        debug!(
+            "Added song to queue at position {}. Queue size: {}",
+            position,
+            self.items.len()
+        );
+    }
+
+    pub fn add_song_next(&mut self, song_id: Cuid) {
+        let insert_pos = match self.current_index {
+            Some(idx) => idx + 1,
+            None => 0,
+        };
+        self.add_song_at(song_id, insert_pos);
+    }
+
+    pub fn add_songs_next(&mut self, song_ids: Vec<Cuid>) {
+        let insert_pos = match self.current_index {
+            Some(idx) => idx + 1,
+            None => 0,
+        };
+        for (i, song_id) in song_ids.into_iter().enumerate() {
+            self.add_song_at_offset(song_id, insert_pos + i, i);
+        }
+    }
+
+    pub fn add_songs(&mut self, song_ids: Vec<Cuid>) {
+        let was_empty = self.items.is_empty();
+        let start_idx = self.items.len();
+        let count = song_ids.len();
+        self.items.extend(song_ids);
+
+        if self.shuffle {
+            let mut new_indices: Vec<usize> = (start_idx..self.items.len()).collect();
+            new_indices.shuffle(&mut rand::rng());
+
+            if let Some(pos) = self.shuffle_position {
+                let tail: Vec<usize> = self.shuffle_order.drain(pos + 1..).collect();
+                self.shuffle_order.extend(new_indices);
+                self.shuffle_order.extend(tail);
+            } else {
+                self.shuffle_order.extend(new_indices);
+                if !self.shuffle_order.is_empty() {
+                    self.shuffle_position = Some(0);
+                    self.current_index = self.shuffle_order.first().copied();
+                }
+            }
+        } else if was_empty && !self.items.is_empty() {
+            self.current_index = Some(0);
+        }
+
+        debug!(
+            "Added {} songs to queue. Queue size: {}",
+            count,
+            self.items.len()
+        );
+    }
+
+    pub fn get_current_song(&self, db: &Database) -> Option<Song> {
+        let song_id = self
+            .current_index
+            .and_then(|idx| self.items.get(idx).cloned())?;
+
+        {
+            let cache: std::cell::Ref<'_, Option<(Cuid, Song)>> = self.current_song.borrow();
+            if let Some((cached_id, cached_song)) = cache.as_ref()
+                && cached_id == &song_id
+            {
+                return Some(cached_song.clone());
+            }
+        }
+
+        let song = db.get_song(&song_id).ok().flatten()?;
+
+        *self.current_song.borrow_mut() = Some((song_id, song.clone()));
+
+        Some(song)
+    }
+
+    pub fn reset_current_song_cache(&self) {
+        *self.current_song.borrow_mut() = None;
+    }
+
+    pub fn invalidate_current_song_cache(&self) {
+        let mut cache = self.current_song.borrow_mut();
+        if cache
+            .as_ref()
+            .is_some_and(|(_, song)| song.image_id.is_none())
+        {
+            *cache = None;
+        }
+    }
+
+    pub fn replace_songs(&mut self, remapped: &[(Cuid, Cuid)], deleted: &[Cuid]) {
+        let current_replaced = self
+            .get_current_song_id()
+            .is_some_and(|id| remapped.iter().any(|(old, _)| *old == id));
+        for item in &mut self.items {
+            if let Some((_, new)) = remapped.iter().find(|(old, _)| old == item) {
+                *item = new.clone();
+            }
+        }
+        if current_replaced {
+            *self.current_song.borrow_mut() = None;
+        }
+        let mut index = self.items.len();
+        while index > 0 {
+            index -= 1;
+            if Some(index) != self.current_index && deleted.contains(&self.items[index]) {
+                self.remove_at(index);
+            }
+        }
+    }
+
+    pub fn get_current_song_id(&self) -> Option<Cuid> {
+        self.current_index
+            .and_then(|idx| self.items.get(idx).cloned())
+    }
+
+    pub fn set_current_song_cache(&self, song_id: Cuid, song: Song) {
+        *self.current_song.borrow_mut() = Some((song_id, song));
+    }
+
+    pub fn next(&mut self) -> Option<Cuid> {
+        if self.items.is_empty() {
+            return None;
+        }
+        if self.repeat_mode == RepeatMode::One {
+            return self.get_current_song_id();
+        }
+
+        if self.shuffle {
+            if self.shuffle_order.is_empty() {
+                return None;
+            }
+            let next_pos = self.shuffle_position.map(|p| p + 1).unwrap_or(0);
+
+            match self.repeat_mode {
+                RepeatMode::One => unreachable!(),
+                RepeatMode::All => {
+                    let wrapped = next_pos % self.shuffle_order.len();
+                    self.shuffle_position = Some(wrapped);
+                    self.current_index = self.shuffle_order.get(wrapped).copied();
+                }
+                RepeatMode::Off => {
+                    if next_pos < self.shuffle_order.len() {
+                        self.shuffle_position = Some(next_pos);
+                        self.current_index = self.shuffle_order.get(next_pos).copied();
+                    } else {
+                        return None;
+                    }
+                }
+            }
+
+            *self.current_song.borrow_mut() = None;
+            debug!(
+                "Shuffle next. Position: {:?}, Item index: {:?}",
+                self.shuffle_position, self.current_index
+            );
+            return self.get_current_song_id();
+        }
+
+        match self.repeat_mode {
+            RepeatMode::One => unreachable!(),
+            RepeatMode::All => {
+                if let Some(idx) = self.current_index {
+                    self.current_index = Some((idx + 1) % self.items.len());
+                } else {
+                    self.current_index = Some(0);
+                }
+            }
+            RepeatMode::Off => {
+                if let Some(idx) = self.current_index {
+                    if idx + 1 < self.items.len() {
+                        self.current_index = Some(idx + 1);
+                    } else {
+                        return None;
+                    }
+                } else {
+                    self.current_index = Some(0);
+                }
+            }
+        }
+        debug!("Moved to next song. Index: {:?}", self.current_index);
+        *self.current_song.borrow_mut() = None;
+        self.get_current_song_id()
+    }
+
+    pub fn previous(&mut self) -> Option<Cuid> {
+        if self.items.is_empty() {
+            return None;
+        }
+        if self.repeat_mode == RepeatMode::One {
+            return self.get_current_song_id();
+        }
+
+        if self.shuffle {
+            if self.shuffle_order.is_empty() {
+                return None;
+            }
+
+            match self.shuffle_position {
+                Some(pos) if pos > 0 => {
+                    self.shuffle_position = Some(pos - 1);
+                    self.current_index = self.shuffle_order.get(pos - 1).copied();
+                }
+                Some(_) => {
+                    if self.repeat_mode == RepeatMode::All {
+                        let last = self.shuffle_order.len() - 1;
+                        self.shuffle_position = Some(last);
+                        self.current_index = self.shuffle_order.get(last).copied();
+                    } else {
+                        return None;
+                    }
+                }
+                None => {
+                    let last = self.shuffle_order.len() - 1;
+                    self.shuffle_position = Some(last);
+                    self.current_index = self.shuffle_order.get(last).copied();
+                }
+            }
+
+            *self.current_song.borrow_mut() = None;
+            debug!(
+                "Shuffle previous. Position: {:?}, Item index: {:?}",
+                self.shuffle_position, self.current_index
+            );
+            return self.get_current_song_id();
+        }
+
+        match self.repeat_mode {
+            RepeatMode::One => unreachable!(),
+            RepeatMode::All => {
+                if let Some(idx) = self.current_index {
+                    if idx == 0 {
+                        self.current_index = Some(self.items.len() - 1);
+                    } else {
+                        self.current_index = Some(idx - 1);
+                    }
+                } else {
+                    self.current_index = Some(0);
+                }
+            }
+            RepeatMode::Off => {
+                if let Some(idx) = self.current_index {
+                    if idx > 0 {
+                        self.current_index = Some(idx - 1);
+                    } else {
+                        return None;
+                    }
+                } else {
+                    self.current_index = Some(0);
+                }
+            }
+        }
+        debug!("Moved to previous song. Index: {:?}", self.current_index);
+        *self.current_song.borrow_mut() = None;
+        self.get_current_song_id()
+    }
+
+    pub fn display_to_items_index(&self, display_idx: usize) -> usize {
+        if self.shuffle && !self.shuffle_order.is_empty() {
+            self.shuffle_order
+                .get(display_idx)
+                .copied()
+                .unwrap_or(display_idx)
+        } else {
+            display_idx
+        }
+    }
+
+    pub fn set_current_index_display(&mut self, display_idx: usize, db: &Database) -> Option<Song> {
+        let real_idx = self.display_to_items_index(display_idx);
+        self.set_current_index(real_idx, db)
+    }
+
+    pub fn remove_at_display(&mut self, display_idx: usize) -> Option<Cuid> {
+        let real_idx = self.display_to_items_index(display_idx);
+        self.remove_at(real_idx)
+    }
+
+    pub fn move_song_display(&mut self, from_display: usize, to_display: usize) {
+        if !self.shuffle || self.shuffle_order.is_empty() {
+            self.move_song(from_display, to_display);
+            return;
+        }
+        if from_display == to_display
+            || from_display >= self.shuffle_order.len()
+            || to_display >= self.shuffle_order.len()
+        {
+            return;
+        }
+
+        let entry = self.shuffle_order.remove(from_display);
+        self.shuffle_order.insert(to_display, entry);
+
+        if let Some(pos) = self.shuffle_position {
+            self.shuffle_position = Some(if pos == from_display {
+                to_display
+            } else if from_display < to_display {
+                if pos > from_display && pos <= to_display {
+                    pos - 1
+                } else {
+                    pos
+                }
+            } else {
+                if pos >= to_display && pos < from_display {
+                    pos + 1
+                } else {
+                    pos
+                }
+            });
+        }
+
+        debug!(
+            "Moved song from display {} to {}. Queue size: {}",
+            from_display,
+            to_display,
+            self.items.len()
+        );
+    }
+
+    pub fn set_current_index(&mut self, index: usize, db: &Database) -> Option<Song> {
+        if index < self.items.len() {
+            self.current_index = Some(index);
+            if self.shuffle
+                && let Some(pos) = self.shuffle_order.iter().position(|&x| x == index)
+            {
+                self.shuffle_position = Some(pos);
+            }
+            debug!("Set current index to {}", index);
+            *self.current_song.borrow_mut() = None;
+            self.get_current_song(db)
+        } else {
+            None
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.items.clear();
+        self.current_index = None;
+        self.shuffle_order.clear();
+        self.shuffle_position = None;
+        *self.current_song.borrow_mut() = None;
+        debug!("Queue cleared");
+    }
+
+    pub fn remove_at(&mut self, index: usize) -> Option<Cuid> {
+        if index < self.items.len() {
+            let item = self.items.remove(index);
+
+            if self.shuffle {
+                if let Some(shuffle_pos) = self.shuffle_order.iter().position(|&x| x == index) {
+                    self.shuffle_order.remove(shuffle_pos);
+                    if let Some(curr_pos) = self.shuffle_position {
+                        if shuffle_pos < curr_pos {
+                            self.shuffle_position = Some(curr_pos - 1);
+                        } else if shuffle_pos == curr_pos {
+                            if self.shuffle_order.is_empty() {
+                                self.shuffle_position = None;
+                            } else if curr_pos >= self.shuffle_order.len() {
+                                self.shuffle_position = Some(self.shuffle_order.len() - 1);
+                            }
+                        }
+                    }
+                }
+                for idx in self.shuffle_order.iter_mut() {
+                    if *idx > index {
+                        *idx -= 1;
+                    }
+                }
+                self.current_index = self
+                    .shuffle_position
+                    .and_then(|pos| self.shuffle_order.get(pos).copied());
+            } else {
+                if let Some(current) = self.current_index {
+                    if current == index {
+                        if self.items.is_empty() {
+                            self.current_index = None;
+                        } else if current >= self.items.len() {
+                            self.current_index = Some(self.items.len() - 1);
+                        }
+                    } else if current > index {
+                        self.current_index = Some(current - 1);
+                    }
+                }
+            }
+
+            debug!(
+                "Removed song at index {}. Queue size: {}",
+                index,
+                self.items.len()
+            );
+            Some(item)
+        } else {
+            None
+        }
+    }
+
+    pub fn get_items(&self) -> Vec<Cuid> {
+        if self.shuffle && !self.shuffle_order.is_empty() {
+            self.shuffle_order
+                .iter()
+                .filter_map(|&i| self.items.get(i).cloned())
+                .collect()
+        } else {
+            self.items.clone()
+        }
+    }
+
+    pub fn move_song(&mut self, from: usize, to: usize) {
+        if from == to || from >= self.items.len() || to >= self.items.len() {
+            return;
+        }
+
+        let item = self.items.remove(from);
+        self.items.insert(to, item);
+
+        if let Some(current) = self.current_index {
+            self.current_index = Some(if current == from {
+                to
+            } else if from < to {
+                if current > from && current <= to {
+                    current - 1
+                } else {
+                    current
+                }
+            } else {
+                if current >= to && current < from {
+                    current + 1
+                } else {
+                    current
+                }
+            });
+        }
+
+        if self.shuffle {
+            self.shuffle_order = self
+                .shuffle_order
+                .iter()
+                .map(|&idx| {
+                    if idx == from {
+                        to
+                    } else if from < to {
+                        if idx > from && idx <= to {
+                            idx - 1
+                        } else {
+                            idx
+                        }
+                    } else {
+                        if idx >= to && idx < from {
+                            idx + 1
+                        } else {
+                            idx
+                        }
+                    }
+                })
+                .collect();
+        }
+
+        *self.current_song.borrow_mut() = None;
+        debug!(
+            "Moved song from {} to {}. Queue size: {}",
+            from,
+            to,
+            self.items.len()
+        );
+    }
+
+    pub fn set_shuffle(&mut self, shuffle: bool) {
+        self.shuffle = shuffle;
+        if shuffle {
+            self.regenerate_shuffle_order();
+        }
+        debug!("Shuffle set to: {}", shuffle);
+    }
+
+    fn regenerate_shuffle_order(&mut self) {
+        if self.items.is_empty() {
+            self.shuffle_order.clear();
+            self.shuffle_position = None;
+            return;
+        }
+
+        let mut order: Vec<usize> = (0..self.items.len()).collect();
+        order.shuffle(&mut rand::rng());
+
+        if let Some(current) = self.current_index
+            && let Some(pos) = order.iter().position(|&x| x == current)
+        {
+            order.swap(0, pos);
+        }
+
+        self.shuffle_order = order;
+        self.shuffle_position = if self.current_index.is_some() {
+            Some(0)
+        } else {
+            None
+        };
+    }
+
+    pub fn next_manual(&mut self) -> Option<Cuid> {
+        if self.repeat_mode == RepeatMode::One {
+            let saved = self.repeat_mode;
+            self.repeat_mode = RepeatMode::Off;
+            let result = self.next();
+            self.repeat_mode = saved;
+            result
+        } else {
+            self.next()
+        }
+    }
+
+    pub fn previous_manual(&mut self) -> Option<Cuid> {
+        if self.repeat_mode == RepeatMode::One {
+            let saved = self.repeat_mode;
+            self.repeat_mode = RepeatMode::Off;
+            let result = self.previous();
+            self.repeat_mode = saved;
+            result
+        } else {
+            self.previous()
+        }
+    }
+
+    pub fn get_current_display_index(&self) -> Option<usize> {
+        if self.shuffle {
+            self.shuffle_position
+        } else {
+            self.current_index
+        }
+    }
+
+    pub fn get_shuffle(&self) -> bool {
+        self.shuffle
+    }
+
+    pub fn get_repeat_mode(&self) -> RepeatMode {
+        self.repeat_mode
+    }
+
+    pub fn cycle_repeat_mode(&mut self) {
+        self.repeat_mode = match self.repeat_mode {
+            RepeatMode::Off => RepeatMode::All,
+            RepeatMode::All => RepeatMode::One,
+            RepeatMode::One => RepeatMode::Off,
+        };
+        debug!("Repeat mode: {:?}", self.repeat_mode);
+    }
+
+    pub fn has_next(&self) -> bool {
+        if self.items.is_empty() {
+            return false;
+        }
+        if self.shuffle {
+            match self.repeat_mode {
+                RepeatMode::One | RepeatMode::All => true,
+                RepeatMode::Off => {
+                    if let Some(pos) = self.shuffle_position {
+                        pos + 1 < self.shuffle_order.len()
+                    } else {
+                        !self.shuffle_order.is_empty()
+                    }
+                }
+            }
+        } else {
+            match self.repeat_mode {
+                RepeatMode::One | RepeatMode::All => true,
+                RepeatMode::Off => {
+                    if let Some(idx) = self.current_index {
+                        idx + 1 < self.items.len()
+                    } else {
+                        !self.items.is_empty()
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn has_previous(&self) -> bool {
+        if self.items.is_empty() {
+            return false;
+        }
+        if self.shuffle {
+            match self.repeat_mode {
+                RepeatMode::One | RepeatMode::All => true,
+                RepeatMode::Off => {
+                    if let Some(pos) = self.shuffle_position {
+                        pos > 0
+                    } else {
+                        false
+                    }
+                }
+            }
+        } else {
+            match self.repeat_mode {
+                RepeatMode::One | RepeatMode::All => true,
+                RepeatMode::Off => {
+                    if let Some(idx) = self.current_index {
+                        idx > 0
+                    } else {
+                        false
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct Queue {
+    state: Arc<Mutex<QueueState>>,
+    db: Database,
+}
+
+gpui_global!(Queue);
+
+impl Queue {
+    pub fn new(db: Database) -> Self {
+        Self {
+            state: Arc::new(Mutex::new(QueueState::new())),
+            db,
+        }
+    }
+
+    pub fn add_song(&self, song_id: Cuid) {
+        self.state.lock().add_song(song_id);
+    }
+
+    pub fn add_song_at(&self, song_id: Cuid, position: usize) {
+        self.state.lock().add_song_at(song_id, position);
+    }
+
+    pub fn add_song_next(&self, song_id: Cuid) {
+        self.state.lock().add_song_next(song_id);
+    }
+
+    pub fn add_songs_next(&self, song_ids: Vec<Cuid>) {
+        self.state.lock().add_songs_next(song_ids);
+    }
+
+    pub fn add_songs(&self, song_ids: Vec<Cuid>) {
+        self.state.lock().add_songs(song_ids);
+    }
+
+    pub fn get_current_song(&self) -> Option<Song> {
+        self.state.lock().get_current_song(&self.db)
+    }
+
+    pub fn reset_current_song_cache(&self) {
+        self.state.lock().reset_current_song_cache();
+    }
+
+    pub fn invalidate_current_song_cache(&self) {
+        self.state.lock().invalidate_current_song_cache();
+    }
+
+    pub fn replace_songs(&self, remapped: &[(Cuid, Cuid)], deleted: &[Cuid]) {
+        self.state.lock().replace_songs(remapped, deleted);
+    }
+
+    pub fn get_current_song_id(&self) -> Option<Cuid> {
+        self.state.lock().get_current_song_id()
+    }
+
+    pub fn set_current_song_cache(&self, song_id: Cuid, song: Song) {
+        self.state.lock().set_current_song_cache(song_id, song);
+    }
+
+    #[allow(clippy::should_implement_trait)]
+    pub fn next(&self) -> Option<Cuid> {
+        self.state.lock().next()
+    }
+
+    pub fn previous(&self) -> Option<Cuid> {
+        self.state.lock().previous()
+    }
+
+    pub fn display_to_items_index(&self, display_idx: usize) -> usize {
+        self.state.lock().display_to_items_index(display_idx)
+    }
+
+    pub fn set_current_index_display(&self, display_idx: usize) -> Option<Song> {
+        self.state
+            .lock()
+            .set_current_index_display(display_idx, &self.db)
+    }
+
+    pub fn remove_at_display(&self, display_idx: usize) -> Option<Cuid> {
+        self.state.lock().remove_at_display(display_idx)
+    }
+
+    pub fn move_song_display(&self, from_display: usize, to_display: usize) {
+        self.state
+            .lock()
+            .move_song_display(from_display, to_display);
+    }
+
+    pub fn set_current_index(&self, index: usize) -> Option<Song> {
+        self.state.lock().set_current_index(index, &self.db)
+    }
+
+    pub fn clear(&self) {
+        self.state.lock().clear();
+    }
+
+    pub fn remove_at(&self, index: usize) -> Option<Cuid> {
+        self.state.lock().remove_at(index)
+    }
+
+    pub fn get_items(&self) -> Vec<Cuid> {
+        self.state.lock().get_items()
+    }
+
+    pub fn move_song(&self, from: usize, to: usize) {
+        self.state.lock().move_song(from, to);
+    }
+
+    pub fn set_shuffle(&self, shuffle: bool) {
+        self.state.lock().set_shuffle(shuffle);
+    }
+
+    pub fn next_manual(&self) -> Option<Cuid> {
+        self.state.lock().next_manual()
+    }
+
+    pub fn previous_manual(&self) -> Option<Cuid> {
+        self.state.lock().previous_manual()
+    }
+
+    pub fn get_current_display_index(&self) -> Option<usize> {
+        self.state.lock().get_current_display_index()
+    }
+
+    pub fn get_shuffle(&self) -> bool {
+        self.state.lock().get_shuffle()
+    }
+
+    pub fn get_repeat_mode(&self) -> RepeatMode {
+        self.state.lock().get_repeat_mode()
+    }
+
+    pub fn cycle_repeat_mode(&self) {
+        self.state.lock().cycle_repeat_mode();
+    }
+
+    pub fn has_next(&self) -> bool {
+        self.state.lock().has_next()
+    }
+
+    pub fn has_previous(&self) -> bool {
+        self.state.lock().has_previous()
+    }
+
+    pub fn current_playlist_id(&self) -> Option<Cuid> {
+        self.state.lock().current_playlist_id.clone()
+    }
+
+    pub fn set_current_playlist_id(&self, id: Option<Cuid>) {
+        self.state.lock().current_playlist_id = id;
+    }
+}

@@ -1,0 +1,56 @@
+[package]
+name = "vleer-core"
+description = "Shared business logic for Vleer."
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+homepage.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[features]
+default = []
+gpui = ["dep:gpui-ce"]
+
+[dependencies]
+gpui-ce = { workspace = true, optional = true }
+anyhow = { workspace = true }
+dirs = { workspace = true }
+tracing = { workspace = true }
+tokio = { workspace = true }
+futures = { workspace = true }
+futures-timer = { workspace = true }
+rusqlite = { workspace = true }
+parking_lot = { workspace = true }
+serde = { workspace = true }
+toml = { workspace = true }
+rodio = { workspace = true }
+symphonia-adapter-libopus = { workspace = true }
+cuid2 = { workspace = true }
+url = { workspace = true }
+rust-embed = { workspace = true }
+lofty = { workspace = true }
+rayon = { workspace = true }
+walkdir = { workspace = true }
+notify = { workspace = true }
+notify-debouncer-full = { workspace = true }
+image = { workspace = true }
+xxhash-rust = { workspace = true }
+nucleo-matcher = { workspace = true }
+ureq = { workspace = true }
+uuid = { workspace = true }
+spectrum-analyzer = { workspace = true }
+rand = { workspace = true }
+libc = { workspace = true }
+md5 = { workspace = true }
+ebur128 = { workspace = true }
+serde_json = { workspace = true }
+
+[target.'cfg(not(any(target_os = "ios", target_os = "android")))'.dependencies]
+keyring = { workspace = true }
+
+[target."cfg(unix)".dependencies]
+libc = "0.2.191"
+
+[dev-dependencies]
+tracing-subscriber = { workspace = true }

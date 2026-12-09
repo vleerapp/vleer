@@ -1,15 +1,16 @@
-[package]
-name = "vleer"
-description = "Music, but without the subscription."
+[workspace]
+resolver = "3"
+members = ["crates/*", "desktop"]
+
+[workspace.package]
 version = "0.3.0"
 edition = "2024"
 authors = ["PandaDEV <hello@pandadev.net>"]
 homepage = "https://vleer.app"
 repository = "https://github.com/vleerapp/vleer"
 license = "AGPL-3.0"
-categories = ["multimedia::audio"]
 
-[dependencies]
+[workspace.dependencies]
 gpui-ce = { git = "https://github.com/gpui-ce/gpui-ce", rev = "b4c6e1186c8e849c162528ec11b4a5b28442da9b", features = ["font-kit", "x11", "wayland", "hot-patching"] }
 gpui_ce_platform = { git = "https://github.com/gpui-ce/gpui-ce", rev = "b4c6e1186c8e849c162528ec11b4a5b28442da9b", features = ["font-kit", "x11", "wayland"] }
 anyhow = "1.0.105"
@@ -17,7 +18,8 @@ dirs = "7.0.0"
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 tokio = { version = "1.54.1", features = ["sync"] }
-futures = "0.3.34"
+futures = { version = "0.3.34", features = ["thread-pool"] }
+futures-timer = "3.0.4"
 rusqlite = { version = "0.43.0", features = ["bundled", "jiff"] }
 parking_lot = "0.13.0"
 serde = { version = "1.0.230", features = ["derive"] }
@@ -25,7 +27,6 @@ toml = "1.2.3"
 rodio = { git = "https://github.com/vleerapp/rodio", rev = "8e5961ca2cc88cbff5f1a5686d8253b6e655ad8d", features = [
   "symphonia",
   "symphonia-all",
-  "pipewire",
 ] }
 symphonia-adapter-libopus = "0.3.0"
 cuid2 = "0.1.6"
@@ -33,21 +34,21 @@ url = "2.5.9"
 rust-embed = { version = "8.14.0", features = ["include-exclude"] }
 lofty = "0.26.0"
 rayon = "1.12.0"
-walkdir = "3.0.0"
+walkdir = "3.1.0"
 notify = "9.0.0"
 notify-debouncer-full = "0.8.0"
 image = "0.25.10"
 xxhash-rust = { version = "0.8.21", features = ["xxh3"] }
 rustc-hash = "2.1.4"
 nucleo-matcher = "0.3.1"
-unicode-segmentation = "1.13.3"
+unicode-segmentation = "1.14.0"
 ureq = { version = "3.6.0", features = ["json"] }
 uuid = { version = "1.29.3", features = ["serde", "v4"] }
 semver = "1.0.28"
 minisign-verify = "0.3.0"
 spectrum-analyzer = "2.0.0"
 discord-rich-presence = "1.1.0"
-rand = "0.10.4"
+rand = "0.10.5"
 raw-window-handle = "0.6.2"
 interprocess = "2.4.11"
 libc = "0.2.191"
@@ -55,56 +56,6 @@ md5 = "0.8.1"
 ebur128 = "0.1.11"
 serde_json = "1.0.157"
 keyring = "4.2.0"
-
-[target.'cfg(target_os = "linux")'.dependencies]
-ksni = { version = "0.3.8", default-features = false, features = ["async-io", "blocking"] }
-mpris-server = "0.11.0"
-zbus = "6.6.0"
-
-[target.'cfg(any(target_os = "windows", target_os = "macos"))'.dependencies]
-tray-icon = "0.28.0"
-
-[target.'cfg(target_os = "macos")'.dependencies]
-block2 = "0.6.2"
-imagesize = "0.15.0"
-objc2 = "0.6.5"
-objc2-app-kit = { version = "0.3.2", features = ["NSImage"] }
-objc2-core-foundation = { version = "0.3.2", features = ["CFCGTypes"] }
-objc2-foundation = { version = "0.3.2", features = [
-  "NSData",
-  "NSDictionary",
-  "NSObject",
-  "NSValue",
-] }
-objc2-media-player = { version = "0.3.2", features = [
-  "MPMediaItem",
-  "MPNowPlayingInfoCenter",
-  "MPRemoteCommand",
-  "MPRemoteCommandCenter",
-  "MPRemoteCommandEvent",
-  "block2",
-  "objc2-app-kit",
-  "objc2-core-foundation",
-] }
-
-[target.'cfg(target_os = "windows")'.dependencies]
-windows = { version = "0.101.0", features = [
-  "Devices_Enumeration",
-  "Foundation_Collections",
-  "Media",
-  "Media_Audio",
-  "Media_MediaProperties",
-  "Media_Render",
-  "Storage_Search",
-  "Storage_Streams",
-  "Win32_Foundation",
-  "Win32_UI_WindowsAndMessaging",
-  "Win32_System_Com",
-  "Win32_System_WinRT",
-] }
-
-[target."cfg(unix)".dependencies]
-libc = "0.2.191"
 
 [profile.dev]
 debug = "line-tables-only"
@@ -115,30 +66,3 @@ strip = true
 lto = "fat"
 codegen-units = 1
 panic = "abort"
-
-[build-dependencies]
-winresource = "0.1.34"
-
-[package.metadata.packager]
-product_name = "Vleer"
-description = "Music, but without the subscription."
-authors = ["PandaDEV <hello@pandadev.net>"]
-homepage = "https://vleer.app"
-category = "Music"
-identifier = "app.vleerapp.vleer"
-before_packaging_command = "cargo build --profile dist"
-icons = [
-  "assets/images/icon-512.png",
-  "assets/images/icon-256.png",
-  "assets/images/icon-128.png",
-  "assets/images/icon.icns",
-  "assets/windows/icon.ico",
-]
-out_dir = "target/dist/bundles"
-formats = ["dmg", "wix", "appimage"]
-
-[package.metadata.packager.macos]
-signing_identity = "-"
-
-[package.metadata.packager.wix]
-template = "assets/windows/main.wxs"

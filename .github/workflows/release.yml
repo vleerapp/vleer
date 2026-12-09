@@ -142,19 +142,25 @@ jobs:
           )
           assert n == 1, "could not find the package version"
 
-          content, n = re.subn(
+          with open("Cargo.toml", "w", encoding="utf-8") as f:
+              f.write(content)
+
+          with open("desktop/Cargo.toml", encoding="utf-8") as f:
+              desktop = f.read()
+
+          desktop, n = re.subn(
               r'^\[package\.metadata\.packager\]$',
               f'[package.metadata.packager]\nversion = "{pkg_version}"',
-              content,
+              desktop,
               count=1,
               flags=re.M,
           )
           assert n == 1, "could not find [package.metadata.packager]"
 
-          with open("Cargo.toml", "w", encoding="utf-8") as f:
-              f.write(content)
+          with open("desktop/Cargo.toml", "w", encoding="utf-8") as f:
+              f.write(desktop)
           PY
-          grep -n '^version = ' Cargo.toml
+          grep -n '^version = ' Cargo.toml desktop/Cargo.toml
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@master
@@ -224,6 +230,7 @@ jobs:
 
       - name: Build and Package
         shell: bash
+        working-directory: desktop
         run: cargo packager --profile dist
 
       - name: Dump WiX diagnostics (Windows)
