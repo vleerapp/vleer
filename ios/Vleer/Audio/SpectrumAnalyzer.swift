@@ -5,75 +5,113 @@ import Foundation
 final class SpectrumAnalyzer: @unchecked Sendable {
     private static let size = 1024
     private static let log2Size = vDSP_Length(10)
+    private static let capacity = 1 << 20
 
     private var lock = os_unfair_lock()
-    private var published: [Float] = [0, 0, 0, 0]
+    private let tap = UnsafeMutablePointer<Float>.allocate(capacity: SpectrumAnalyzer.capacity)
+    private var validFrom = 0
+    private var validTo = 0
+    private var rate = 44100.0
+    private var factor = 1
 
-    private var sampleRate = 44100.0
     private var window = [Float](repeating: 0, count: SpectrumAnalyzer.size)
-    private var buffer = [Float](repeating: 0, count: SpectrumAnalyzer.size)
+    private var buffer: [Float] = []
     private var windowed = [Float](repeating: 0, count: SpectrumAnalyzer.size)
-    private var filled = 0
     private let setup: FFTSetup
     private var real = [Float](repeating: 0, count: SpectrumAnalyzer.size / 2)
     private var imaginary = [Float](repeating: 0, count: SpectrumAnalyzer.size / 2)
     private var magnitudes = [Float](repeating: 0, count: SpectrumAnalyzer.size / 2)
     private var peakReference: [Float] = [0.02, 0.02, 0.02, 0.02]
     private var smoothed: [Float] = [0, 0, 0, 0]
+    private var analyzedTime = -1.0
 
     private let attack: [Float] = [0.45, 0.35, 0.25, 0.40]
     private let release: [Float] = [0.12, 0.10, 0.08, 0.11]
     private let ranges: [(Float, Float)] = [(20, 150), (150, 2000), (2000, 8000), (8000, 20000)]
 
     init() {
+        tap.initialize(repeating: 0, count: SpectrumAnalyzer.capacity)
         setup = vDSP_create_fftsetup(SpectrumAnalyzer.log2Size, FFTRadix(kFFTRadix2))!
         vDSP_hann_window(&window, vDSP_Length(SpectrumAnalyzer.size), Int32(vDSP_HANN_NORM))
     }
 
     deinit {
+        tap.deallocate()
         vDSP_destroy_fftsetup(setup)
     }
 
     func prepare(sampleRate: Double) {
-        self.sampleRate = sampleRate
-    }
-
-    func reset() {
-        filled = 0
-        smoothed = [0, 0, 0, 0]
-        peakReference = [0.02, 0.02, 0.02, 0.02]
-        os_unfair_lock_lock(&lock)
-        published = [0, 0, 0, 0]
-        os_unfair_lock_unlock(&lock)
-    }
-
-    func bands() -> [Float] {
         os_unfair_lock_lock(&lock)
         defer { os_unfair_lock_unlock(&lock) }
-        return published
+        factor = max(Int((sampleRate / 48000).rounded(.up)), 1)
+        rate = sampleRate / Double(factor)
+        validFrom = 0
+        validTo = 0
     }
 
-    func feed(channels: UnsafeMutablePointer<UnsafeMutablePointer<Float>>, channelCount: Int, frames: Int) {
-        var frame = 0
-        while frame < frames {
-            let take = min(frames - frame, SpectrumAnalyzer.size - filled)
-            for offset in 0..<take {
-                var sum: Float = 0
-                for channel in 0..<channelCount {
-                    sum += channels[channel][frame + offset]
-                }
-                buffer[filled + offset] = sum / Float(channelCount)
-            }
-            filled += take
-            frame += take
-            if filled == SpectrumAnalyzer.size {
-                analyze()
-                filled = 0
-            }
+    var sampleRate: Double {
+        os_unfair_lock_lock(&lock)
+        defer { os_unfair_lock_unlock(&lock) }
+        return rate
+    }
+
+    func feed(channels: UnsafeMutablePointer<UnsafeMutablePointer<Float>>, channelCount: Int, frames: Int, time: Double) {
+        guard channelCount > 0, frames > 0, frames <= SpectrumAnalyzer.capacity else { return }
+        os_unfair_lock_lock(&lock)
+        defer { os_unfair_lock_unlock(&lock) }
+        let kept = frames / factor
+        let start = time >= 0 && time.isFinite ? Int((time * rate).rounded()) : validTo
+        if abs(start - validTo) > 64 {
+            validFrom = start
         }
+        let scale = 1 / Float(channelCount * factor)
+        for index in 0..<kept {
+            var sum: Float = 0
+            for channel in 0..<channelCount {
+                for offset in 0..<factor {
+                    sum += channels[channel][index * factor + offset]
+                }
+            }
+            tap[(start + index) & (SpectrumAnalyzer.capacity - 1)] = sum * scale
+        }
+        validTo = start + kept
+        validFrom = max(validFrom, validTo - SpectrumAnalyzer.capacity)
     }
 
-    private func analyze() {
+    @discardableResult
+    func window(at time: Double, count: Int, into samples: inout [Float]) -> Bool {
+        os_unfair_lock_lock(&lock)
+        defer { os_unfair_lock_unlock(&lock) }
+        guard time >= 0, time.isFinite else { return false }
+        var end = Int(time * rate)
+        if end > validTo && Double(end - validTo) < rate / 10 {
+            end = validTo
+        }
+        end = max(end, validFrom + count)
+        guard end <= validTo, Double(end) - time * rate < rate / 10 else { return false }
+        samples.removeAll(keepingCapacity: true)
+        let start = (end - count) & (SpectrumAnalyzer.capacity - 1)
+        let first = min(count, SpectrumAnalyzer.capacity - start)
+        samples.append(contentsOf: UnsafeBufferPointer(start: tap + start, count: first))
+        samples.append(contentsOf: UnsafeBufferPointer(start: tap, count: count - first))
+        return true
+    }
+
+    func bands(at time: Double) -> [Float] {
+        guard time != analyzedTime else { return smoothed }
+        analyzedTime = time
+        var energies: [Float] = [0, 0, 0, 0]
+        if window(at: time, count: SpectrumAnalyzer.size, into: &buffer) {
+            energies = analyze()
+        }
+        for band in 0..<4 {
+            let alpha = energies[band] > smoothed[band] ? attack[band] : release[band]
+            smoothed[band] = min(max(smoothed[band] * (1 - alpha) + energies[band] * alpha, 0), 1)
+        }
+        return smoothed
+    }
+
+    private func analyze() -> [Float] {
         let size = SpectrumAnalyzer.size
         let half = size / 2
         vDSP_vmul(buffer, 1, window, 1, &windowed, 1, vDSP_Length(size))
@@ -113,14 +151,6 @@ final class SpectrumAnalyzer: @unchecked Sendable {
             }
             energies[band] = min(max(peak / peakReference[band], 0), 1)
         }
-
-        for band in 0..<4 {
-            let alpha = energies[band] > smoothed[band] ? attack[band] : release[band]
-            smoothed[band] = min(max(smoothed[band] * (1 - alpha) + energies[band] * alpha, 0), 1)
-        }
-
-        os_unfair_lock_lock(&lock)
-        published = smoothed
-        os_unfair_lock_unlock(&lock)
+        return energies
     }
 }

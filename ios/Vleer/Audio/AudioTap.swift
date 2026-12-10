@@ -30,18 +30,19 @@ final class TapContext {
         isFloat32 || integerBits == 16 || integerBits == 32
     }
 
-    func processInteger(_ buffers: UnsafeMutableAudioBufferListPointer, frames: Int) {
+    func processInteger(_ buffers: UnsafeMutableAudioBufferListPointer, frames: Int, time: Double) {
         if integerBits == 16 {
-            convert(Int16.self, buffers, frames: frames)
+            convert(Int16.self, buffers, frames: frames, time: time)
         } else if integerBits == 32 {
-            convert(Int32.self, buffers, frames: frames)
+            convert(Int32.self, buffers, frames: frames, time: time)
         }
     }
 
     private func convert<T: FixedWidthInteger & SignedInteger>(
         _ type: T.Type,
         _ buffers: UnsafeMutableAudioBufferListPointer,
-        frames: Int
+        frames: Int,
+        time: Double
     ) {
         let inverse = 1 / integerScale
         let peak = integerScale - 1
@@ -57,7 +58,7 @@ final class TapContext {
                 }
                 table[channel] = plane
             }
-            dsp.process(channels: table, channelCount: channels, frames: frames)
+            dsp.process(channels: table, channelCount: channels, frames: frames, time: time)
             for channel in 0..<channels {
                 let plane = planes[channel]
                 for frame in 0..<frames {
@@ -77,7 +78,7 @@ final class TapContext {
                     used += 1
                 }
             }
-            dsp.process(channels: table, channelCount: used, frames: frames)
+            dsp.process(channels: table, channelCount: used, frames: frames, time: time)
             used = 0
             for buffer in buffers where used < planes.count {
                 if buffer.mData != nil {
@@ -139,14 +140,16 @@ enum AudioTap {
             },
             unprepare: { _ in },
             process: { tap, frames, _, bufferList, framesOut, flagsOut in
-                let status = MTAudioProcessingTapGetSourceAudio(tap, frames, bufferList, flagsOut, nil, framesOut)
+                var range = CMTimeRange.invalid
+                let status = MTAudioProcessingTapGetSourceAudio(tap, frames, bufferList, flagsOut, &range, framesOut)
                 guard status == noErr else { return }
                 let context = Unmanaged<TapContext>.fromOpaque(MTAudioProcessingTapGetStorage(tap)).takeUnretainedValue()
                 guard context.canProcess else { return }
                 let buffers = UnsafeMutableAudioBufferListPointer(bufferList)
                 let count = min(Int(framesOut.pointee), context.capacity)
+                let time = range.start.isNumeric ? range.start.seconds : -1
                 if !context.isFloat32 {
-                    context.processInteger(buffers, frames: count)
+                    context.processInteger(buffers, frames: count, time: time)
                     return
                 }
                 if context.interleaved {
@@ -160,7 +163,7 @@ enum AudioTap {
                         }
                         context.table[channel] = plane
                     }
-                    context.dsp.process(channels: context.table, channelCount: channels, frames: count)
+                    context.dsp.process(channels: context.table, channelCount: channels, frames: count, time: time)
                     for channel in 0..<channels {
                         let plane = context.planes[channel]
                         for frame in 0..<count {
@@ -175,7 +178,7 @@ enum AudioTap {
                             used += 1
                         }
                     }
-                    context.dsp.process(channels: context.table, channelCount: used, frames: count)
+                    context.dsp.process(channels: context.table, channelCount: used, frames: count, time: time)
                 }
             }
         )

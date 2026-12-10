@@ -59,7 +59,8 @@ struct EqualizerSettings {
 final class AudioDSP: @unchecked Sendable {
     static let maxBands = 16
     static let maxChannels = 8
-    private static let limiterKnee: Float = 0.9
+    private static let ceiling: Float = 1
+    private static let releaseSeconds = 0.2
     private static let normRampSeconds = 0.5
     private static let quiet = 1e-30
     private static let flushInterval = 512
@@ -74,6 +75,7 @@ final class AudioDSP: @unchecked Sendable {
     private var norm: Float = 1
     private var normTarget: Float = 1
     private var preamp = 1.0
+    private var reduction: Float = 1
     private var processLock = os_unfair_lock()
     private(set) var supportsProcessing = true
 
@@ -123,7 +125,7 @@ final class AudioDSP: @unchecked Sendable {
     func resetState() {
         state.update(repeating: 0, count: AudioDSP.maxChannels * AudioDSP.maxBands * 2)
         sinceFlush = 0
-        spectrum.reset()
+        reduction = 1
     }
 
     private func refreshIfNeeded() {
@@ -148,21 +150,21 @@ final class AudioDSP: @unchecked Sendable {
         }
         var peak = 0.0
         if count > 0 && settings.enabled {
-            var frequency = 20.0
-            while frequency < min(20000, sampleRate * 0.45) {
+            let limit = min(20000, sampleRate * 0.45)
+            let sweep = sequence(first: 20.0) { $0 * 1.02 }.prefix { $0 < limit }
+            for frequency in Array(sweep) + settings.frequencies.prefix(count).filter({ $0 < limit }) {
                 var total = 0.0
                 for index in 0..<count {
                     total += coefficients[index].magnitudeDb(frequency: frequency, sampleRate: sampleRate)
                 }
                 peak = max(peak, total)
-                frequency *= 1.06
             }
         }
         preamp = pow(10, -peak / 20)
         normTarget = pendingNorm
     }
 
-    func process(channels: UnsafeMutablePointer<UnsafeMutablePointer<Float>>, channelCount requested: Int, frames: Int) {
+    func process(channels: UnsafeMutablePointer<UnsafeMutablePointer<Float>>, channelCount requested: Int, frames: Int, time: Double = -1) {
         guard supportsProcessing, os_unfair_lock_trylock(&processLock) else { return }
         defer { os_unfair_lock_unlock(&processLock) }
         refreshIfNeeded()
@@ -191,9 +193,7 @@ final class AudioDSP: @unchecked Sendable {
                     z2.pointee = c.b2 * value - c.a2 * output
                     value = output
                 }
-                let moved = min(magnitude, step * Float(frame + 1))
-                let gain = startNorm + direction * moved
-                samples[frame] = Self.softLimit(Float(value) * gain)
+                samples[frame] = Float(value)
             }
             if flushNow {
                 for band in 0..<bands {
@@ -207,22 +207,28 @@ final class AudioDSP: @unchecked Sendable {
             }
         }
 
+        let release = Float(1 / (sampleRate * AudioDSP.releaseSeconds))
+        for frame in 0..<frames {
+            let gain = startNorm + direction * min(magnitude, step * Float(frame + 1))
+            var peak: Float = 0
+            for channel in 0..<channelCount {
+                peak = max(peak, abs(channels[channel][frame] * gain))
+            }
+            reduction = min(reduction + (1 - reduction) * release, 1)
+            if peak * reduction > AudioDSP.ceiling {
+                reduction = AudioDSP.ceiling / peak
+            }
+            for channel in 0..<channelCount {
+                channels[channel][frame] *= gain * reduction
+            }
+        }
+
         if channelCount > 0 {
-            spectrum.feed(channels: channels, channelCount: channelCount, frames: frames)
+            spectrum.feed(channels: channels, channelCount: channelCount, frames: frames, time: time)
         }
 
         let travelled = min(magnitude, step * Float(frames))
         norm = startNorm + direction * travelled
         sinceFlush = flushNow ? 0 : sinceFlush + frames
-    }
-
-    private static func softLimit(_ value: Float) -> Float {
-        let magnitude = abs(value)
-        if magnitude <= limiterKnee {
-            return value
-        }
-        let room = 1 - limiterKnee
-        let limited = limiterKnee + room * tanhf((magnitude - limiterKnee) / room)
-        return value < 0 ? -limited : limited
     }
 }

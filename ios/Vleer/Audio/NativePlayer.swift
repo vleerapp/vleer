@@ -12,12 +12,14 @@ final class NativePlayer {
     private(set) var position: Double = 0
     private(set) var failure: String?
     private(set) var isFavorite = false
+    private(set) var audioInfo: AudioInfo?
 
     var duration: Double {
         Double(current?.durationMs ?? 0) / 1000
     }
 
-    @ObservationIgnored let dsp = AudioDSP()
+    private static let preciseTimingLimitMs = 15 * 60 * 1000
+    @ObservationIgnored private(set) var dsp = AudioDSP()
     @ObservationIgnored private let core: VleerCore
     @ObservationIgnored private let player = AVQueuePlayer()
     @ObservationIgnored private let nowPlaying = NowPlayingCenter()
@@ -28,12 +30,16 @@ final class NativePlayer {
     @ObservationIgnored private var lufs: Float?
     @ObservationIgnored private var prefetched: Prefetched?
     @ObservationIgnored private var currentIsRemote = false
+    @ObservationIgnored private(set) var scrubbing = false
+    @ObservationIgnored private var seekTarget: Double?
+    @ObservationIgnored private var seekInFlight = false
     @ObservationIgnored private var fallback: (song: SongInfo, url: URL, source: PlaybackSource)?
 
     private struct Prefetched {
         let song: SongInfo
         let item: AVPlayerItem
         let source: PlaybackSource
+        let dsp: AudioDSP
     }
 
     init(core: VleerCore) {
@@ -55,15 +61,39 @@ final class NativePlayer {
     }
 
     func applyEqualizer() {
+        let settings = equalizerSettings()
+        dsp.configure(settings: settings)
+        prefetched?.dsp.configure(settings: settings)
+    }
+
+    private func equalizerSettings() -> EqualizerSettings {
         let info = core.equalizer()
-        dsp.configure(
-            settings: EqualizerSettings(
-                enabled: info.enabled,
-                frequencies: info.frequencies.map(Double.init),
-                gains: info.gains.map(Double.init),
-                qValues: info.qValues.map(Double.init)
-            )
+        return EqualizerSettings(
+            enabled: info.enabled,
+            frequencies: info.frequencies.map(Double.init),
+            gains: info.gains.map(Double.init),
+            qValues: info.qValues.map(Double.init)
         )
+    }
+
+    private func attachDSP(to item: AVPlayerItem, lufs: Float?) -> AudioDSP {
+        let dsp = AudioDSP()
+        dsp.configure(settings: equalizerSettings())
+        dsp.setNormalization(Self.gain(for: lufs), immediately: true)
+        Task { await AudioTap.attach(to: item, dsp: dsp) }
+        return dsp
+    }
+
+    func cancelScrub() {
+        scrubbing = false
+        let seconds = player.currentTime().seconds
+        if seconds.isFinite {
+            position = seconds
+        }
+    }
+
+    var audioTime: Double {
+        player.currentTime().seconds
     }
 
     func start(_ song: SongInfo?, logging: Bool = true) {
@@ -83,6 +113,7 @@ final class NativePlayer {
         player.play()
         isPlaying = true
         log(.resume)
+        report()
         nowPlaying.update(position: position, isPlaying: true)
     }
 
@@ -91,6 +122,7 @@ final class NativePlayer {
         player.pause()
         isPlaying = false
         log(.pause)
+        report()
         nowPlaying.update(position: position, isPlaying: false)
     }
 
@@ -114,25 +146,71 @@ final class NativePlayer {
     }
 
     func seek(to seconds: Double) {
+        scrubbing = false
+        guard current != nil else { return }
         let target = max(0, min(seconds, duration > 0 ? duration : seconds))
         position = target
-        let tolerance = currentIsRemote ? CMTime.positiveInfinity : CMTime.zero
-        player.seek(
-            to: CMTime(seconds: target, preferredTimescale: 600),
-            toleranceBefore: tolerance,
-            toleranceAfter: tolerance
-        )
-        dsp.resetState()
+        seekTarget = target
+        performSeek()
         log(.seek)
+        report()
         nowPlaying.update(position: target, isPlaying: isPlaying)
     }
 
     func scrub(to seconds: Double) {
+        scrubbing = true
         position = max(0, seconds)
     }
 
+    var livePosition: Double {
+        if scrubbing || seekTarget != nil || isLoading {
+            return position
+        }
+        let seconds = player.currentTime().seconds
+        return seconds.isFinite ? seconds : position
+    }
+
+    private func performSeek() {
+        guard let target = seekTarget, !seekInFlight, !isLoading else { return }
+        seekInFlight = true
+        let generation = loadGeneration
+        dsp.resetState()
+        player.seek(
+            to: CMTime(seconds: target, preferredTimescale: 600),
+            toleranceBefore: .zero,
+            toleranceAfter: .zero
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.seekFinished(target, generation: generation)
+            }
+        }
+    }
+
+    private func seekFinished(_ target: Double, generation: Int) {
+        guard generation == loadGeneration else { return }
+        seekInFlight = false
+        if seekTarget != target {
+            performSeek()
+            return
+        }
+        seekTarget = nil
+        if isPlaying {
+            player.play()
+        }
+    }
+
+    private func resetSeek() {
+        scrubbing = false
+        seekTarget = nil
+        seekInFlight = false
+    }
+
+    private func report() {
+        core.reportPlayback(songId: current?.id, position: position, paused: !isPlaying || isLoading)
+    }
+
     func bands() -> [Float] {
-        dsp.spectrum.bands()
+        dsp.spectrum.bands(at: audioTime)
     }
 
     func toggleFavorite() {
@@ -153,9 +231,12 @@ final class NativePlayer {
         player.removeAllItems()
         prefetched = nil
         current = nil
+        audioInfo = nil
         isPlaying = false
         isLoading = false
         position = 0
+        resetSeek()
+        report()
         nowPlaying.clear()
     }
 
@@ -165,14 +246,17 @@ final class NativePlayer {
         current = song
         position = 0
         failure = nil
+        audioInfo = nil
         isFavorite = core.songFavorite(songId: song.id)
         isLoading = true
         isPlaying = true
+        resetSeek()
+        report()
         nowPlaying.show(song: song, core: core)
 
         if let ready = prefetched, ready.song.id == song.id {
             prefetched = nil
-            activate(item: ready.item, song: song, source: ready.source, generation: generation, logging: logging)
+            activate(item: ready.item, song: song, source: ready.source, generation: generation, logging: logging, attached: ready.dsp)
             return
         }
         discardPrefetch()
@@ -189,7 +273,7 @@ final class NativePlayer {
                     fail("This song has no playable address")
                     return
                 }
-                activate(item: AVPlayerItem(url: url), song: song, source: source, generation: generation, logging: logging)
+                activate(item: Self.item(url, of: song), song: song, source: source, generation: generation, logging: logging)
             case .failure(let error):
                 if case VleerError.Failed(let message) = error {
                     fail(message)
@@ -200,12 +284,13 @@ final class NativePlayer {
         }
     }
 
-    private func activate(item: AVPlayerItem, song: SongInfo, source: PlaybackSource, generation: Int, logging: Bool) {
+    private func activate(item: AVPlayerItem, song: SongInfo, source: PlaybackSource, generation: Int, logging: Bool, attached: AudioDSP? = nil) {
         lufs = source.lufs
+        audioInfo = source.info
         currentIsRemote = source.isRemote
         fallback = source.fallbackUrl.flatMap { URL(string: $0) }.map { (song, $0, source) }
-        dsp.setNormalization(Self.gain(for: source.lufs), immediately: true)
-        dsp.resetState()
+        dsp = attached ?? attachDSP(to: item, lufs: source.lufs)
+        matchSampleRate(of: item, generation: generation)
 
         statusObservation = item.observe(\.status, options: [.initial, .new]) { [weak self] item, _ in
             Task { @MainActor [weak self] in
@@ -221,7 +306,6 @@ final class NativePlayer {
         } else {
             player.pause()
         }
-        Task { await AudioTap.attach(to: item, dsp: dsp) }
 
         if logging {
             core.logEvent(kind: .play, songId: song.id, positionMs: 0)
@@ -242,13 +326,21 @@ final class NativePlayer {
         switch item.status {
         case .readyToPlay:
             isLoading = false
+            performSeek()
             prefetchNext(generation: generation)
         case .failed:
             if let retry = fallback, retry.song.id == current?.id {
                 fallback = nil
                 discardPrefetch()
-                let direct = PlaybackSource(url: retry.url.absoluteString, fallbackUrl: nil, lufs: retry.source.lufs, isRemote: true)
-                activate(item: AVPlayerItem(url: retry.url), song: retry.song, source: direct, generation: generation, logging: false)
+                let resume = position
+                isLoading = true
+                resetSeek()
+                if resume > 1 {
+                    seekTarget = resume
+                }
+                let direct = PlaybackSource(url: retry.url.absoluteString, fallbackUrl: nil, lufs: retry.source.lufs, isRemote: true, info: retry.source.info)
+                loadGeneration += 1
+                activate(item: Self.item(retry.url, of: retry.song), song: retry.song, source: direct, generation: loadGeneration, logging: false)
                 return
             }
             fail(item.error?.localizedDescription ?? "Playback failed")
@@ -282,9 +374,10 @@ final class NativePlayer {
             }.value
             guard generation == loadGeneration, prefetched == nil, let (song, source) = next,
                   let url = URL(string: source.url) else { return }
-            let item = AVPlayerItem(url: url)
+            let item = Self.item(url, of: song)
+            let dsp = attachDSP(to: item, lufs: source.lufs)
             player.insert(item, after: player.currentItem)
-            prefetched = Prefetched(song: song, item: item, source: source)
+            prefetched = Prefetched(song: song, item: item, source: source, dsp: dsp)
         }
     }
 
@@ -292,6 +385,7 @@ final class NativePlayer {
         failure = message
         isLoading = false
         isPlaying = false
+        report()
     }
 
     private func endCurrent() {
@@ -312,8 +406,9 @@ final class NativePlayer {
             let seconds = time.seconds
             guard seconds.isFinite else { return }
             MainActor.assumeIsolated {
-                guard let self, self.current != nil, !self.isLoading else { return }
+                guard let self, self.current != nil, !self.isLoading, !self.scrubbing, self.seekTarget == nil else { return }
                 self.position = seconds
+                self.report()
             }
         }
     }
@@ -337,13 +432,30 @@ final class NativePlayer {
             start(next)
         } else {
             isPlaying = false
+            report()
             nowPlaying.update(position: duration, isPlaying: false)
         }
     }
 
+    private func matchSampleRate(of item: AVPlayerItem, generation: Int) {
+        Task {
+            guard let track = try? await item.asset.loadTracks(withMediaType: .audio).first,
+                  let format = try? await track.load(.formatDescriptions).first,
+                  let description = CMAudioFormatDescriptionGetStreamBasicDescription(format),
+                  generation == loadGeneration
+            else { return }
+            try? AVAudioSession.sharedInstance().setPreferredSampleRate(description.pointee.mSampleRate)
+        }
+    }
+
+    private static func item(_ url: URL, of song: SongInfo) -> AVPlayerItem {
+        let precise = song.durationMs < preciseTimingLimitMs
+        return AVPlayerItem(asset: AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: precise]))
+    }
+
     private static func gain(for lufs: Float?) -> Float {
         guard let lufs else { return 1 }
-        let decibels = min(max(-14 - lufs, -12), 12)
+        let decibels = min(max(-14 - lufs, -12), 0)
         return powf(10, decibels / 20)
     }
 }
