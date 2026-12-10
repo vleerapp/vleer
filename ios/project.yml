@@ -33,6 +33,8 @@ targets:
       path: Vleer/Info.plist
       properties:
         CFBundleDisplayName: Vleer
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UILaunchScreen: {}
         CADisableMinimumFrameDurationOnPhone: true
         UIFileSharingEnabled: true
