@@ -223,6 +223,26 @@ struct CachedSongInfo {
     route: Option<crate::data::models::ScrobbleRoute>,
 }
 
+pub trait PlaybackProbe: Send + 'static {
+    fn current_song_id(&self) -> Option<Cuid>;
+    fn position(&self) -> f32;
+    fn is_paused(&self) -> bool;
+}
+
+impl PlaybackProbe for (Queue, Playback) {
+    fn current_song_id(&self) -> Option<Cuid> {
+        self.0.get_current_song_id()
+    }
+
+    fn position(&self) -> f32 {
+        self.1.get_position()
+    }
+
+    fn is_paused(&self) -> bool {
+        self.1.get_paused()
+    }
+}
+
 pub struct LastfmScrobbler {}
 
 impl LastfmScrobbler {
@@ -230,8 +250,7 @@ impl LastfmScrobbler {
         executor: Executor,
         db: Database,
         config: Config,
-        queue: Queue,
-        playback: Playback,
+        probe: impl PlaybackProbe,
         lastfm_client: LastfmClient,
         listenbrainz_client: ListenbrainzClient,
     ) {
@@ -269,7 +288,7 @@ impl LastfmScrobbler {
                             cfg.integrations.lastfm.scrobble_threshold,
                         )
                     };
-                    let song_id = queue.get_current_song_id();
+                    let song_id = probe.current_song_id();
 
                     if song_id != cached_song_id {
                         cached_song_id = song_id.clone();
@@ -318,7 +337,7 @@ impl LastfmScrobbler {
                         continue;
                     }
 
-                    let (position, is_paused) = (playback.get_position(), playback.get_paused());
+                    let (position, is_paused) = (probe.position(), probe.is_paused());
 
                     if is_paused {
                         continue;

@@ -503,8 +503,7 @@ pub async fn run() -> Result<()> {
                 executor.clone(),
                 db.clone(),
                 config.clone(),
-                queue.clone(),
-                playback.clone(),
+                (queue.clone(), playback.clone()),
                 cx.global::<LastfmClient>().clone(),
                 cx.global::<ListenbrainzClient>().clone(),
             );
