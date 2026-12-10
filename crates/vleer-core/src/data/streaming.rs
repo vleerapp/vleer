@@ -1,7 +1,7 @@
 use crate::data::config::QualitySetting;
 use crate::data::db::Database;
 use crate::data::models::{Cuid, RemoteChoice};
-use crate::data::subsonic::{AuthKind, Client, ServerInfo, looks_like_error_body};
+use crate::data::subsonic::{AuthKind, Client, ServerInfo, StreamResponse, looks_like_error_body};
 use crate::data::sync::load_secret;
 use anyhow::{Context, Result, anyhow, bail};
 use parking_lot::{Condvar, Mutex};
@@ -509,6 +509,47 @@ pub fn open_remote(
                 debug!("streaming {} from {}", song_id, choice.server.name);
                 return Ok(reader);
             }
+            Err(e) => last = e.context(format!("{} failed", choice.server.name)),
+        }
+    }
+    Err(last)
+}
+
+pub fn open_proxy_stream(
+    db: &Database,
+    song_id: &Cuid,
+    setting: &QualitySetting,
+    range: Option<(u64, u64)>,
+) -> Result<StreamResponse> {
+    let mut choices = db.remote_choices(song_id)?;
+    if choices.is_empty() {
+        bail!("no server has this song");
+    }
+    choices.sort_by_key(|choice| std::cmp::Reverse(rank(choice)));
+    let mut last = anyhow!("no server could be reached");
+    for choice in choices {
+        let attempt = (|| {
+            let client = client_for(db, &choice)?;
+            let quality = quality_for(setting, choice.format.as_deref(), choice.bitrate).or_else(|| {
+                choice
+                    .format
+                    .as_deref()
+                    .filter(|format| UNPLAYABLE_NATIVELY.contains(format))
+                    .map(|_| StreamQuality {
+                        format: "mp3".to_string(),
+                        bitrate: 320,
+                    })
+            });
+            client.stream_open(
+                &choice.remote_id,
+                range,
+                quality
+                    .as_ref()
+                    .map(|quality| (quality.format.as_str(), quality.bitrate)),
+            )
+        })();
+        match attempt {
+            Ok(response) => return Ok(response),
             Err(e) => last = e.context(format!("{} failed", choice.server.name)),
         }
     }

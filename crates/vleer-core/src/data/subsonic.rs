@@ -75,6 +75,7 @@ pub struct StreamResponse {
     pub start: u64,
     pub total: u64,
     pub ranged: bool,
+    pub content_type: String,
     pub reader: Box<dyn std::io::Read + Send>,
 }
 
@@ -651,7 +652,12 @@ impl Client {
             None => request.query("format", "raw"),
         };
         if let Some((start, end)) = range {
-            request = request.header("Range", format!("bytes={start}-{end}"));
+            let value = if end == u64::MAX {
+                format!("bytes={start}-")
+            } else {
+                format!("bytes={start}-{end}")
+            };
+            request = request.header("Range", value);
         }
         let response = request.call().map_err(|e| match e {
             ureq::Error::StatusCode(status) => anyhow!("stream failed with http {status}"),
@@ -683,6 +689,7 @@ impl Client {
                 start,
                 total,
                 ranged: true,
+                content_type: content_type.clone(),
                 reader: Box::new(response.into_body().into_reader()),
             });
         }
@@ -695,6 +702,7 @@ impl Client {
             start: 0,
             total: total.unwrap_or(0),
             ranged: false,
+            content_type,
             reader: Box::new(response.into_body().into_reader().take(MAX_STREAM_BYTES)),
         })
     }
