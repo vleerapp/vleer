@@ -474,6 +474,8 @@ pub async fn run() -> Result<()> {
             let notifier = cx.try_global::<BackgroundUiNotifier>().cloned();
             let queue = Queue::new(db.clone());
             cx.set_global(queue.clone());
+            cx.observe_global::<QueueChanged>(|cx| cx.update_global::<Queue, _>(|_, _| {}))
+                .detach();
             let playback = Playback::new(
                 db.clone(),
                 config.clone(),
