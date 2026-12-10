@@ -138,6 +138,7 @@ struct SettingsView: View {
                 }
             }
             .navigationDestination(for: ServerInfo.self) { ServerDetailView(server: $0) }
+            .routes()
         }
         .task(id: engine.serversVersion) {
             let core = engine.core
