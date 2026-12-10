@@ -18,6 +18,9 @@ pub enum Os {
     #[serde(rename = "macOS")]
     MacOS,
     Linux,
+    #[serde(rename = "iOS")]
+    Ios,
+    Android,
     Unknown,
 }
 
@@ -136,6 +139,8 @@ impl Telemetry {
             "windows" => Os::Windows,
             "macos" => Os::MacOS,
             "linux" => Os::Linux,
+            "ios" => Os::Ios,
+            "android" => Os::Android,
             _ => Os::Unknown,
         }
     }
