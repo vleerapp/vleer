@@ -49,7 +49,7 @@ pub fn cover(
                     .justify_center()
                     .bg(black().opacity(0.5))
                     .invisible()
-                    .group_hover_style(COVER_HOVER_GROUP, |s| s.visible())
+                    .group_hover(COVER_HOVER_GROUP, |s| s.visible())
                     .child(icon(icons::PLAY).size(px(16.0)).text_color(variables.text))
                     .cursor_pointer()
                     .on_mouse_down(MouseButton::Left, move |_event, window, cx| {
@@ -99,7 +99,7 @@ pub fn release_row(
                 .pr(px(variables.padding_8))
                 .bg(variables.element)
                 .cursor_pointer()
-                .hover_style(|s| s.bg(variables.element_hover))
+                .hover(|s| s.bg(variables.element_hover))
                 .on_click(on_toggle)
                 .on_mouse_down(MouseButton::Right, move |event, window, cx| {
                     on_menu(event, window, cx)
@@ -126,7 +126,7 @@ pub fn release_row(
                                 .font_weight(FontWeight(500.0))
                                 .when_some(on_open, |this, on_open| {
                                     this.cursor_pointer()
-                                        .hover_style(|s| s.underline())
+                                        .hover(|s| s.underline())
                                         .on_mouse_down(
                                             MouseButton::Left,
                                             move |_event, window, cx| {

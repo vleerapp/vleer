@@ -25,8 +25,8 @@ impl From<String> for Cuid {
 }
 
 impl rusqlite::ToSql for Cuid {
-    fn to_sql(&self) -> rusqlite::Result<rusqlite::types::ToSqlOutput<'_>> {
-        Ok(self.0.as_str().into())
+    fn to_sql(&self, out: rusqlite::types::Assign) -> rusqlite::Result<()> {
+        self.0.to_sql(out)
     }
 }
 

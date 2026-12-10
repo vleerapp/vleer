@@ -216,7 +216,7 @@ fn pinned_item(
 
     flex_row()
         .bg(variables.element)
-        .hover_style(|s| s.bg(variables.element_hover))
+        .hover(|s| s.bg(variables.element_hover))
         .gap(px(variables.padding_8))
         .pr(px(variables.padding_8))
         .when(is_artist, |this| {
@@ -371,7 +371,7 @@ impl Render for Library {
                 flex_col()
                     .size_full()
                     .min_h_0()
-                    .group_hover_style("library", |s| s.border_color(variables.accent))
+                    .group_hover("library", |s| s.border_color(variables.accent))
                     .pl(px(variables.padding_16))
                     .pr(px(0.0))
                     .pt(px(variables.padding_16))
@@ -431,16 +431,14 @@ impl Render for Library {
                                     .items_center()
                                     .cursor_pointer()
                                     .text_color(default_color)
-                                    .group_hover_style("nav_btn_Playlists", |s| {
-                                        s.text_color(hover_color)
-                                    })
+                                    .group_hover("nav_btn_Playlists", |s| s.text_color(hover_color))
                                     .child(
                                         flex_row()
                                             .gap(px(variables.padding_8))
                                             .child(
                                                 icon(icons::PLAYLIST)
                                                     .text_color(default_color)
-                                                    .group_hover_style("nav_btn_Playlists", |s| {
+                                                    .group_hover("nav_btn_Playlists", |s| {
                                                         s.text_color(hover_color)
                                                     }),
                                             )

@@ -120,11 +120,11 @@ impl HomeView {
     fn handle_wheel(
         &mut self,
         section: Section,
-        event: &ScrollWheelEvent,
+        event: &ScrollEvent,
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        if !event.modifiers.secondary() {
+        if !event.modifiers.secondary(cx) {
             return;
         }
         cx.stop_propagation();
@@ -365,7 +365,7 @@ impl Render for HomeView {
         let recently_played = flex_col()
             .id("recently-played-section")
             .w_full()
-            .on_scroll_wheel(cx.listener(|this, event, window, cx| {
+            .on_scroll(cx.listener(|this, event, window, cx| {
                 this.handle_wheel(Section::Played, event, window, cx);
             }))
             .child(
@@ -410,7 +410,7 @@ impl Render for HomeView {
         let recently_added = flex_col()
             .id("recently-added-section")
             .w_full()
-            .on_scroll_wheel(cx.listener(|this, event, window, cx| {
+            .on_scroll(cx.listener(|this, event, window, cx| {
                 this.handle_wheel(Section::Added, event, window, cx);
             }))
             .child(

@@ -11,8 +11,8 @@ categories = ["multimedia::audio"]
 
 [dependencies]
 vleer-core = { path = "../crates/vleer-core", features = ["gpui"] }
-gpui-ce = { workspace = true }
-gpui_ce_platform = { workspace = true }
+gpui = { workspace = true }
+gpui_platform = { workspace = true }
 anyhow = { workspace = true }
 dirs = { workspace = true }
 tracing = { workspace = true }

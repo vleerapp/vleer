@@ -401,7 +401,7 @@ impl Render for AlbumView {
                                 .bg_color(variables.accent)
                                 .color(variables.background)
                                 .hover_color(variables.background)
-                                .hover_style(|s| s.bg(variables.accent_hover))
+                                .hover(|s| s.bg(variables.accent_hover))
                                 .on_click(move |_event, _window, cx| {
                                     play_album_now(album_id_play.clone(), cx);
                                 }),
@@ -451,7 +451,7 @@ impl Render for AlbumView {
                             .when_some(artist_id, |this, artist_id| {
                                 let artist_id_menu = artist_id.clone();
                                 this.cursor_pointer()
-                                    .hover_style(|s| s.text_color(variables.text_hover).underline())
+                                    .hover(|s| s.text_color(variables.text_hover).underline())
                                     .on_click(move |_event, window, cx| {
                                         open_artist(artist_id.clone(), window, cx);
                                     })

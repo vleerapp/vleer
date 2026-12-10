@@ -433,7 +433,7 @@ fn syllable(text: String, sweep: Option<(f32, f32)>, variables: &Variables) -> A
     let Some((progress, opacity)) = sweep else {
         return base.child(text).into_any_element();
     };
-    let color = rgb_to_hsla(variables.text);
+    let color = Hsla::from(variables.text);
     let engaged = ((opacity - NEXT_OPACITY) / (1.0 - NEXT_OPACITY)).clamp(0.0, 1.0);
     let dim = color.opacity(opacity * (1.0 - (1.0 - WORD_DIM) * engaged));
     let lit = color.opacity(opacity);
@@ -558,7 +558,7 @@ fn gap_row(progress: f32, opacity: f32, variables: &Variables) -> Div {
             div()
                 .size(px(DOT_SIZE))
                 .rounded_full()
-                .bg(rgb_to_hsla(variables.text).opacity(opacity * (0.25 + 0.75 * lit)))
+                .bg(Hsla::from(variables.text).opacity(opacity * (0.25 + 0.75 * lit)))
         }))
 }
 
@@ -709,9 +709,9 @@ fn synced_rows(
             div()
                 .id(("lyric-line", i))
                 .cursor_pointer()
-                .text_color(rgb_to_hsla(variables.text).opacity(opacity))
+                .text_color(Hsla::from(variables.text).opacity(opacity))
                 .when(hovered.is_some(), |this| {
-                    this.hover_style(|s| s.text_color(variables.text))
+                    this.hover(|s| s.text_color(variables.text))
                 })
                 .on_hover(cx.listener(move |this, over: &bool, _window, cx| {
                     if *over && this.hovered != Some(i) {
@@ -734,7 +734,7 @@ fn synced_rows(
 }
 
 fn edge_fade(top: bool, strength: f32, variables: &Variables) -> Div {
-    let solid = rgb_to_hsla(variables.background);
+    let solid = Hsla::from(variables.background);
     let clear = solid.opacity(0.0);
     let fade = div()
         .absolute()
@@ -854,7 +854,7 @@ impl Render for LyricsPane {
                     .items_stretch()
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll)
-                    .on_scroll_wheel(cx.listener(|this, _event, _window, _cx| this.detach()))
+                    .on_scroll(cx.listener(|this, _event, _window, _cx| this.detach()))
                     .px(px(variables.padding_16))
                     .pt(px(variables.padding_16))
                     .pb(px(variables.padding_16))

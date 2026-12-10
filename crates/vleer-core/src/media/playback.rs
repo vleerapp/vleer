@@ -1466,6 +1466,7 @@ impl State {
             self.paused = true;
             sh.report_state(PlaybackState::Paused);
         }
+        sh.notify(BackgroundUiEvent::QueueChanged);
     }
 
     fn next(&mut self, sh: &Arc<Shared>) {

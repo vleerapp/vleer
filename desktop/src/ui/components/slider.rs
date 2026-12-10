@@ -55,14 +55,6 @@ impl Styled for Slider {
     }
 }
 
-impl IntoElement for Slider {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 impl Element for Slider {
     type RequestLayoutState = ();
 
@@ -247,23 +239,23 @@ impl Slider {
                 } else {
                     fill_color
                 };
-                window.paint_quad(
-                    PaintQuad::new(Bounds {
+                window.paint_quad(fill(
+                    Bounds {
                         origin: Point { x, y: line_y },
                         size: Size {
                             width: dash_width,
                             height: line_height,
                         },
-                    })
-                    .background(color),
-                );
+                    },
+                    color,
+                ));
             }
 
             x = x + dash_size + gap_size;
         }
 
-        window.paint_quad(
-            PaintQuad::new(Bounds {
+        window.paint_quad(fill(
+            Bounds {
                 origin: Point {
                     x: thumb_x,
                     y: thumb_y,
@@ -272,9 +264,9 @@ impl Slider {
                     width: thumb_width,
                     height: thumb_height,
                 },
-            })
-            .background(thumb_color),
-        );
+            },
+            thumb_color,
+        ));
     }
 
     fn paint_vertical(
@@ -316,22 +308,22 @@ impl Slider {
                 } else {
                     fill_color
                 };
-                window.paint_quad(
-                    PaintQuad::new(Bounds {
+                window.paint_quad(fill(
+                    Bounds {
                         origin: Point { x: line_x, y },
                         size: Size {
                             width: line_width,
                             height: dash_height,
                         },
-                    })
-                    .background(color),
-                );
+                    },
+                    color,
+                ));
             }
             y = y + dash_size + gap_size;
         }
 
-        window.paint_quad(
-            PaintQuad::new(Bounds {
+        window.paint_quad(fill(
+            Bounds {
                 origin: Point {
                     x: thumb_x,
                     y: thumb_y,
@@ -340,9 +332,9 @@ impl Slider {
                     width: thumb_width,
                     height: thumb_height,
                 },
-            })
-            .background(thumb_color),
-        );
+            },
+            thumb_color,
+        ));
     }
 }
 

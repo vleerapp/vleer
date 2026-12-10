@@ -10,10 +10,10 @@ license.workspace = true
 
 [features]
 default = []
-gpui = ["dep:gpui-ce"]
+gpui = ["dep:gpui"]
 
 [dependencies]
-gpui-ce = { workspace = true, optional = true }
+gpui = { workspace = true, optional = true }
 anyhow = { workspace = true }
 dirs = { workspace = true }
 tracing = { workspace = true }
@@ -31,7 +31,6 @@ url = { workspace = true }
 rust-embed = { workspace = true }
 lofty = { workspace = true }
 rayon = { workspace = true }
-walkdir = { workspace = true }
 notify = { workspace = true }
 notify-debouncer-full = { workspace = true }
 image = { workspace = true }
@@ -57,3 +56,4 @@ libc = "0.2.191"
 
 [dev-dependencies]
 tracing-subscriber = { workspace = true }
+walkdir = { workspace = true }
