@@ -34,12 +34,11 @@ struct PlayerOverlay: View {
     @Environment(Engine.self) private var engine
     @State private var progress: CGFloat = 0
     @State private var drag: CGFloat = 0
-    @State private var bigCover = CGRect.zero
     @State private var closing = false
     @State private var queueFloat: QueueFloat?
 
-    private let openSpring = Animation.spring(response: 0.3, dampingFraction: 0.9)
-    private let closeSpring = Animation.spring(response: 0.32, dampingFraction: 0.94)
+    private let openSpring = Animation.spring(response: 0.46, dampingFraction: 0.88)
+    private let closeSpring = Animation.spring(response: 0.4, dampingFraction: 0.92)
     private let openRadius: CGFloat = 55
 
     private static var safeInsets: UIEdgeInsets {
@@ -76,17 +75,19 @@ struct PlayerOverlay: View {
             let radius = lerp(bar.height / 2, openRadius, p)
             let bottomRadius = radius
             let shape = UnevenRoundedRectangle(topLeadingRadius: radius, bottomLeadingRadius: bottomRadius, bottomTrailingRadius: bottomRadius, topTrailingRadius: radius, style: .continuous)
-            let solid = ramp(p, from: 0, to: 0.5)
-            let content = ramp(p, from: 0.55, to: 1)
-            let mini = 1 - ramp(p, from: 0, to: 0.3)
-            let bigFrame = bigCover == .zero
-                ? CGRect(x: Theme.playerMargin, y: insets.top + 56, width: size.width - Theme.playerMargin * 2, height: size.width - Theme.playerMargin * 2)
-                : bigCover.offsetBy(dx: 0, dy: drag)
+            let solid = ramp(p, from: 0, to: 0.12)
+            let mini = 1 - ramp(p, from: 0, to: 0.16)
+            let content = ramp(p, from: 0.3, to: 0.75)
+            let coverTop = insets.top + Theme.gapSmall + 24 + Theme.playerMargin
+            let big = size.width - Theme.playerMargin * 2
+            let target = engine.playerQueueMode
+                ? CGRect(x: Theme.playerMargin, y: coverTop, width: Theme.rowArt, height: Theme.rowArt)
+                : CGRect(x: Theme.playerMargin, y: coverTop, width: big, height: big)
             let cover = CGRect(
-                x: lerp(miniCover.minX, bigFrame.minX, p),
-                y: lerp(miniCover.minY, bigFrame.minY, p),
-                width: lerp(miniCover.width, bigFrame.width, p),
-                height: lerp(miniCover.height, bigFrame.height, p)
+                x: lerp(miniCover.minX, target.minX, p),
+                y: rect.minY + lerp(miniCover.minY - bar.minY, target.minY, p),
+                width: lerp(miniCover.width, target.width, p),
+                height: lerp(miniCover.height, target.height, p)
             )
             ZStack(alignment: .topLeading) {
                 ZStack(alignment: .topLeading) {
@@ -98,9 +99,9 @@ struct PlayerOverlay: View {
                         .frame(width: bar.width, height: bar.height)
                         .opacity(mini)
                     PlayerView(
-                        coverFrame: $bigCover,
                         queueMode: Binding(get: { engine.playerQueueMode }, set: { engine.playerQueueMode = $0 }),
                         queueFloat: $queueFloat,
+                        reveal: 1,
                         onClose: shrinkAway
                     )
                         .padding(.top, insets.top)
@@ -109,6 +110,7 @@ struct PlayerOverlay: View {
                         .coordinateSpace(name: "sheet")
                         .scaleEffect(rect.width / size.width, anchor: .topLeading)
                         .opacity(content)
+                        .allowsHitTesting(p > 0.9)
                     if let queueFloat {
                         FloatingQueueRow(
                             floating: queueFloat,
@@ -131,7 +133,6 @@ struct PlayerOverlay: View {
                     .scaleEffect((engine.player.isPlaying || engine.playerQueueMode) ? 1 : 1 - 0.14 * p)
                     .animation(.bouncy(duration: 0.55, extraBounce: 0.25), value: engine.player.isPlaying)
                     .offset(x: cover.minX, y: cover.minY)
-                    .animation(Theme.ease, value: bigCover)
                     .allowsHitTesting(false)
             }
             .gesture(sheetDrag, including: engine.playerQueueMode ? .subviews : .all)
@@ -187,37 +188,27 @@ struct PlayerOverlay: View {
 
 struct PlayerView: View {
     @Environment(Engine.self) private var engine
-    @Binding var coverFrame: CGRect
     @Binding var queueMode: Bool
     @Binding var queueFloat: QueueFloat?
+    var reveal: CGFloat = 1
     let onClose: () -> Void
     @State private var bigFrame = CGRect.zero
-    @State private var smallFrame = CGRect.zero
     @State private var topHeight: CGFloat?
     @State private var rowHeight: CGFloat = 52
-
-    private func syncCover() {
-        let target = queueMode ? smallFrame : bigFrame
-        if target != .zero {
-            coverFrame = target
-        }
-    }
 
     var body: some View {
         let player = engine.player
         VStack(alignment: .leading, spacing: 0) {
             grabber
+                .stage(reveal, 0.3, 0.6)
 
             ZStack(alignment: .topLeading) {
                 VStack(alignment: .leading, spacing: 0) {
                     Color.clear
                         .aspectRatio(1, contentMode: .fit)
                         .frame(maxWidth: .infinity)
-                        .onGeometryChange(for: CGRect.self) { proxy in
-                            proxy.frame(in: .named("sheet"))
-                        } action: { frame in
-                            bigFrame = frame
-                            syncCover()
+                        .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
+                            bigFrame = CGRect(origin: .zero, size: size)
                         }
                     Color.clear
                         .frame(height: rowHeight)
@@ -226,15 +217,6 @@ struct PlayerView: View {
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
                     topHeight = height
                 }
-
-                Color.clear
-                    .frame(width: Theme.rowArt, height: Theme.rowArt)
-                    .onGeometryChange(for: CGRect.self) { proxy in
-                        proxy.frame(in: .named("sheet"))
-                    } action: { frame in
-                        smallFrame = frame
-                        syncCover()
-                    }
 
                 QueuePanel(floating: $queueFloat)
                     .padding(.top, Theme.rowArt + Theme.gap)
@@ -247,10 +229,8 @@ struct PlayerView: View {
             }
             .frame(height: topHeight, alignment: .top)
             .mask(Rectangle().padding(.bottom, -Theme.playerMargin))
+            .stage(reveal, 0.35, 0.7)
             .padding(.top, Theme.playerMargin)
-            .onChange(of: queueMode) { _, _ in
-                syncCover()
-            }
 
             if let failure = player.failure {
                 Text(failure)
@@ -262,18 +242,21 @@ struct PlayerView: View {
             }
 
             PlayerProgress()
+                .stage(reveal, 0.45, 0.78)
                 .padding(.top, Theme.playerMargin)
                 .allowsHitTesting(player.current != nil)
 
             Spacer(minLength: Theme.gap)
 
             controls
+                .stage(reveal, 0.5, 0.85)
                 .frame(maxWidth: .infinity)
                 .allowsHitTesting(player.current != nil)
 
             Spacer(minLength: Theme.gap)
 
             volume
+                .stage(reveal, 0.55, 0.9)
 
             Button {
                 withAnimation(Theme.ease) { queueMode.toggle() }
@@ -283,6 +266,7 @@ struct PlayerView: View {
                     .contentShape(Rectangle().inset(by: -12))
             }
             .buttonStyle(.plain)
+            .stage(reveal, 0.6, 0.95)
             .padding(.top, Theme.gap)
         }
         .padding(.horizontal, Theme.playerMargin)
@@ -457,5 +441,24 @@ struct PlayerProgress: View {
             onScrub: { player.scrub(to: $0) },
             onCommit: { player.seek(to: $0) }
         )
+    }
+}
+
+private struct RevealStage: ViewModifier {
+    let reveal: CGFloat
+    let from: CGFloat
+    let to: CGFloat
+
+    func body(content: Content) -> some View {
+        let t = max(0, min(1, (reveal - from) / (to - from)))
+        content
+            .opacity(t)
+            .offset(y: (1 - t) * 28)
+    }
+}
+
+private extension View {
+    func stage(_ reveal: CGFloat, _ from: CGFloat, _ to: CGFloat) -> some View {
+        modifier(RevealStage(reveal: reveal, from: from, to: to))
     }
 }

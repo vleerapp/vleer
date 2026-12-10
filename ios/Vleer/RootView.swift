@@ -16,6 +16,7 @@ struct RootView: View {
             tabs
             if engine.playerMounted {
                 PlayerOverlay()
+                    .transition(.identity)
             }
         }
     }
