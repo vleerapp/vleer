@@ -38,7 +38,8 @@ struct SongCollectionView<Header: View>: View {
         self.keys = keys
         self.sortStoreKey = sortStoreKey
         self.header = header
-        _order = State(initialValue: sortStoreKey.map(SortOrder.stored) ?? SortOrder())
+        let fallback = keys.first.map { SortOrder(key: $0, ascending: $0.startsAscending) } ?? SortOrder()
+        _order = State(initialValue: sortStoreKey.map { SortOrder.stored($0, fallback: fallback) } ?? fallback)
     }
 
     private var displayed: [SongInfo] {

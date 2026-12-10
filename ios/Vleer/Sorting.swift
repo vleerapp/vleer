@@ -45,10 +45,10 @@ struct SortOrder: Hashable {
     var key = SortKey.dateAdded
     var ascending = false
 
-    static func stored(_ name: String) -> SortOrder {
+    static func stored(_ name: String, fallback: SortOrder = SortOrder()) -> SortOrder {
         let defaults = UserDefaults.standard
         guard let raw = defaults.string(forKey: "sort.\(name).key"), let key = SortKey(rawValue: raw) else {
-            return SortOrder()
+            return fallback
         }
         return SortOrder(key: key, ascending: defaults.bool(forKey: "sort.\(name).ascending"))
     }
