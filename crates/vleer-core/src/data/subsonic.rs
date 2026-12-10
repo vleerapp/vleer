@@ -497,6 +497,28 @@ impl Client {
         &self.base
     }
 
+    pub fn stream_url(&self, id: &str, transcode: Option<(&str, u32)>) -> Result<String> {
+        let mut url = url::Url::parse(&format!("{}/rest/stream.view", self.base))
+            .map_err(|e| anyhow!("invalid server address: {e}"))?;
+        {
+            let mut query = url.query_pairs_mut();
+            query
+                .append_pair("v", API_VERSION)
+                .append_pair("c", CLIENT_NAME);
+            for (key, value) in self.credentials() {
+                query.append_pair(key, &value);
+            }
+            query.append_pair("id", id);
+            match transcode {
+                Some((format, bitrate)) => query
+                    .append_pair("format", format)
+                    .append_pair("maxBitRate", &bitrate.to_string()),
+                None => query.append_pair("format", "raw"),
+            };
+        }
+        Ok(url.to_string())
+    }
+
     fn credentials(&self) -> Vec<(&'static str, String)> {
         match self.auth {
             AuthKind::ApiKey => vec![("apiKey", self.secret.clone())],

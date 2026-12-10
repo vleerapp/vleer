@@ -637,6 +637,16 @@ impl Toggleable for Playlist {
 }
 
 #[derive(Debug, Clone)]
+pub struct LibraryEntry {
+    pub kind: String,
+    pub id: Cuid,
+    pub title: String,
+    pub subtitle: Option<String>,
+    pub image_id: Option<String>,
+    pub added: Option<String>,
+}
+
+#[derive(Debug, Clone)]
 pub struct SearchResultRow {
     pub id: Cuid,
     pub name: String,

@@ -515,6 +515,34 @@ pub fn open_remote(
     Err(last)
 }
 
+const UNPLAYABLE_NATIVELY: [&str; 6] = ["opus", "ogg", "oga", "wavpack", "ape", "musepack"];
+
+pub fn stream_url(db: &Database, song_id: &Cuid, setting: &QualitySetting) -> Result<String> {
+    let mut choices = db.remote_choices(song_id)?;
+    if choices.is_empty() {
+        bail!("no server has this song");
+    }
+    choices.sort_by_key(|choice| std::cmp::Reverse(rank(choice)));
+    let choice = choices.swap_remove(0);
+    let client = client_for(db, &choice)?;
+    let quality = quality_for(setting, choice.format.as_deref(), choice.bitrate).or_else(|| {
+        choice
+            .format
+            .as_deref()
+            .filter(|format| UNPLAYABLE_NATIVELY.contains(format))
+            .map(|_| StreamQuality {
+                format: "mp3".to_string(),
+                bitrate: 320,
+            })
+    });
+    client.stream_url(
+        &choice.remote_id,
+        quality
+            .as_ref()
+            .map(|quality| (quality.format.as_str(), quality.bitrate)),
+    )
+}
+
 #[cfg(test)]
 pub(crate) mod testing {
     use std::io::{BufRead, BufReader, Write};

@@ -533,6 +533,16 @@ impl Jobs {
         priority::wake();
     }
 
+    pub fn start_genre_covers(&self, db: &Database) {
+        let ctx = JobContext {
+            db: db.clone(),
+            cancel: Arc::new(AtomicBool::new(false)),
+            ui: self.ui.clone(),
+            executor: self.executor.clone(),
+        };
+        spawn_genre_covers(&ctx);
+    }
+
     pub fn start(&self, db: &Database, reset_metadata: bool) {
         if reset_metadata {
             self.cancel();

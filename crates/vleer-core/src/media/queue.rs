@@ -638,6 +638,36 @@ impl QueueState {
         debug!("Repeat mode: {:?}", self.repeat_mode);
     }
 
+    pub fn peek_next(&self) -> Option<Cuid> {
+        if self.items.is_empty() || self.repeat_mode == RepeatMode::One {
+            return None;
+        }
+        if self.shuffle {
+            let len = self.shuffle_order.len();
+            if len == 0 {
+                return None;
+            }
+            let next_pos = self.shuffle_position.map(|p| p + 1).unwrap_or(0);
+            let pos = match self.repeat_mode {
+                RepeatMode::All => next_pos % len,
+                _ if next_pos < len => next_pos,
+                _ => return None,
+            };
+            return self
+                .shuffle_order
+                .get(pos)
+                .and_then(|index| self.items.get(*index).cloned());
+        }
+        let len = self.items.len();
+        let index = match (self.repeat_mode, self.current_index) {
+            (RepeatMode::All, Some(index)) => (index + 1) % len,
+            (_, Some(index)) if index + 1 < len => index + 1,
+            (_, Some(_)) => return None,
+            (_, None) => 0,
+        };
+        self.items.get(index).cloned()
+    }
+
     pub fn has_next(&self) -> bool {
         if self.items.is_empty() {
             return false;
@@ -764,6 +794,10 @@ impl Queue {
 
     pub fn previous(&self) -> Option<Cuid> {
         self.state.lock().previous()
+    }
+
+    pub fn peek_next(&self) -> Option<Cuid> {
+        self.state.lock().peek_next()
     }
 
     pub fn display_to_items_index(&self, display_idx: usize) -> usize {

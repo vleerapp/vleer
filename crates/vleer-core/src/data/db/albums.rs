@@ -19,6 +19,28 @@ impl Database {
         Ok(row)
     }
 
+    pub fn get_album_details(&self, id: &Cuid) -> Result<(Vec<String>, Option<i32>)> {
+        let conn = self.conn.lock();
+        let genres = conn
+            .prepare_cached(
+                "SELECT g.name FROM genres g
+                 JOIN songs_genres sg ON sg.genre_id = g.id
+                 JOIN songs s ON s.id = sg.song_id
+                 WHERE s.album_id = ?1
+                 GROUP BY g.name ORDER BY COUNT(*) DESC, g.name",
+            )?
+            .query_map(params![id], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let bitrate = conn
+            .prepare_cached(
+                "SELECT CAST(AVG(src.bitrate) AS INTEGER) FROM sources src
+                 JOIN songs s ON s.id = src.local_id
+                 WHERE src.kind = 'song' AND src.bitrate IS NOT NULL AND s.album_id = ?1",
+            )?
+            .query_row(params![id], |row| row.get::<_, Option<i32>>(0))?;
+        Ok((genres, bitrate))
+    }
+
     pub fn get_albums(&self, query: &str, offset: i64, limit: i64) -> Result<Vec<AlbumListItem>> {
         let query = query.trim();
         if query.is_empty() {
