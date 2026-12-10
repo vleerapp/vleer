@@ -28,6 +28,7 @@ final class NativePlayer {
     @ObservationIgnored private var lufs: Float?
     @ObservationIgnored private var prefetched: Prefetched?
     @ObservationIgnored private var currentIsRemote = false
+    @ObservationIgnored private var fallback: (song: SongInfo, url: URL, source: PlaybackSource)?
 
     private struct Prefetched {
         let song: SongInfo
@@ -202,6 +203,7 @@ final class NativePlayer {
     private func activate(item: AVPlayerItem, song: SongInfo, source: PlaybackSource, generation: Int, logging: Bool) {
         lufs = source.lufs
         currentIsRemote = source.isRemote
+        fallback = source.fallbackUrl.flatMap { URL(string: $0) }.map { (song, $0, source) }
         dsp.setNormalization(Self.gain(for: source.lufs), immediately: true)
         dsp.resetState()
 
@@ -242,6 +244,13 @@ final class NativePlayer {
             isLoading = false
             prefetchNext(generation: generation)
         case .failed:
+            if let retry = fallback, retry.song.id == current?.id {
+                fallback = nil
+                discardPrefetch()
+                let direct = PlaybackSource(url: retry.url.absoluteString, fallbackUrl: nil, lufs: retry.source.lufs, isRemote: true)
+                activate(item: AVPlayerItem(url: retry.url), song: retry.song, source: direct, generation: generation, logging: false)
+                return
+            }
             fail(item.error?.localizedDescription ?? "Playback failed")
         default:
             break

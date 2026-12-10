@@ -9,6 +9,7 @@ use vleer_core::data::config::Config;
 use vleer_core::data::db::Database;
 use vleer_core::data::downloads::downloads_dir;
 use vleer_core::data::jobs::Jobs;
+use vleer_core::data::proxy::StreamProxy;
 use vleer_core::data::models::{Album, Artist, Cuid, Playlist, Song};
 use vleer_core::data::sync::{self, ConnectStatus, Login, SyncManager};
 use vleer_core::data::{loudness, streaming};
@@ -51,6 +52,7 @@ pub struct VleerCore {
     executor: Executor,
     jobs: Jobs,
     notifier: BackgroundUiNotifier,
+    proxy: Option<StreamProxy>,
 }
 
 #[uniffi::export]
@@ -84,6 +86,7 @@ impl VleerCore {
         sync::load_server_config(&mut config.clone(), &db);
         let sync = SyncManager::new(executor.clone(), Some(notifier.clone()), db.clone());
 
+        let proxy = StreamProxy::start(db.clone(), config.clone());
         let core = Arc::new(Self {
             db,
             config,
@@ -92,6 +95,7 @@ impl VleerCore {
             executor: executor.clone(),
             jobs: Jobs::new(executor.clone(), Some(notifier.clone())),
             notifier,
+            proxy,
         });
         core.jobs.start(&core.db, false);
         core.start_event_pump(&executor, rx, listener);
@@ -418,20 +422,25 @@ impl VleerCore {
             .downloaded_file(&song_id)?
             .map(|name| downloads_dir().join(name))
             .filter(|path| path.exists());
-        let (url, is_remote) = match local.or(downloaded) {
+        let (url, fallback_url, is_remote) = match local.or(downloaded) {
             Some(path) => (
                 url::Url::from_file_path(&path)
                     .map_err(|_| VleerError::Failed("invalid file path".into()))?
                     .to_string(),
+                None,
                 false,
             ),
-            None => (
-                streaming::stream_url(&self.db, &song_id, &self.config.get().servers.stream)?,
-                true,
-            ),
+            None => {
+                let direct = streaming::stream_url(&self.db, &song_id, &self.config.get().servers.stream)?;
+                match &self.proxy {
+                    Some(proxy) => (proxy.url_for(&song_id.to_string()), Some(direct), true),
+                    None => (direct, None, true),
+                }
+            }
         };
         Ok(PlaybackSource {
             url,
+            fallback_url,
             lufs: song.lufs,
             is_remote,
         })

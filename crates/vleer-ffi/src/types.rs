@@ -177,6 +177,7 @@ impl From<CoreRepeatMode> for RepeatMode {
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct PlaybackSource {
     pub url: String,
+    pub fallback_url: Option<String>,
     pub lufs: Option<f32>,
     pub is_remote: bool,
 }
