@@ -28,6 +28,7 @@ pub struct Line {
     pub text: String,
     pub secondary: Option<String>,
     pub words: Vec<Word>,
+    pub background: Vec<Word>,
     pub end: Option<f32>,
 }
 
@@ -170,6 +171,16 @@ pub fn parse_lrc(text: &str) -> Vec<Line> {
 
     for raw in text.lines() {
         let mut rest = raw.trim();
+        if let Some(voice) = rest
+            .strip_prefix("[bg:")
+            .and_then(|voice| voice.strip_suffix(']'))
+        {
+            if let Some(line) = lines.last_mut() {
+                let words = parse_words(voice, line.at).words;
+                line.background.extend(words);
+            }
+            continue;
+        }
         let mut stamps = Vec::new();
         while let Some(body) = rest.strip_prefix('[') {
             let Some((tag, tail)) = body.split_once(']') else {
@@ -198,6 +209,7 @@ pub fn parse_lrc(text: &str) -> Vec<Line> {
             } else {
                 Vec::new()
             },
+            background: Vec::new(),
             end: if single { timed.end } else { None },
         }));
     }
@@ -206,7 +218,7 @@ pub fn parse_lrc(text: &str) -> Vec<Line> {
     for line in &mut lines {
         line.at = shift(line.at);
         line.end = line.end.map(shift);
-        for word in &mut line.words {
+        for word in line.words.iter_mut().chain(&mut line.background) {
             word.at = shift(word.at);
         }
     }
@@ -227,6 +239,7 @@ pub fn parse_lrc(text: &str) -> Vec<Line> {
                     }
                     None => last.secondary = Some(line.text),
                 }
+                last.background.extend(line.background);
             }
             _ => merged.push(line),
         }
@@ -250,6 +263,7 @@ pub fn parse_lrc(text: &str) -> Vec<Line> {
                 text: String::new(),
                 secondary: None,
                 words: Vec::new(),
+                background: Vec::new(),
                 end: None,
             },
         );
@@ -276,6 +290,7 @@ fn insert_inferred_gaps(lines: Vec<Line>) -> Vec<Line> {
                 text: String::new(),
                 secondary: None,
                 words: Vec::new(),
+                background: Vec::new(),
                 end: None,
             });
         }
@@ -541,6 +556,16 @@ mod tests {
     fn close_lines_get_no_inferred_gap() {
         let lines = parse_lrc("[00:02.00]hello there friend\n[00:09.00]world");
         assert_eq!(lines.len(), 2);
+    }
+
+    #[test]
+    fn a_background_voice_joins_the_line_before_it() {
+        let lines = parse_lrc("[00:01.00]<00:01.00>lead<00:02.00>\n[bg:<00:01.50>echo<00:02.50>]");
+
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].text, "lead");
+        assert_eq!(lines[0].background[0].text, "echo");
+        assert!((lines[0].background[0].at - 1.5).abs() < 0.001);
     }
 
     #[test]
