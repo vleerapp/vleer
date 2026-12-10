@@ -197,7 +197,7 @@ impl Seek for RemoteReader {
     }
 }
 
-fn cache_dir() -> Result<PathBuf> {
+pub(crate) fn cache_dir() -> Result<PathBuf> {
     let dir = crate::paths::cache_dir()
         .context("no cache directory")?
         .join("stream");
@@ -424,6 +424,49 @@ pub fn quality_for(
     })
 }
 
+pub fn native_quality(
+    setting: &QualitySetting,
+    format: Option<&str>,
+    bitrate: Option<i32>,
+) -> Option<StreamQuality> {
+    quality_for(setting, format, bitrate).or_else(|| {
+        format
+            .filter(|format| UNPLAYABLE_NATIVELY.contains(format))
+            .map(|_| StreamQuality {
+                format: "mp3".to_string(),
+                bitrate: 320,
+            })
+    })
+}
+
+pub struct StreamPlan {
+    pub format: Option<String>,
+    pub bitrate: Option<i32>,
+    pub transcoded: bool,
+}
+
+pub fn stream_plan(db: &Database, song_id: &Cuid, setting: &QualitySetting) -> Option<StreamPlan> {
+    let choice = db
+        .remote_choices(song_id)
+        .ok()?
+        .into_iter()
+        .min_by_key(|choice| std::cmp::Reverse(rank(choice)))?;
+    Some(
+        match native_quality(setting, choice.format.as_deref(), choice.bitrate) {
+            Some(quality) => StreamPlan {
+                format: Some(quality.format),
+                bitrate: Some(quality.bitrate as i32),
+                transcoded: true,
+            },
+            None => StreamPlan {
+                format: choice.format,
+                bitrate: choice.bitrate,
+                transcoded: false,
+            },
+        },
+    )
+}
+
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct ClientKey {
     server_id: Cuid,
@@ -515,6 +558,14 @@ pub fn open_remote(
     Err(last)
 }
 
+pub fn proxy_transcodes(db: &Database, song_id: &Cuid, setting: &QualitySetting) -> bool {
+    db.remote_choices(song_id).is_ok_and(|choices| {
+        choices.into_iter().max_by_key(rank).is_some_and(|choice| {
+            native_quality(setting, choice.format.as_deref(), choice.bitrate).is_some()
+        })
+    })
+}
+
 pub fn open_proxy_stream(
     db: &Database,
     song_id: &Cuid,
@@ -530,16 +581,7 @@ pub fn open_proxy_stream(
     for choice in choices {
         let attempt = (|| {
             let client = client_for(db, &choice)?;
-            let quality = quality_for(setting, choice.format.as_deref(), choice.bitrate).or_else(|| {
-                choice
-                    .format
-                    .as_deref()
-                    .filter(|format| UNPLAYABLE_NATIVELY.contains(format))
-                    .map(|_| StreamQuality {
-                        format: "mp3".to_string(),
-                        bitrate: 320,
-                    })
-            });
+            let quality = native_quality(setting, choice.format.as_deref(), choice.bitrate);
             client.stream_open(
                 &choice.remote_id,
                 range,
@@ -556,6 +598,9 @@ pub fn open_proxy_stream(
     Err(last)
 }
 
+#[cfg(target_os = "ios")]
+const UNPLAYABLE_NATIVELY: [&str; 4] = ["vorbis", "wavpack", "ape", "musepack"];
+#[cfg(not(target_os = "ios"))]
 const UNPLAYABLE_NATIVELY: [&str; 6] = ["opus", "ogg", "oga", "wavpack", "ape", "musepack"];
 
 pub fn stream_url(db: &Database, song_id: &Cuid, setting: &QualitySetting) -> Result<String> {
@@ -566,16 +611,7 @@ pub fn stream_url(db: &Database, song_id: &Cuid, setting: &QualitySetting) -> Re
     choices.sort_by_key(|choice| std::cmp::Reverse(rank(choice)));
     let choice = choices.swap_remove(0);
     let client = client_for(db, &choice)?;
-    let quality = quality_for(setting, choice.format.as_deref(), choice.bitrate).or_else(|| {
-        choice
-            .format
-            .as_deref()
-            .filter(|format| UNPLAYABLE_NATIVELY.contains(format))
-            .map(|_| StreamQuality {
-                format: "mp3".to_string(),
-                bitrate: 320,
-            })
-    });
+    let quality = native_quality(setting, choice.format.as_deref(), choice.bitrate);
     client.stream_url(
         &choice.remote_id,
         quality

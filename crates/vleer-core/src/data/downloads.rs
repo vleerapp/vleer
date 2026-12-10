@@ -1,7 +1,7 @@
 use crate::data::config::QualitySetting;
 use crate::data::db::Database;
 use crate::data::models::{Cuid, PendingDownload};
-use crate::data::streaming::{StreamQuality, client_for, quality_for};
+use crate::data::streaming::{StreamQuality, client_for, native_quality, quality_for};
 use crate::data::subsonic::{Client, looks_like_error_body};
 use crate::events::{BackgroundUiEvent, BackgroundUiNotifier};
 
@@ -357,7 +357,12 @@ impl DownloadManager {
         progress: &dyn Fn(u64, u64) -> bool,
     ) -> Result<()> {
         let client = client_for(db, &download.choice)?;
-        let quality = quality_for(
+        let pick = if cfg!(target_os = "ios") {
+            native_quality
+        } else {
+            quality_for
+        };
+        let quality = pick(
             setting,
             download.choice.format.as_deref(),
             download.choice.bitrate,

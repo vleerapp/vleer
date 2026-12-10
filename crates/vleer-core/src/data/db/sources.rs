@@ -1253,6 +1253,34 @@ impl Database {
             .optional()?)
     }
 
+    pub fn local_audio_format(&self, path: &str) -> Result<Option<(Option<String>, Option<i32>)>> {
+        Ok(self
+            .conn
+            .lock()
+            .query_row(
+                "SELECT format, bitrate FROM sources WHERE kind = 'song' AND path = ?1 LIMIT 1",
+                params![path],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?)
+    }
+
+    pub fn downloaded_audio_format(
+        &self,
+        file: &str,
+    ) -> Result<Option<(Option<String>, Option<i32>)>> {
+        Ok(self
+            .conn
+            .lock()
+            .query_row(
+                "SELECT format, COALESCE(download_bitrate, bitrate) FROM sources
+                 WHERE download_file = ?1 LIMIT 1",
+                params![file],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?)
+    }
+
     pub fn referenced_download_files(&self) -> Result<HashSet<String>> {
         let conn = self.conn.lock();
         let mut stmt = conn
