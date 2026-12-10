@@ -103,7 +103,7 @@ impl RenderOnce for Select {
                 variables.element
             })
             .text_color(variables.text)
-            .hover_style(|s| s.bg(variables.element_hover))
+            .hover(|s| s.bg(variables.element_hover))
             .on_mouse_down(MouseButton::Left, move |_event, window, cx| {
                 window.prevent_default();
                 window.focus(&trigger_focus, cx);

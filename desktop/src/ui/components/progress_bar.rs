@@ -56,14 +56,6 @@ impl Styled for ProgressSlider {
     }
 }
 
-impl IntoElement for ProgressSlider {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 impl Element for ProgressSlider {
     type RequestLayoutState = ();
 
@@ -162,7 +154,7 @@ impl Element for ProgressSlider {
                 },
             };
 
-            window.paint_quad(PaintQuad::new(filled_bounds).background(variables.accent));
+            window.paint_quad(fill(filled_bounds, variables.accent));
         }
 
         let is_dragging = *dragging.borrow();
@@ -186,7 +178,7 @@ impl Element for ProgressSlider {
                 },
             };
 
-            window.paint_quad(PaintQuad::new(thumb_bounds).background(variables.text));
+            window.paint_quad(fill(thumb_bounds, variables.text));
         }
 
         let shown_time = if *dragging.borrow() {
@@ -207,20 +199,19 @@ impl Element for ProgressSlider {
                     features: Default::default(),
                     fallbacks: None,
                     weight: FontWeight(500.0),
-                    width: Default::default(),
                     style: Default::default(),
                 },
-                color: rgb_to_hsla(variables.background),
+                color: Hsla::from(variables.background),
                 background_color: None,
-                letter_spacing: None,
                 underline: None,
                 strikethrough: None,
             }];
-            Some(
-                window
-                    .text_system()
-                    .shape_line(time_text.clone().into(), px(14.0), &filled_runs),
-            )
+            Some(window.text_system().shape_line(
+                time_text.clone().into(),
+                px(14.0),
+                &filled_runs,
+                None,
+            ))
         } else {
             None
         };
@@ -233,12 +224,10 @@ impl Element for ProgressSlider {
                     features: Default::default(),
                     fallbacks: None,
                     weight: Default::default(),
-                    width: Default::default(),
                     style: Default::default(),
                 },
-                color: rgb_to_hsla(variables.accent),
+                color: Hsla::from(variables.accent),
                 background_color: None,
-                letter_spacing: None,
                 underline: None,
                 strikethrough: None,
             }];
@@ -246,6 +235,7 @@ impl Element for ProgressSlider {
                 time_text.clone().into(),
                 px(14.0),
                 &unfilled_runs,
+                None,
             ))
         } else {
             None
@@ -278,7 +268,6 @@ impl Element for ProgressSlider {
             window.with_content_mask(
                 Some(ContentMask {
                     bounds: filled_clip,
-                    ..Default::default()
                 }),
                 |window| {
                     filled_layout
@@ -302,7 +291,6 @@ impl Element for ProgressSlider {
             window.with_content_mask(
                 Some(ContentMask {
                     bounds: unfilled_clip,
-                    ..Default::default()
                 }),
                 |window| {
                     unfilled_layout

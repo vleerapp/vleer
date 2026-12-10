@@ -3,7 +3,7 @@ use anyhow::Ok;
 use futures::StreamExt;
 use gpui::prelude::FluentBuilder;
 use gpui::*;
-use gpui_ce_platform::application;
+use gpui_platform::application;
 use std::sync::Arc;
 use std::{collections::HashMap, rc::Rc, time::Duration};
 use tracing::{debug, error};
@@ -396,7 +396,7 @@ impl Render for MainWindow {
 
         let text_styles = element.text_style();
         *text_styles = TextStyleRefinement {
-            color: Some(rgb_to_hsla(variables.text)),
+            color: Some(Hsla::from(variables.text)),
             font_family: Some(SharedString::new("Feature Mono")),
             font_features: Some(FontFeatures(std::sync::Arc::new(vec![
                 ("liga".into(), 0),
@@ -643,7 +643,7 @@ pub fn open_main_window(cx: &mut App) {
 
     let throttle_inactive = cx.global::<Config>().get().appearance.throttle_inactive;
 
-    cx.open_window(
+    let window = cx.open_window(
         WindowOptions {
             titlebar: Some(TitlebarOptions {
                 title: Some(SharedString::new("Vleer")),
@@ -702,8 +702,11 @@ pub fn open_main_window(cx: &mut App) {
                 }
             })
         },
-    )
-    .expect("failed to open main window");
+    );
+    cx.spawn(async move |_| {
+        window.await.expect("failed to open main window");
+    })
+    .detach();
 
     cx.activate(true);
 }

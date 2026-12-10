@@ -6,7 +6,7 @@ use std::{
 
 use gpui::{
     App, Bounds, DispatchPhase, ElementId, Entity, IntoElement, Pixels, Point, RenderOnce,
-    ScrollWheelEvent, Window, point, prelude::*, px,
+    ScrollEvent, Window, point, prelude::*, px,
 };
 
 use rustc_hash::FxHashMap;
@@ -213,9 +213,9 @@ pub fn modifier_wheel_horizontal(
     cx: &mut App,
 ) {
     let motion = window.use_keyed_state(id, cx, |_, _| ScrollMotion::new(scroll.offset()));
-    window.on_mouse_event(move |event: &ScrollWheelEvent, phase, window, cx| {
+    window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
         if phase != DispatchPhase::Capture
-            || !event.modifiers.secondary()
+            || !event.modifiers.secondary(cx)
             || !bounds.contains(&event.position)
         {
             return;
@@ -281,7 +281,7 @@ impl<E: InteractiveElement + IntoElement + 'static> RenderOnce for SmoothScroll<
                     motion.update(cx, |motion, _| motion.stop(scroll.offset()));
                 }
             })
-            .on_scroll_wheel(move |event, window, cx| {
+            .on_scroll(move |event, window, cx| {
                 motion.update(cx, |motion, _| {
                     if event.delta.precise() {
                         motion.stop(scroll.offset());

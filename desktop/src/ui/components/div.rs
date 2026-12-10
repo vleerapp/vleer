@@ -30,23 +30,17 @@ impl MiddleTruncate {
         let run = TextRun {
             len: text.len(),
             font: style.font(),
-            color: rgb_to_hsla(self.color),
+            color: Hsla::from(self.color),
             background_color: None,
-            letter_spacing: None,
             underline: None,
             strikethrough: None,
         };
-        window
-            .text_system()
-            .shape_line(text, style.font_size.to_pixels(window.rem_size()), &[run])
-    }
-}
-
-impl IntoElement for MiddleTruncate {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
+        window.text_system().shape_line(
+            text,
+            style.font_size.to_pixels(window.rem_size()),
+            &[run],
+            None,
+        )
     }
 }
 
@@ -125,24 +119,18 @@ impl Element for MiddleTruncate {
         window: &mut Window,
         cx: &mut App,
     ) {
-        window.with_content_mask(
-            Some(ContentMask {
-                bounds,
-                ..Default::default()
-            }),
-            |window| {
-                let line_height = window.line_height();
-                if let Err(e) = line.paint(
-                    bounds.origin,
-                    line_height,
-                    TextAlign::Left,
-                    None,
-                    window,
-                    cx,
-                ) {
-                    tracing::error!("Failed to paint truncated text: {}", e);
-                }
-            },
-        );
+        window.with_content_mask(Some(ContentMask { bounds }), |window| {
+            let line_height = window.line_height();
+            if let Err(e) = line.paint(
+                bounds.origin,
+                line_height,
+                TextAlign::Left,
+                None,
+                window,
+                cx,
+            ) {
+                tracing::error!("Failed to paint truncated text: {}", e);
+            }
+        });
     }
 }

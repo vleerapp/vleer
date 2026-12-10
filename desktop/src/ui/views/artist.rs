@@ -327,7 +327,7 @@ fn hero(
     buttons: impl IntoElement,
     variables: &Variables,
 ) -> impl IntoElement {
-    let solid = rgb_to_hsla(variables.background);
+    let solid = Hsla::from(variables.background);
     let image = artist.image_id.as_deref();
 
     div()
@@ -443,7 +443,7 @@ impl Render for ArtistView {
                             .bg_color(variables.accent)
                             .color(variables.background)
                             .hover_color(variables.background)
-                            .hover_style(|s| s.bg(variables.accent_hover))
+                            .hover(|s| s.bg(variables.accent_hover))
                             .on_click(move |_event, _window, cx| {
                                 play_artist_now(artist_id_play.clone(), cx);
                             }),

@@ -340,7 +340,7 @@ impl RenderOnce for ScanPathsList {
                                     .id(SharedString::from(format!("relocate-path-{i}")))
                                     .cursor_pointer()
                                     .text_color(variables.text_secondary)
-                                    .hover_style(|s| s.text_color(variables.text))
+                                    .hover(|s| s.text_color(variables.text))
                                     .child("Replace")
                                     .on_click(move |_event, window, cx| {
                                         relocate_scan_path(path.clone(), window, cx);
@@ -1445,7 +1445,7 @@ impl SettingsView {
                 .id(SharedString::from(id))
                 .cursor_pointer()
                 .text_color(variables.text_secondary)
-                .hover_style(|s| s.text_color(variables.text))
+                .hover(|s| s.text_color(variables.text))
                 .child(label)
         };
 
@@ -1548,7 +1548,7 @@ impl SettingsView {
             .p(px(variables.padding_16))
             .bg(variables.element)
             .cursor_pointer()
-            .hover_style(|s| s.bg(variables.element_hover))
+            .hover(|s| s.bg(variables.element_hover))
             .on_click({
                 let view = view.clone();
                 let target = target.clone();

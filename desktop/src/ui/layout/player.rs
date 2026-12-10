@@ -57,9 +57,8 @@ const BEAT_GATE: f32 = 0.08;
 const BEAT_GAIN: f32 = 2.5;
 const BEAT_SUSTAIN_POWER: i32 = 4;
 
-fn with_alpha(mut color: gpui::Rgba, alpha: f32) -> gpui::Rgba {
-    color.alpha = alpha;
-    color
+fn with_alpha(color: gpui::Rgba, alpha: f32) -> gpui::Rgba {
+    color.alpha(alpha)
 }
 
 struct Bars {
@@ -248,22 +247,20 @@ impl Bars {
         for i in 0..count {
             let x = i as f32 * step;
             if self.levels[i] > EPSILON {
-                window.paint_quad(
-                    PaintQuad::new(rect(x, 0.0, bar_w, self.levels[i] * h)).background(color),
-                );
+                window.paint_quad(fill(rect(x, 0.0, bar_w, self.levels[i] * h), color));
             }
             if let Some(cap) = cap
                 && self.holds[i] > EPSILON
             {
-                window.paint_quad(
-                    PaintQuad::new(rect(
+                window.paint_quad(fill(
+                    rect(
                         x,
                         (self.holds[i] * h).min(h - CAP_HEIGHT),
                         bar_w,
                         CAP_HEIGHT,
-                    ))
-                    .background(cap),
-                );
+                    ),
+                    cap,
+                ));
             }
         }
     }
@@ -556,12 +553,11 @@ impl Render for Player {
                                     .whitespace_nowrap()
                                     .text_ellipsis()
                                     .when_some(album_id, |title, album_id| {
-                                        title
-                                            .cursor_pointer()
-                                            .hover_style(|s| s.underline())
-                                            .on_click(move |_event, window, cx| {
+                                        title.cursor_pointer().hover(|s| s.underline()).on_click(
+                                            move |_event, window, cx| {
                                                 open_album(album_id.clone(), window, cx);
-                                            })
+                                            },
+                                        )
                                     })
                                     .child(title),
                             )

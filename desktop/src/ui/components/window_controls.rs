@@ -30,9 +30,9 @@ impl RenderOnce for WindowControls {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let variables = cx.global::<Variables>();
         let supported = window.window_controls();
-        let close_hover: Hsla = rgb_to_hsla(rgba(0xE81120FF));
+        let close_hover: Hsla = Hsla::from(rgba(0xE81120FF));
         let close_active = close_hover.opacity(0.85);
-        let hover_bg = rgb_to_hsla(variables.element_hover);
+        let hover_bg = Hsla::from(variables.element_hover);
         let use_window_control_area = cfg!(target_os = "windows");
 
         let mut controls = flex_row().id("window-controls").h(self.titlebar_height);
@@ -106,8 +106,8 @@ fn window_control_button(
         .justify_center()
         .content_center()
         .text_color(variables.text_secondary)
-        .hover_style(|s| s.bg(hover_bg))
-        .active_style(|s| s.bg(active_bg))
+        .hover(|s| s.bg(hover_bg))
+        .active(|s| s.bg(active_bg))
         .child(icon(icon_path));
 
     if use_window_control_area {

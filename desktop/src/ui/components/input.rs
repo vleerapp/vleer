@@ -1,50 +1,23 @@
 use gpui::{
     App, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, Element, ElementId,
     ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
-    GlobalElementId, IntoElement, KeyBinding, LayoutId, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, NavigationDirection, PaintQuad, Pixels, Point, Render, Rgba,
-    ShapedLine, ShapedTextLayout, SharedString, Style, Subscription, TextRun, UTF16Selection,
-    Window, actions, point, prelude::*, px, relative, rgb_to_hsla, rgba, size,
+    GlobalElementId, Hsla, IntoElement, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, NavigationDirection, PaintQuad, Pixels, Point, Render, Rgba, ShapedLine,
+    SharedString, Style, Subscription, TextRun, UTF16Selection, Window, actions, fill, point,
+    prelude::*, px, relative, rgba, size,
 };
 use std::cell::RefCell;
 use std::ops::Range;
 use std::rc::Rc;
-use std::sync::Arc;
 use std::time::Duration;
 use std::time::Instant;
 use unicode_segmentation::*;
 
 use crate::ui::{
     components::{div::flex_row, icons::icon},
-    hotkeys::{PlayPause, SeekBackward, SeekForward},
+    hotkeys::{PlayPause, SeekBackward, SeekForward, binding},
     variables::Variables,
 };
-
-fn text_layout(line: &ShapedLine) -> ShapedTextLayout {
-    ShapedTextLayout {
-        layout: Arc::clone(&**line),
-        wrap_width: None,
-    }
-}
-
-fn x_for_index(line: &ShapedLine, index: usize) -> Pixels {
-    let line_height = line.ascent + line.descent;
-    text_layout(line)
-        .visual_position_for_byte_index(index.min(line.len()), line_height)
-        .map(|p| p.x)
-        .unwrap_or(if index >= line.len() {
-            line.width
-        } else {
-            px(0.0)
-        })
-}
-
-fn index_for_x(line: &ShapedLine, x: Pixels) -> usize {
-    let line_height = line.ascent + line.descent;
-    text_layout(line)
-        .closest_byte_index_for_pixel_point(point(x, line_height / 2.0), line_height)
-        .unwrap_or_else(|i| i)
-}
 
 const MASK_CHAR: char = '•';
 
@@ -79,40 +52,40 @@ actions!(
 
 pub fn bind_input_keys(cx: &mut App) {
     cx.bind_keys([
-        KeyBinding::new("tab", FocusNext, Some("TextInput")),
-        KeyBinding::new("shift-tab", FocusPrev, Some("TextInput")),
-        KeyBinding::new("backspace", Backspace, None),
-        KeyBinding::new("delete", Delete, None),
-        KeyBinding::new("left", Left, Some("TextInput")),
-        KeyBinding::new("right", Right, Some("TextInput")),
-        KeyBinding::new("shift-left", SelectLeft, None),
-        KeyBinding::new("shift-right", SelectRight, None),
-        KeyBinding::new("home", Home, None),
-        KeyBinding::new("end", End, None),
-        KeyBinding::new("enter", Enter, None),
-        KeyBinding::new("escape", Escape, None),
-        KeyBinding::new("secondary-a", SelectAll, None),
-        KeyBinding::new("secondary-v", Paste, None),
-        KeyBinding::new("secondary-c", Copy, None),
-        KeyBinding::new("secondary-x", Cut, None),
-        KeyBinding::new("secondary-backspace", DeleteToPreviousWord, None),
+        binding("tab", FocusNext, Some("TextInput"), cx),
+        binding("shift-tab", FocusPrev, Some("TextInput"), cx),
+        binding("backspace", Backspace, None, cx),
+        binding("delete", Delete, None, cx),
+        binding("left", Left, Some("TextInput"), cx),
+        binding("right", Right, Some("TextInput"), cx),
+        binding("shift-left", SelectLeft, None, cx),
+        binding("shift-right", SelectRight, None, cx),
+        binding("home", Home, None, cx),
+        binding("end", End, None, cx),
+        binding("enter", Enter, None, cx),
+        binding("escape", Escape, None, cx),
+        binding("secondary-a", SelectAll, None, cx),
+        binding("secondary-v", Paste, None, cx),
+        binding("secondary-c", Copy, None, cx),
+        binding("secondary-x", Cut, None, cx),
+        binding("secondary-backspace", DeleteToPreviousWord, None, cx),
     ]);
 
     #[cfg(target_os = "macos")]
     cx.bind_keys([
-        KeyBinding::new("alt-backspace", DeleteToPreviousWord, None),
-        KeyBinding::new("alt-left", WordLeft, None),
-        KeyBinding::new("alt-right", WordRight, None),
-        KeyBinding::new("alt-shift-left", SelectWordLeft, None),
-        KeyBinding::new("alt-shift-right", SelectWordRight, None),
+        binding("alt-backspace", DeleteToPreviousWord, None, cx),
+        binding("alt-left", WordLeft, None, cx),
+        binding("alt-right", WordRight, None, cx),
+        binding("alt-shift-left", SelectWordLeft, None, cx),
+        binding("alt-shift-right", SelectWordRight, None, cx),
     ]);
 
     #[cfg(not(target_os = "macos"))]
     cx.bind_keys([
-        KeyBinding::new("secondary-left", WordLeft, None),
-        KeyBinding::new("secondary-right", WordRight, None),
-        KeyBinding::new("secondary-shift-left", SelectWordLeft, None),
-        KeyBinding::new("secondary-shift-right", SelectWordRight, None),
+        binding("secondary-left", WordLeft, None, cx),
+        binding("secondary-right", WordRight, None, cx),
+        binding("secondary-shift-left", SelectWordLeft, None, cx),
+        binding("secondary-shift-right", SelectWordRight, None, cx),
     ]);
 }
 
@@ -485,10 +458,9 @@ impl TextInput {
             return self.content.len();
         }
         let x_offset = self.horizontal_text_offset(bounds.size.width, line.width);
-        self.source_index_for_display(index_for_x(
-            line,
-            position.x - bounds.left() + self.scroll_offset - x_offset,
-        ))
+        self.source_index_for_display(
+            line.closest_index_for_x(position.x - bounds.left() + self.scroll_offset - x_offset),
+        )
     }
 
     fn select_to(&mut self, offset: usize, cx: &mut Context<Self>) {
@@ -698,8 +670,8 @@ impl EntityInputHandler for TextInput {
         let start = self.to_display_index(range.start);
         let end = self.to_display_index(range.end);
         Some(Bounds::from_corners(
-            point(origin_x + x_for_index(last_layout, start), bounds.top()),
-            point(origin_x + x_for_index(last_layout, end), bounds.bottom()),
+            point(origin_x + last_layout.x_for_index(start), bounds.top()),
+            point(origin_x + last_layout.x_for_index(end), bounds.bottom()),
         ))
     }
 
@@ -712,11 +684,8 @@ impl EntityInputHandler for TextInput {
         let last_bounds = self.last_bounds.as_ref()?;
         let last_layout = self.last_layout.as_ref()?;
         let x_offset = self.horizontal_text_offset(last_bounds.size.width, last_layout.width);
-        let line_height = last_layout.ascent + last_layout.descent;
         let x = point.x - last_bounds.left() + self.scroll_offset - x_offset;
-        let utf8_index = text_layout(last_layout)
-            .byte_index_for_pixel_point(gpui::point(x, line_height / 2.0), line_height)
-            .ok()?;
+        let utf8_index = last_layout.index_for_x(x)?;
         Some(self.offset_to_utf16(utf8_index))
     }
 }
@@ -828,13 +797,6 @@ struct PrepaintState {
     y_offset: Pixels,
 }
 
-impl IntoElement for TextElement {
-    type Element = Self;
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 impl Element for TextElement {
     type RequestLayoutState = ();
     type PrepaintState = PrepaintState;
@@ -895,9 +857,8 @@ impl Element for TextElement {
         let run = TextRun {
             len: display_text.len(),
             font: style.font(),
-            color: rgb_to_hsla(text_color),
+            color: Hsla::from(text_color),
             background_color: None,
-            letter_spacing: None,
             underline: None,
             strikethrough: None,
         };
@@ -905,13 +866,13 @@ impl Element for TextElement {
         let font_size = style.font_size.to_pixels(window.rem_size());
         let line = window
             .text_system()
-            .shape_line(display_text, font_size, &runs);
+            .shape_line(display_text, font_size, &runs, None);
 
         let line_height = window.line_height();
         let y_offset = (bounds.size.height - line_height) / 2.0;
 
         let mut scroll_offset = input.scroll_offset;
-        let cursor_x = x_for_index(&line, cursor_index);
+        let cursor_x = line.x_for_index(cursor_index);
         let width = bounds.size.width;
         let x_offset = if self.centered {
             ((width - line.width).max(px(0.0))) / 2.0
@@ -936,25 +897,25 @@ impl Element for TextElement {
         let (selection, cursor) = if selected_range.is_empty() {
             (
                 None,
-                Some(
-                    PaintQuad::new(Bounds::new(
+                Some(fill(
+                    Bounds::new(
                         point(bounds.left() + cursor_pos, bounds.top() + y_offset),
                         size(px(1.5), line_height),
-                    ))
-                    .background(variables.text),
-                ),
+                    ),
+                    variables.text,
+                )),
             )
         } else {
-            let start_x = x_for_index(&line, selected_range.start) - scroll_offset + x_offset;
-            let end_x = x_for_index(&line, selected_range.end) - scroll_offset + x_offset;
+            let start_x = line.x_for_index(selected_range.start) - scroll_offset + x_offset;
+            let end_x = line.x_for_index(selected_range.end) - scroll_offset + x_offset;
             (
-                Some(
-                    PaintQuad::new(Bounds::from_corners(
+                Some(fill(
+                    Bounds::from_corners(
                         point(bounds.left() + start_x, bounds.top() + y_offset),
                         point(bounds.left() + end_x, bounds.bottom() - y_offset),
-                    ))
-                    .background(rgba(0xA058FF4F)),
-                ),
+                    ),
+                    rgba(0xA058FF4F),
+                )),
                 None,
             )
         };
@@ -989,45 +950,39 @@ impl Element for TextElement {
             cx,
         );
 
-        window.with_content_mask(
-            Some(ContentMask {
-                bounds,
-                ..Default::default()
-            }),
-            |window| {
-                if self.is_focused
-                    && let Some(selection) = prepaint.selection.take()
-                {
-                    window.paint_quad(selection);
-                }
+        window.with_content_mask(Some(ContentMask { bounds }), |window| {
+            if self.is_focused
+                && let Some(selection) = prepaint.selection.take()
+            {
+                window.paint_quad(selection);
+            }
 
-                if let Some(line) = prepaint.line.as_ref() {
-                    let origin = point(
-                        bounds.left() - prepaint.scroll_offset + prepaint.x_offset,
-                        bounds.top() + prepaint.y_offset,
-                    );
-                    if let Err(e) = line.paint(
-                        origin,
-                        window.line_height(),
-                        gpui::TextAlign::Left,
-                        None,
-                        window,
-                        cx,
-                    ) {
-                        tracing::error!("Failed to paint input line: {}", e);
-                    }
+            if let Some(line) = prepaint.line.as_ref() {
+                let origin = point(
+                    bounds.left() - prepaint.scroll_offset + prepaint.x_offset,
+                    bounds.top() + prepaint.y_offset,
+                );
+                if let Err(e) = line.paint(
+                    origin,
+                    window.line_height(),
+                    gpui::TextAlign::Left,
+                    None,
+                    window,
+                    cx,
+                ) {
+                    tracing::error!("Failed to paint input line: {}", e);
                 }
+            }
 
-                if focus_handle.is_focused(window) {
-                    let elapsed = blink_start.elapsed().as_millis();
-                    let blink_on = (elapsed / 500).is_multiple_of(2);
+            if focus_handle.is_focused(window) {
+                let elapsed = blink_start.elapsed().as_millis();
+                let blink_on = (elapsed / 500).is_multiple_of(2);
 
-                    if blink_on && let Some(cursor) = prepaint.cursor.take() {
-                        window.paint_quad(cursor);
-                    }
+                if blink_on && let Some(cursor) = prepaint.cursor.take() {
+                    window.paint_quad(cursor);
                 }
-            },
-        );
+            }
+        });
 
         let line = prepaint.line.take();
         let scroll_offset = prepaint.scroll_offset;

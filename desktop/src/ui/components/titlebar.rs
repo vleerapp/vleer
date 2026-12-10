@@ -4,7 +4,7 @@ use crate::ui::{
     app::MainWindow,
     components::{
         div::flex_row,
-        icons::{ARROW_LEFT, ARROW_RIGHT, icon},
+        icons::{ARROW_LEFT, ARROW_RIGHT},
         window_controls::WindowControls,
     },
     variables::Variables,
@@ -56,8 +56,11 @@ pub fn history_buttons(cx: &App) -> Div {
     let variables = cx.global::<Variables>();
     let state = *cx.global::<NavState>();
     let button = |id: &'static str, path: &'static str, enabled: bool, forward: bool| {
-        icon(path)
+        svg()
+            .path(path)
             .id(id)
+            .size(px(16.0))
+            .flex_shrink_0()
             .text_color(if enabled {
                 variables.text_secondary
             } else {
@@ -65,7 +68,7 @@ pub fn history_buttons(cx: &App) -> Div {
             })
             .when(enabled, |this| {
                 this.cursor_pointer()
-                    .hover_style(|s| s.text_color(variables.text))
+                    .hover(|s| s.text_color(variables.text))
             })
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(move |_, window, cx| {

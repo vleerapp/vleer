@@ -1,5 +1,7 @@
 use crate::ui::components::context_menu::{LibraryDataChanged, ServersChanged};
-use gpui::{App, BorrowAppContext, Context, KeyBinding, Window, actions};
+use gpui::{
+    Action, App, BorrowAppContext, Context, KeyBinding, KeyBindingContextPredicate, Window, actions,
+};
 use tracing::{debug, error, info};
 
 use crate::{
@@ -19,6 +21,11 @@ actions!(
     [PlayPause, Next, Previous, SeekForward, SeekBackward]
 );
 
+pub fn binding(keys: &str, action: impl Action, context: Option<&str>, cx: &App) -> KeyBinding {
+    let context = context.map(|context| KeyBindingContextPredicate::parse(context).unwrap().into());
+    KeyBinding::load(keys, Box::new(action), context, false, None, cx).unwrap()
+}
+
 pub fn register_actions(cx: &mut App) {
     cx.on_action(quit);
     cx.on_action(reload_config);
@@ -35,33 +42,33 @@ pub fn register_actions(cx: &mut App) {
     cx.on_action(seek_forward);
     cx.on_action(seek_backward);
 
-    cx.bind_keys([KeyBinding::new("secondary-alt-r", ReloadConfig, None)]);
-    cx.bind_keys([KeyBinding::new("secondary-w", Quit, None)]);
-    cx.bind_keys([KeyBinding::new("secondary-q", Quit, None)]);
-    cx.bind_keys([KeyBinding::new("secondary-r", Scan, None)]);
-    cx.bind_keys([KeyBinding::new("secondary-shift-r", ForceScan, None)]);
-    cx.bind_keys([KeyBinding::new("secondary-u", CheckForUpdates, None)]);
+    cx.bind_keys([binding("secondary-alt-r", ReloadConfig, None, cx)]);
+    cx.bind_keys([binding("secondary-w", Quit, None, cx)]);
+    cx.bind_keys([binding("secondary-q", Quit, None, cx)]);
+    cx.bind_keys([binding("secondary-r", Scan, None, cx)]);
+    cx.bind_keys([binding("secondary-shift-r", ForceScan, None, cx)]);
+    cx.bind_keys([binding("secondary-u", CheckForUpdates, None, cx)]);
 
-    cx.bind_keys([KeyBinding::new("right", SeekForward, None)]);
-    cx.bind_keys([KeyBinding::new("left", SeekBackward, None)]);
+    cx.bind_keys([binding("right", SeekForward, None, cx)]);
+    cx.bind_keys([binding("left", SeekBackward, None, cx)]);
 
     let (previous_key, next_key) = if cfg!(target_os = "macos") {
         ("secondary-alt-left", "secondary-alt-right")
     } else {
         ("ctrl-left", "ctrl-right")
     };
-    cx.bind_keys([KeyBinding::new(next_key, Next, None)]);
-    cx.bind_keys([KeyBinding::new(previous_key, Previous, None)]);
+    cx.bind_keys([binding(next_key, Next, None, cx)]);
+    cx.bind_keys([binding(previous_key, Previous, None, cx)]);
 
     let (back_key, forward_key) = if cfg!(target_os = "macos") {
         ("cmd-left", "cmd-right")
     } else {
         ("alt-left", "alt-right")
     };
-    cx.bind_keys([KeyBinding::new(back_key, GoBack, None)]);
-    cx.bind_keys([KeyBinding::new(forward_key, GoForward, None)]);
-    cx.bind_keys([KeyBinding::new("secondary-,", OpenSettings, None)]);
-    cx.bind_keys([KeyBinding::new("space", PlayPause, None)]);
+    cx.bind_keys([binding(back_key, GoBack, None, cx)]);
+    cx.bind_keys([binding(forward_key, GoForward, None, cx)]);
+    cx.bind_keys([binding("secondary-,", OpenSettings, None, cx)]);
+    cx.bind_keys([binding("space", PlayPause, None, cx)]);
 
     debug!("Actions: {:?}", cx.all_action_names());
 }

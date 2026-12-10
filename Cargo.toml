@@ -11,8 +11,8 @@ repository = "https://github.com/vleerapp/vleer"
 license = "AGPL-3.0"
 
 [workspace.dependencies]
-gpui-ce = { git = "https://github.com/gpui-ce/gpui-ce", rev = "b4c6e1186c8e849c162528ec11b4a5b28442da9b", features = ["font-kit", "x11", "wayland", "hot-patching"] }
-gpui_ce_platform = { git = "https://github.com/gpui-ce/gpui-ce", rev = "b4c6e1186c8e849c162528ec11b4a5b28442da9b", features = ["font-kit", "x11", "wayland"] }
+gpui = { git = "https://github.com/vleerapp/gpui", rev = "d63ba22eb38ef4d2e555d375684b380609635f0c", features = ["font-kit", "x11", "wayland"] }
+gpui_platform = { git = "https://github.com/vleerapp/gpui", rev = "d63ba22eb38ef4d2e555d375684b380609635f0c", features = ["font-kit", "x11", "wayland"] }
 anyhow = "1.0.105"
 dirs = "7.0.0"
 tracing = "0.1.44"
@@ -20,7 +20,7 @@ tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 tokio = { version = "1.54.1", features = ["sync"] }
 futures = { version = "0.3.34", features = ["thread-pool"] }
 futures-timer = "3.0.4"
-rusqlite = { version = "0.43.0", features = ["bundled", "jiff"] }
+rusqlite = { version = "0.44.0", features = ["bundled", "jiff"] }
 parking_lot = "0.13.0"
 serde = { version = "1.0.230", features = ["derive"] }
 toml = "1.2.3"
@@ -45,7 +45,7 @@ unicode-segmentation = "1.14.0"
 ureq = { version = "3.6.0", features = ["json"] }
 uuid = { version = "1.29.3", features = ["serde", "v4"] }
 semver = "1.0.28"
-minisign-verify = "0.3.0"
+minisign-verify = "0.3.1"
 spectrum-analyzer = "2.0.0"
 discord-rich-presence = "1.1.0"
 rand = "0.10.5"

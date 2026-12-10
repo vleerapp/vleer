@@ -356,7 +356,7 @@ fn close_to_tray_active(cx: &App) -> bool {
 fn show_window(cx: &mut App) {
     match cx.windows().first().copied() {
         Some(window) => {
-            let _ = window.update(cx, |_, window, _| window.activate());
+            let _ = window.update(cx, |_, window, _| window.activate_window());
             cx.activate(true);
         }
         None => open_main_window(cx),

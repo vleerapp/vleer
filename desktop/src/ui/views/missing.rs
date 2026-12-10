@@ -462,7 +462,7 @@ impl Render for MissingSongsView {
                                                 .px(px(variables.padding_8))
                                                 .cursor_pointer()
                                                 .when(selected, |row| row.bg(variables.element))
-                                                .hover_style(|s| s.bg(variables.element))
+                                                .hover(|s| s.bg(variables.element))
                                                 .on_click(move |_, _, cx| {
                                                     list_view.update(cx, |this, cx| {
                                                         this.toggle(&[file_idx], cx);

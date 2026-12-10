@@ -286,21 +286,14 @@ impl Scrollbar {
         let is_hovered_thumb = state.hovered_on_thumb == Some(axis);
         let is_hovered_bar = state.hovered_axis == Some(axis);
         if is_dragged || is_hovered_thumb {
-            (rgb_to_hsla(hover_thumb), default_track, THUMB_WIDTH)
+            (Hsla::from(hover_thumb), default_track, THUMB_WIDTH)
         } else if resizing || is_hovered_bar || state.is_scrollbar_visible() {
-            (rgb_to_hsla(default_thumb), default_track, THUMB_WIDTH)
+            (Hsla::from(default_thumb), default_track, THUMB_WIDTH)
         } else {
             (default_track, default_track, THUMB_WIDTH)
         }
     }
 }
-impl IntoElement for Scrollbar {
-    type Element = Self;
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 pub struct PrepaintState {
     hitbox: Hitbox,
     scrollbar_state: ScrollbarState,
@@ -356,13 +349,9 @@ impl Element for Scrollbar {
         window: &mut Window,
         cx: &mut App,
     ) -> Self::PrepaintState {
-        let hitbox = window.with_content_mask(
-            Some(ContentMask {
-                bounds,
-                ..Default::default()
-            }),
-            |window| window.insert_hitbox(bounds, HitboxBehavior::Normal),
-        );
+        let hitbox = window.with_content_mask(Some(ContentMask { bounds }), |window| {
+            window.insert_hitbox(bounds, HitboxBehavior::Normal)
+        });
         let state = window
             .use_state(cx, |_, _| ScrollbarState::default())
             .read(cx)
@@ -460,13 +449,9 @@ impl Element for Scrollbar {
                     size: size(thumb_length, thumb_width),
                 }
             };
-            let bar_hitbox = window.with_content_mask(
-                Some(ContentMask {
-                    bounds,
-                    ..Default::default()
-                }),
-                |window| window.insert_hitbox(bounds, HitboxBehavior::Normal),
-            );
+            let bar_hitbox = window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                window.insert_hitbox(bounds, HitboxBehavior::Normal)
+            });
             states.push(AxisPrepaintState {
                 axis,
                 bar_hitbox,
@@ -514,7 +499,6 @@ impl Element for Scrollbar {
         window.with_content_mask(
             Some(ContentMask {
                 bounds: hitbox_bounds,
-                ..Default::default()
             }),
             |window| {
                 for axis_state in &prepaint.states {
@@ -526,17 +510,14 @@ impl Element for Scrollbar {
                     let thumb_size = axis_state.thumb_size;
                     let margin_end = axis_state.margin_end;
                     window.set_cursor_style(CursorStyle::default(), &axis_state.bar_hitbox);
-                    window.paint_layer(hitbox_bounds, |cx| {
-                        cx.paint_quad(PaintQuad::new(bounds).background(axis_state.track_color));
-                        cx.paint_quad(
-                            PaintQuad::new(axis_state.thumb_fill_bounds)
-                                .background(axis_state.thumb_color),
-                        );
+                    window.paint_layer(|cx| {
+                        cx.paint_quad(fill(bounds, axis_state.track_color));
+                        cx.paint_quad(fill(axis_state.thumb_fill_bounds, axis_state.thumb_color));
                     });
                     window.on_mouse_event({
                         let state = state.clone();
                         let scroll_handle = self.scroll_handle.clone();
-                        move |event: &ScrollWheelEvent, phase, _, cx| {
+                        move |event: &ScrollEvent, phase, _, cx| {
                             if phase.bubble()
                                 && hitbox_bounds.contains(&event.position)
                                 && scroll_handle.offset() != state.get().last_scroll_offset
