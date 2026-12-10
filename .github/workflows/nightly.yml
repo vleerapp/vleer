@@ -563,8 +563,106 @@ jobs:
           name: brewmeta-${{ matrix.target }}
           path: ${{ runner.temp }}/brewmeta/meta.json
 
+  build-ios:
+    needs: version
+    runs-on: xcode-27
+
+    env:
+      S3_ENDPOINT: ${{ secrets.S3_ENDPOINT }}
+      S3_ACCESS_KEY_ID: ${{ secrets.S3_ACCESS_KEY_ID }}
+      S3_SECRET_ACCESS_KEY: ${{ secrets.S3_SECRET_ACCESS_KEY }}
+      LASTFM_API_KEY: ${{ secrets.LASTFM_API_KEY }}
+      LASTFM_API_SECRET: ${{ secrets.LASTFM_API_SECRET }}
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Stamp nightly version into Cargo.toml
+        run: |
+          set -euo pipefail
+          sed -i '' 's/^version = ".*"$/version = "${{ needs.version.outputs.full }}"/' Cargo.toml
+          grep -n '^version = ' Cargo.toml
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.0
+          targets: aarch64-apple-ios, aarch64-apple-ios-sim
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ios-${{ runner.os }}
+
+      - name: Install tools
+        run: brew install xcodegen minisign
+
+      - name: Build XCFramework
+        run: ios/scripts/build-xcframework.sh release
+
+      - name: Generate Xcode project
+        working-directory: ios
+        run: xcodegen generate
+
+      - name: Build app without signing
+        run: |
+          set -euo pipefail
+          xcodebuild build \
+            -project ios/Vleer.xcodeproj \
+            -scheme Vleer \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath ios/build \
+            MARKETING_VERSION="${{ needs.version.outputs.base }}" \
+            CURRENT_PROJECT_VERSION="${{ github.run_number }}" \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Package unsigned IPA
+        id: package
+        run: |
+          set -euo pipefail
+          NAME="Vleer-${{ needs.version.outputs.full }}-aarch64.ipa"
+          mkdir -p "$RUNNER_TEMP/ipa/Payload" dist
+          ditto ios/build/Build/Products/Release-iphoneos/Vleer.app "$RUNNER_TEMP/ipa/Payload/Vleer.app"
+          ditto -c -k --keepParent "$RUNNER_TEMP/ipa/Payload" "dist/$NAME"
+          echo "name=$NAME" >> $GITHUB_OUTPUT
+
+      - name: Sign IPA with minisign
+        env:
+          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+        run: |
+          set -euo pipefail
+          printf '%s\n' "$MINISIGN_SECRET_KEY" > minisign.key
+          minisign -SHWm "dist/${{ steps.package.outputs.name }}" -s minisign.key
+          rm -f minisign.key
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v7
+        with:
+          path: dist/${{ steps.package.outputs.name }}
+          archive: false
+
+      - name: Upload IPA signature
+        uses: actions/upload-artifact@v7
+        with:
+          path: dist/${{ steps.package.outputs.name }}.minisig
+          archive: false
+
+      - name: Upload to S3
+        if: ${{ !inputs.skip_release }}
+        run: |
+          set -euo pipefail
+          for f in dist/*; do
+            name=$(basename "$f")
+            echo "uploading $name"
+            curl --silent --show-error --fail-with-body \
+              --aws-sigv4 "aws:amz:${S3_REGION}:s3" \
+              --user "${S3_ACCESS_KEY_ID}:${S3_SECRET_ACCESS_KEY}" \
+              --upload-file "$f" \
+              "${S3_ENDPOINT}/nightly/${name}"
+          done
+
   publish:
-    needs: [version, build, changelog]
+    needs: [version, build, build-ios, changelog]
     if: ${{ !inputs.skip_release }}
     runs-on: ubuntu-24.04
     env:
