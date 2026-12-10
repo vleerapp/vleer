@@ -1,0 +1,56 @@
+import SwiftUI
+import VleerKit
+
+struct GenresView: View {
+    @Environment(Engine.self) private var engine
+    @State private var genres: [GenreInfo] = []
+    @State private var shown: [GenreInfo] = []
+    @State private var ranks: [String: Int] = [:]
+    @State private var order = SortOrder.stored("genres")
+    @State private var query = ""
+
+    private var visible: [GenreInfo] {
+        let text = query.trimmingCharacters(in: .whitespaces)
+        guard !text.isEmpty else { return shown }
+        return shown.filter { $0.name.localizedCaseInsensitiveContains(text) }
+    }
+
+    var body: some View {
+        SearchableScroll(
+            query: $query,
+            prompt: "Search genres",
+            letters: order.letters(visible),
+            descending: !order.ascending
+        ) {
+            RootTitle(title: "Genres")
+                .padding(.horizontal, Theme.margin)
+                .padding(.vertical, Theme.gapSmall)
+        } content: {
+            ForEach(Array(order.groups(visible).enumerated()), id: \.offset) { section, group in
+                if let letter = group.letter {
+                    LetterHeader(letter: letter, top: section == 0 ? Theme.gapSmall : Theme.margin + 4)
+                }
+                LazyVGrid(columns: Theme.gridColumns, spacing: Theme.gap) {
+                    ForEach(group.items, id: \.index) { entry in
+                        NavigationLink(value: entry.item) {
+                            MediaCard(imageId: entry.item.imageId, title: entry.item.name, subtitle: "\(entry.item.songCount) songs")
+                        }
+                        .buttonStyle(.plain)
+                        .menu(.genre(entry.item))
+                    }
+                }
+                .padding(.horizontal, Theme.margin)
+                .padding(.top, Theme.gapSmall)
+            }
+        }
+        .screenBackground()
+        .pageTitle("Genres")
+        .sortMenu($order, keys: [.dateAdded, .name], storeKey: "genres")
+        .sortedTask(genres, order: order, ranks: ranks, into: $shown)
+        .task(id: engine.libraryVersion + engine.coversVersion) {
+            let core = engine.core
+            genres = (try? await Task.detached { try core.genres(query: "") }.value) ?? []
+            ranks = await engine.addedRanks()
+        }
+    }
+}

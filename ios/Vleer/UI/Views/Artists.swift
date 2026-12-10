@@ -1,0 +1,57 @@
+import SwiftUI
+import VleerKit
+
+struct ArtistsView: View {
+    @Environment(Engine.self) private var engine
+    @State private var artists: [ArtistInfo] = []
+    @State private var shown: [ArtistInfo] = []
+    @State private var ranks: [String: Int] = [:]
+    @State private var order = SortOrder.stored("artists")
+    @State private var query = ""
+
+    private var visible: [ArtistInfo] {
+        let text = query.trimmingCharacters(in: .whitespaces)
+        guard !text.isEmpty else { return shown }
+        return shown.filter { $0.name.localizedCaseInsensitiveContains(text) }
+    }
+
+    var body: some View {
+        SearchableScroll(
+            query: $query,
+            prompt: "Search artists",
+            letters: order.letters(visible),
+            descending: !order.ascending
+        ) {
+            RootTitle(title: "Artists")
+                .padding(.horizontal, Theme.margin)
+                .padding(.vertical, Theme.gapSmall)
+        } content: {
+
+            ForEach(Array(order.groups(visible).enumerated()), id: \.offset) { section, group in
+                if let letter = group.letter {
+                    LetterHeader(letter: letter, top: section == 0 ? Theme.gapSmall : Theme.margin + 4)
+                } else if section == 0 {
+                    Color.clear.frame(height: 4)
+                }
+                ForEach(group.items, id: \.index) { entry in
+                    NavigationLink(value: entry.item) {
+                        NavigationRow(imageId: entry.item.imageId, showsArt: true, title: entry.item.name, circular: true)
+                            .padding(.horizontal, Theme.margin)
+                            .padding(.vertical, 4)
+                    }
+                    .buttonStyle(.plain)
+                    .menu(.artist(entry.item))
+                }
+            }
+        }
+        .screenBackground()
+        .pageTitle("Artists")
+        .sortMenu($order, keys: [.dateAdded, .name], storeKey: "artists")
+        .sortedTask(artists, order: order, ranks: ranks, into: $shown)
+        .task(id: engine.libraryVersion) {
+            let core = engine.core
+            artists = (try? await Task.detached { try core.artists(query: "", offset: 0, limit: 20000) }.value) ?? []
+            ranks = await engine.addedRanks()
+        }
+    }
+}

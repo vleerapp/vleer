@@ -1,0 +1,317 @@
+import CoreGraphics
+import Foundation
+import Observation
+import SwiftUI
+import VleerKit
+
+enum PlayerPanel {
+    case cover
+    case queue
+    case lyrics
+}
+
+@MainActor
+@Observable
+final class Engine {
+    let core: VleerCore
+    let player: NativePlayer
+    let volume = SystemVolume()
+    let folders = LocalFolders()
+    private(set) var libraryVersion = 0
+    private(set) var homeVersion = 0
+    private(set) var coversVersion = 0
+    private(set) var serversVersion = 0
+    private(set) var queueVersion = 0
+    private(set) var downloadsVersion = 0
+    private(set) var pendingDownloads: Set<String> = []
+    private(set) var currentDownload: String?
+    private(set) var downloadRatio: Double = 0
+    private(set) var servers: [ServerInfo] = []
+    private(set) var serverStates: [String: ServerState] = [:]
+    private(set) var downloadUsage: DownloadUsage?
+    @ObservationIgnored private var refreshingServers = false
+    @ObservationIgnored private var downloadTracker: Task<Void, Never>?
+    private(set) var appearance: AppearanceInfo
+    private(set) var playerSession = 0
+    var playlistPrompt: PlaylistPrompt?
+    var coverPlaylist: String?
+    var pickingCover = false
+    private(set) var searchFocusRequest = 0
+    private(set) var shuffleOn = false
+    private(set) var repeatMode = RepeatMode.off
+    var playerMounted = false
+    var accessoryHidden = false
+    var playerPanel = PlayerPanel.cover
+    var sheetDragging = false
+    @ObservationIgnored var panelFrame = CGRect.zero
+    @ObservationIgnored var queueAtTop = true
+    @ObservationIgnored var lyricsAtTop = true
+    var miniBarFrame = CGRect.zero
+    var miniCoverFrame = CGRect.zero
+    var miniInline = false
+    var selectedTab = AppTab.home
+    var paths: [AppTab: NavigationPath] = [:]
+
+    private let relay = EventRelay()
+    @ObservationIgnored private var rankCache: (version: Int, ranks: [String: Int])?
+    @ObservationIgnored private var dateCache: (version: Int, dates: [String: String])?
+
+    init() throws {
+        AudioSession.activate()
+        let directories = AppDirectories.standard()
+        let core = try VleerCore(
+            dataDir: directories.data.path,
+            configDir: directories.config.path,
+            cacheDir: directories.cache.path,
+            listener: relay
+        )
+        self.core = core
+        self.appearance = core.appearance()
+        self.player = NativePlayer(core: core)
+        relay.engine = self
+        refreshModes()
+        AudioSession.observeInterruptions(player: player)
+        Self.excludeFromBackup(directories.data.appendingPathComponent("downloads", isDirectory: true))
+        folders.restore(core: core)
+        core.rescan()
+        BackgroundDownloads.shared.register(core: core)
+        trackDownloads()
+        Task {
+            await refreshServers()
+            await refreshDownloadUsage()
+        }
+    }
+
+    func refreshServers() async {
+        guard !refreshingServers else { return }
+        refreshingServers = true
+        defer { refreshingServers = false }
+        let core = core
+        let result = await Task.detached { () -> ([ServerInfo], [String: ServerState])? in
+            guard let list = try? core.servers() else { return nil }
+            var states: [String: ServerState] = [:]
+            for server in list {
+                states[server.id] = (try? core.serverState(serverId: server.id)) ?? nil
+            }
+            return (list, states)
+        }.value
+        guard let (list, states) = result else { return }
+        if list != servers {
+            servers = list
+        }
+        if states != serverStates {
+            serverStates = states
+        }
+    }
+
+    func refreshDownloadUsage() async {
+        let core = core
+        let usage = await Task.detached { core.downloadUsage() }.value
+        if usage != downloadUsage {
+            downloadUsage = usage
+        }
+    }
+
+    private static func excludeFromBackup(_ url: URL) {
+        var url = url
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? url.setResourceValues(values)
+    }
+
+    func enterForeground() {
+        core.rescan()
+        core.resumeDownloads()
+        trackDownloads()
+    }
+
+    func download(_ kind: ItemKind, _ id: String) {
+        core.download(kind: kind, id: id)
+        trackDownloads()
+    }
+
+    func removeDownload(_ kind: ItemKind, _ id: String) {
+        core.removeDownload(kind: kind, id: id)
+        trackDownloads()
+    }
+
+    func downloadSongs(_ ids: [String]) {
+        core.downloadSongs(songIds: ids)
+        trackDownloads()
+    }
+
+    func removeSongDownloads(_ ids: [String]) {
+        core.removeSongDownloads(songIds: ids)
+        Task {
+            try? await Task.sleep(for: .milliseconds(300))
+            trackDownloads()
+            downloadsVersion += 1
+        }
+    }
+
+    func trackDownloads() {
+        guard downloadTracker == nil else { return }
+        let core = core
+        downloadTracker = Task {
+            while !Task.isCancelled {
+                let activity = await Task.detached { core.downloadActivity() }.value
+                let pending = Set(activity.pending)
+                if pending != pendingDownloads {
+                    pendingDownloads = pending
+                    downloadsVersion += 1
+                }
+                if activity.current != currentDownload {
+                    currentDownload = activity.current
+                }
+                if Double(activity.ratio) != downloadRatio {
+                    downloadRatio = Double(activity.ratio)
+                }
+                if pending.isEmpty { break }
+                BackgroundDownloads.shared.submit()
+                try? await Task.sleep(for: .milliseconds(250))
+            }
+            downloadTracker = nil
+        }
+    }
+
+    func openPlayer() {
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            accessoryHidden = true
+        }
+        playerSession += 1
+        playerMounted = true
+    }
+
+    func setAppearance(_ change: (inout AppearanceInfo) -> Void) {
+        change(&appearance)
+        core.setAppearance(appearance: appearance)
+    }
+
+    func handle(_ event: CoreEvent) {
+        switch event {
+        case .libraryChanged: libraryVersion += 1
+        case .homeChanged: homeVersion += 1
+        case .coversChanged: coversVersion += 1
+        case .serversChanged: serversVersion += 1
+        case .queueChanged:
+            queueVersion += 1
+            refreshModes()
+            player.queueChanged()
+        case .loudnessChanged: player.normalizationChanged()
+        case .downloadsChanged:
+            downloadsVersion += 1
+            trackDownloads()
+        }
+    }
+
+    func play(_ songs: [SongInfo], startingAt index: Int) {
+        player.start(core.queueSet(songIds: songs.map(\.id), startIndex: UInt32(index)))
+    }
+
+    func shuffle(_ songs: [SongInfo]) {
+        player.start(core.queueSetShuffled(songIds: songs.map(\.id)))
+    }
+
+    func addedRanks() async -> [String: Int] {
+        let version = libraryVersion
+        if let cache = rankCache, cache.version == version {
+            return cache.ranks
+        }
+        let core = core
+        let ranks = await Task.detached { () -> [String: Int] in
+            let entries = (try? core.libraryRecent(limit: 1_000_000)) ?? []
+            var map = [String: Int](minimumCapacity: entries.count)
+            for (index, entry) in entries.enumerated() {
+                map[entry.id] = index
+            }
+            return map
+        }.value
+        rankCache = (version, ranks)
+        return ranks
+    }
+
+    func songDates() async -> [String: String] {
+        let version = libraryVersion
+        if let cache = dateCache, cache.version == version {
+            return cache.dates
+        }
+        let core = core
+        let dates = await Task.detached { () -> [String: String] in
+            let entries = (try? core.songDates()) ?? []
+            return Dictionary(entries.map { ($0.id, $0.date) }, uniquingKeysWith: { first, _ in first })
+        }.value
+        dateCache = (version, dates)
+        return dates
+    }
+
+    func playLibrary(shuffled: Bool, order: SongOrder = .default) {
+        let core = core
+        Task {
+            let songs = (try? await Task.detached {
+                try core.songs(query: nil, order: order, ascending: true, offset: 0, limit: 20000)
+            }.value) ?? []
+            if shuffled {
+                shuffle(songs)
+            } else {
+                play(songs, startingAt: 0)
+            }
+        }
+    }
+
+    func pathBinding(_ tab: AppTab) -> Binding<NavigationPath> {
+        Binding(
+            get: { self.paths[tab] ?? NavigationPath() },
+            set: { self.paths[tab] = $0 }
+        )
+    }
+
+    func push<Value: Hashable>(_ value: Value) {
+        var path = paths[selectedTab] ?? NavigationPath()
+        path.append(value)
+        paths[selectedTab] = path
+    }
+
+    func pop() {
+        guard var path = paths[selectedTab], !path.isEmpty else { return }
+        path.removeLast()
+        paths[selectedTab] = path
+    }
+
+    func requestSearchFocus() {
+        searchFocusRequest += 1
+    }
+
+    func toggleShuffle() {
+        core.setShuffle(shuffle: !shuffleOn)
+    }
+
+    func cycleRepeat() {
+        core.cycleRepeat()
+    }
+
+    private func refreshModes() {
+        let modes = core.queueModes()
+        shuffleOn = modes.shuffle
+        repeatMode = modes.repeat
+    }
+
+    func playNext(_ songs: [SongInfo]) {
+        core.queueSongsNext(songIds: songs.map(\.id))
+    }
+
+    func addToQueue(_ songs: [SongInfo]) {
+        core.queueSongsLast(songIds: songs.map(\.id))
+    }
+}
+
+final class EventRelay: CoreListener, @unchecked Sendable {
+    weak var engine: Engine?
+
+    func onEvent(event: CoreEvent) {
+        Task { @MainActor [weak self] in
+            self?.engine?.handle(event)
+        }
+    }
+}
