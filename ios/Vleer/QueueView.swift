@@ -6,6 +6,12 @@ struct QueueItem: Identifiable {
     let song: SongInfo
 }
 
+@MainActor
+enum QueueCache {
+    static var items: [QueueItem] = []
+    static var currentIndex: Int?
+}
+
 struct QueueFloat {
     let song: SongInfo
     let frame: CGRect
@@ -13,9 +19,30 @@ struct QueueFloat {
     var settling = false
 }
 
+struct SnapToCurrent: ScrollTargetBehavior {
+    var lower: CGFloat?
+
+    func updateTarget(_ target: inout ScrollTarget, context: TargetContext) {
+        guard let lower else { return }
+        let maxOffset = max(0, context.contentSize.height - context.containerSize.height)
+        let limit = min(lower, maxOffset)
+        if target.rect.minY < limit {
+            target.rect.origin.y = limit
+        }
+    }
+}
+
 struct QueuePanel: View {
     @Environment(Engine.self) private var engine
     @Binding var floating: QueueFloat?
+
+    init(floating: Binding<QueueFloat?>) {
+        _floating = floating
+        let cached = QueueCache.items
+        _items = State(initialValue: cached)
+        _currentID = State(initialValue: QueueCache.currentIndex.flatMap { cached.indices.contains($0) ? cached[$0].id : nil })
+        _position = State(initialValue: ScrollPosition(y: CGFloat(QueueCache.currentIndex ?? 0) * 52))
+    }
     @State private var items: [QueueItem] = []
     @State private var currentID: UUID?
     @State private var dragID: UUID?
@@ -40,6 +67,21 @@ struct QueuePanel: View {
     private let spacing: CGFloat = 8
     private let edge: CGFloat = 16
     private var pitch: CGFloat { rowHeight + spacing }
+    private var currentIndex: Int? {
+        currentID.flatMap { id in items.firstIndex { $0.id == id } }
+    }
+
+    private func scrollToCurrent(animated: Bool) {
+        guard dragID == nil else { return }
+        let target = CGFloat(currentIndex ?? 0) * pitch
+        if animated {
+            withAnimation(.smooth(duration: 0.4)) {
+                position.scrollTo(y: target)
+            }
+        } else {
+            position.scrollTo(y: target)
+        }
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -69,6 +111,17 @@ struct QueuePanel: View {
                 }
                 .scrollPosition($position)
                 .scrollDisabled(dragID != nil)
+                .scrollTargetBehavior(SnapToCurrent(lower: dragID == nil ? CGFloat(currentIndex ?? 0) * pitch : nil))
+                .onChange(of: currentIndex) { old, new in
+                    if new != nil {
+                        scrollToCurrent(animated: old != nil)
+                    }
+                }
+                .onChange(of: engine.playerQueueMode) { _, open in
+                    if open {
+                        scrollToCurrent(animated: false)
+                    }
+                }
                 .simultaneousGesture(reorder)
                 .onChange(of: touching) { _, value in
                     if !value, dragID != nil {
@@ -100,9 +153,19 @@ struct QueuePanel: View {
             let core = engine.core
             guard let snapshot = try? await Task.detached { try core.queueState() }.value else { return }
             guard dragID == nil else { return }
-            items = snapshot.items.map { QueueItem(song: $0) }
+            let first = items.isEmpty
+            let fresh = snapshot.items
+            if items.map(\.song.id) != fresh.map(\.id) {
+                items = fresh.map { QueueItem(song: $0) }
+            }
             currentID = snapshot.currentIndex.flatMap { index in
                 items.indices.contains(Int(index)) ? items[Int(index)].id : nil
+            }
+            QueueCache.items = items
+            QueueCache.currentIndex = snapshot.currentIndex.map { Int($0) }
+            if first {
+                try? await Task.sleep(for: .milliseconds(80))
+                scrollToCurrent(animated: false)
             }
         }
     }
