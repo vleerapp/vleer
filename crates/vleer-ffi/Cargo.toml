@@ -1,0 +1,29 @@
+[package]
+name = "vleer-ffi"
+description = "Swift and Kotlin bindings for vleer-core."
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+homepage.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[lib]
+name = "vleer_ffi"
+crate-type = ["staticlib", "cdylib", "lib"]
+
+[features]
+cli = ["uniffi/cli"]
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "uniffi-bindgen.rs"
+required-features = ["cli"]
+
+[dependencies]
+vleer-core = { path = "../vleer-core" }
+uniffi = { workspace = true }
+anyhow = { workspace = true }
+futures = { workspace = true }
+parking_lot = { workspace = true }
+url = { workspace = true }
