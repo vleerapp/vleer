@@ -44,6 +44,8 @@ targets:
           - FeatureMono-Bold.ttf
         NSLocalNetworkUsageDescription: Vleer connects to music servers on your local network.
         ITSAppUsesNonExemptEncryption: false
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: app.vleerapp.vleer
