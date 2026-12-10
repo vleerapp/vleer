@@ -1,6 +1,8 @@
 use std::sync::Arc;
 
-use vleer_ffi::{ConnectState, CoreEvent, CoreListener, RepeatMode, SongOrder, VleerCore};
+use vleer_ffi::{
+    ConnectState, CoreEvent, CoreListener, ItemKind, QualityKind, RepeatMode, SongOrder, VleerCore,
+};
 
 struct Quiet;
 
@@ -36,4 +38,37 @@ fn starts_with_an_empty_library_and_queue() {
     assert!(queue.items.is_empty());
     assert!(!queue.shuffle);
     assert_eq!(queue.repeat, RepeatMode::Off);
+
+    let playlist = core.create_playlist("  Mix ".to_string()).unwrap();
+    assert_eq!(playlist.name, "Mix");
+    core.rename_playlist(playlist.id.clone(), "Other".to_string())
+        .unwrap();
+    assert_eq!(
+        core.playlist_info(playlist.id.clone())
+            .unwrap()
+            .unwrap()
+            .name,
+        "Other"
+    );
+    assert!(
+        core.download_menu(ItemKind::Playlist, playlist.id)
+            .download
+            .is_none()
+    );
+
+    let mut appearance = core.appearance();
+    appearance.fft_size = 2048;
+    appearance.peak_caps = true;
+    core.set_appearance(appearance);
+    assert_eq!(core.appearance().fft_size, 2048);
+    assert!(core.appearance().peak_caps);
+
+    let mut quality = core.quality(QualityKind::Stream);
+    assert_eq!(quality.format, "original");
+    quality.format = "mp3".to_string();
+    core.set_quality(QualityKind::Stream, quality);
+    assert_eq!(core.quality(QualityKind::Stream).format, "mp3");
+
+    assert_eq!(core.download_usage().count, 0);
+    assert!(core.lyrics("missing".to_string()).is_none());
 }

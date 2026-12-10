@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use futures::StreamExt;
@@ -7,21 +7,27 @@ use futures::channel::mpsc;
 use std::time::{SystemTime, UNIX_EPOCH};
 use vleer_core::data::config::Config;
 use vleer_core::data::db::Database;
-use vleer_core::data::downloads::downloads_dir;
+use vleer_core::data::downloads::{DownloadManager, downloads_dir};
 use vleer_core::data::jobs::Jobs;
-use vleer_core::data::proxy::StreamProxy;
 use vleer_core::data::models::{Album, Artist, Cuid, Playlist, Song};
-use vleer_core::data::sync::{self, ConnectStatus, Login, SyncManager};
+use vleer_core::data::proxy::StreamProxy;
+use vleer_core::data::scanner::Scanner;
+use vleer_core::data::sync::{self, SyncManager};
+use vleer_core::data::telemetry::Telemetry;
 use vleer_core::data::{loudness, streaming};
 use vleer_core::events::{BackgroundUiEvent, BackgroundUiNotifier};
 use vleer_core::executor::Executor;
 use vleer_core::media::queue::Queue;
 use vleer_core::paths;
+use vleer_core::services::lastfm::{LastfmClient, LastfmScrobbler};
+use vleer_core::services::listenbrainz::ListenbrainzClient;
+use vleer_core::services::lrclib::LrclibClient;
 
 use crate::error::VleerError;
+use crate::playback::{Probe, SharedReport};
 use crate::types::*;
 
-type Result<T> = std::result::Result<T, VleerError>;
+pub(crate) type Result<T> = std::result::Result<T, VleerError>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 #[allow(clippy::enum_variant_names)]
@@ -32,6 +38,7 @@ pub enum CoreEvent {
     ServersChanged,
     QueueChanged,
     LoudnessChanged,
+    DownloadsChanged,
 }
 
 #[uniffi::export(with_foreign)]
@@ -39,19 +46,26 @@ pub trait CoreListener: Send + Sync {
     fn on_event(&self, event: CoreEvent);
 }
 
-fn ids(raw: Vec<String>) -> Vec<Cuid> {
+pub(crate) fn ids(raw: Vec<String>) -> Vec<Cuid> {
     raw.into_iter().map(Cuid::from).collect()
 }
 
 #[derive(uniffi::Object)]
 pub struct VleerCore {
-    db: Database,
-    config: Config,
-    queue: Queue,
-    sync: SyncManager,
-    executor: Executor,
-    jobs: Jobs,
-    notifier: BackgroundUiNotifier,
+    pub(crate) db: Database,
+    pub(crate) config: Config,
+    pub(crate) queue: Queue,
+    pub(crate) sync: SyncManager,
+    pub(crate) executor: Executor,
+    pub(crate) jobs: Jobs,
+    pub(crate) notifier: BackgroundUiNotifier,
+    pub(crate) downloads: DownloadManager,
+    pub(crate) scanner: Scanner,
+    pub(crate) telemetry: Telemetry,
+    pub(crate) lrclib: LrclibClient,
+    pub(crate) lastfm: LastfmClient,
+    pub(crate) listenbrainz: ListenbrainzClient,
+    pub(crate) report: SharedReport,
     proxy: Option<StreamProxy>,
 }
 
@@ -77,6 +91,7 @@ impl VleerCore {
 
         let db = Database::new(&data_dir.join("library.db"))?;
         let config = Config::load(&config_dir)?;
+        crate::library::drop_default_folder(&config);
         let executor = Executor::new();
         let (tx, rx) = mpsc::unbounded();
         let notifier = BackgroundUiNotifier::new(tx);
@@ -87,6 +102,28 @@ impl VleerCore {
         let sync = SyncManager::new(executor.clone(), Some(notifier.clone()), db.clone());
 
         let proxy = StreamProxy::start(db.clone(), config.clone());
+        let downloads = DownloadManager::new(
+            executor.clone(),
+            Some(notifier.clone()),
+            db.clone(),
+            config.get().servers.download.clone(),
+        );
+        let scanner = Scanner::from_config(&config, executor.clone(), Some(notifier.clone()));
+        let telemetry = Telemetry::new(executor.clone(), data_dir.clone());
+        let lastfm = LastfmClient::new();
+        let listenbrainz = ListenbrainzClient::new();
+        let report = SharedReport::default();
+        LastfmScrobbler::start(
+            executor.clone(),
+            db.clone(),
+            config.clone(),
+            Probe(report.clone()),
+            lastfm.clone(),
+            listenbrainz.clone(),
+        );
+        if telemetry.version_changed() {
+            telemetry.submit(&db, &config);
+        }
         let core = Arc::new(Self {
             db,
             config,
@@ -95,6 +132,13 @@ impl VleerCore {
             executor: executor.clone(),
             jobs: Jobs::new(executor.clone(), Some(notifier.clone())),
             notifier,
+            downloads,
+            scanner,
+            telemetry,
+            lrclib: LrclibClient::new(),
+            lastfm,
+            listenbrainz,
+            report,
             proxy,
         });
         core.jobs.start(&core.db, false);
@@ -422,6 +466,7 @@ impl VleerCore {
             .downloaded_file(&song_id)?
             .map(|name| downloads_dir().join(name))
             .filter(|path| path.exists());
+        let info = self.audio_info(&song_id, local.as_deref(), downloaded.as_deref());
         let (url, fallback_url, is_remote) = match local.or(downloaded) {
             Some(path) => (
                 url::Url::from_file_path(&path)
@@ -431,7 +476,8 @@ impl VleerCore {
                 false,
             ),
             None => {
-                let direct = streaming::stream_url(&self.db, &song_id, &self.config.get().servers.stream)?;
+                let direct =
+                    streaming::stream_url(&self.db, &song_id, &self.config.get().servers.stream)?;
                 match &self.proxy {
                     Some(proxy) => (proxy.url_for(&song_id.to_string()), Some(direct), true),
                     None => (direct, None, true),
@@ -443,6 +489,7 @@ impl VleerCore {
             fallback_url,
             lufs: song.lufs,
             is_remote,
+            info,
         })
     }
 
@@ -638,51 +685,10 @@ impl VleerCore {
             eq.q_values = q_values;
         });
     }
-
-    pub fn servers(&self) -> Result<Vec<ServerInfo>> {
-        Ok(self.db.get_servers()?.into_iter().map(Into::into).collect())
-    }
-
-    pub fn add_server(&self, name: String, url: String, username: String, password: String) {
-        self.sync.save_server(
-            self.db.clone(),
-            None,
-            Login {
-                name,
-                url,
-                username,
-                password,
-                api_key: String::new(),
-                allow_plain_password: false,
-            },
-        );
-    }
-
-    pub fn connect_state(&self) -> ConnectState {
-        match self.sync.connect_status().1 {
-            ConnectStatus::Idle => ConnectState::Idle,
-            ConnectStatus::Connecting => ConnectState::Connecting,
-            ConnectStatus::Connected { .. } => ConnectState::Connected,
-            ConnectStatus::Failed(message) => ConnectState::Failed { message },
-        }
-    }
-
-    pub fn reset_connect_state(&self) {
-        self.sync.reset_connect_status();
-    }
-
-    pub fn remove_server(&self, server_id: String) {
-        self.sync
-            .remove_server(self.db.clone(), Cuid::from(server_id));
-    }
-
-    pub fn sync_all(&self) {
-        self.sync.sync_all(self.db.clone(), true);
-    }
 }
 
 impl VleerCore {
-    fn song(&self, id: Cuid) -> Option<SongInfo> {
+    pub(crate) fn song(&self, id: Cuid) -> Option<SongInfo> {
         self.db
             .get_song(&id)
             .ok()
@@ -690,7 +696,55 @@ impl VleerCore {
             .map(|song| SongInfo::from_song(song, None))
     }
 
-    fn queue_changed(&self) {
+    fn audio_info(
+        &self,
+        song_id: &Cuid,
+        local: Option<&Path>,
+        downloaded: Option<&Path>,
+    ) -> AudioInfo {
+        if let Some(path) = local {
+            let (format, bitrate) = self
+                .db
+                .local_audio_format(&path.to_string_lossy())
+                .ok()
+                .flatten()
+                .unwrap_or_default();
+            return AudioInfo {
+                origin: AudioOrigin::Local,
+                format,
+                bitrate,
+                transcoded: false,
+            };
+        }
+        if let Some(path) = downloaded {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            let (source, bitrate) = self
+                .db
+                .downloaded_audio_format(&name)
+                .ok()
+                .flatten()
+                .unwrap_or_default();
+            let stored = path
+                .extension()
+                .map(|extension| extension.to_string_lossy().into_owned())
+                .filter(|extension| !matches!(extension.as_str(), "m4a" | "ogg" | "audio"));
+            return AudioInfo {
+                origin: AudioOrigin::Downloaded,
+                format: stored.or(source),
+                bitrate,
+                transcoded: false,
+            };
+        }
+        let plan = streaming::stream_plan(&self.db, song_id, &self.config.get().servers.stream);
+        AudioInfo {
+            origin: AudioOrigin::Streaming,
+            transcoded: plan.as_ref().is_some_and(|plan| plan.transcoded),
+            bitrate: plan.as_ref().and_then(|plan| plan.bitrate),
+            format: plan.and_then(|plan| plan.format),
+        }
+    }
+
+    pub(crate) fn queue_changed(&self) {
         self.notifier.notify(BackgroundUiEvent::QueueChanged);
     }
 
@@ -747,7 +801,7 @@ impl VleerCore {
                             queue.replace_songs(&change.remapped, &change.deleted);
                             &[CoreEvent::QueueChanged, CoreEvent::LibraryChanged]
                         }
-                        BackgroundUiEvent::DownloadFinished => &[],
+                        BackgroundUiEvent::DownloadFinished => &[CoreEvent::DownloadsChanged],
                         BackgroundUiEvent::LoudnessChanged => &[CoreEvent::LoudnessChanged],
                     };
                     for event in forward {

@@ -7706,6 +7706,7 @@ name = "vleer-ffi"
 version = "0.3.0"
 dependencies = [
  "anyhow",
+ "dirs 7.0.0",
  "futures",
  "parking_lot 0.13.0",
  "uniffi",

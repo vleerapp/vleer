@@ -174,12 +174,28 @@ impl From<CoreRepeatMode> for RepeatMode {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum AudioOrigin {
+    Local,
+    Downloaded,
+    Streaming,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct AudioInfo {
+    pub origin: AudioOrigin,
+    pub format: Option<String>,
+    pub bitrate: Option<i32>,
+    pub transcoded: bool,
+}
+
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct PlaybackSource {
     pub url: String,
     pub fallback_url: Option<String>,
     pub lufs: Option<f32>,
     pub is_remote: bool,
+    pub info: AudioInfo,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -228,6 +244,8 @@ pub struct ServerInfo {
     pub username: Option<String>,
     pub song_count: i64,
     pub last_synced: Option<String>,
+    pub auth: String,
+    pub scrobbles: bool,
 }
 
 impl From<Server> for ServerInfo {
@@ -239,6 +257,8 @@ impl From<Server> for ServerInfo {
             username: server.username,
             song_count: server.song_count,
             last_synced: server.last_synced,
+            auth: server.auth,
+            scrobbles: server.scrobbles,
         }
     }
 }

@@ -27,3 +27,4 @@ anyhow = { workspace = true }
 futures = { workspace = true }
 parking_lot = { workspace = true }
 url = { workspace = true }
+dirs = { workspace = true }
