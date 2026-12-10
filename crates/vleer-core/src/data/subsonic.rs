@@ -236,6 +236,38 @@ fn positive(value: &Value, key: &str) -> Option<i32> {
         .and_then(|n| i32::try_from(n).ok())
 }
 
+fn clock(ms: i64) -> String {
+    format!(
+        "{:02}:{:02}.{:02}",
+        ms / 60_000,
+        (ms / 1000) % 60,
+        (ms % 1000) / 10
+    )
+}
+
+fn word_stamped(cue_line: &Value) -> Option<String> {
+    let full = cue_line.get("value")?.as_str()?;
+    let cues = list(cue_line, "cue");
+    let offset = |cue: &Value| number(cue, "byteStart").and_then(|n| usize::try_from(n).ok());
+    let mut out = String::new();
+    for (i, cue) in cues.iter().enumerate() {
+        let from = if i == 0 { 0 } else { offset(cue)? };
+        let to = match cues.get(i + 1) {
+            Some(next) => offset(next)?,
+            None => full.len(),
+        };
+        out.push_str(&format!(
+            "<{}>{}",
+            clock(number(cue, "start")?),
+            full.get(from..to)?
+        ));
+    }
+    if let Some(end) = cues.last().and_then(|cue| number(cue, "end")) {
+        out.push_str(&format!("<{}>", clock(end)));
+    }
+    (!out.is_empty()).then_some(out)
+}
+
 fn list<'a>(value: &'a Value, key: &str) -> &'a [Value] {
     value
         .get(key)
@@ -717,22 +749,37 @@ impl Client {
         artist: &str,
     ) -> Result<Option<(String, bool)>> {
         if self.info.supports("songLyrics")
-            && let Ok(reply) = self.call("getLyricsBySongId", &[("id", remote_id)])
+            && let Ok(reply) = self.call(
+                "getLyricsBySongId",
+                &[("id", remote_id), ("enhanced", "true")],
+            )
             && let entries = list(&reply["lyricsList"], "structuredLyrics")
             && let Some(lyrics) = entries
                 .iter()
+                .filter(|entry| {
+                    !matches!(
+                        entry.get("kind").and_then(Value::as_str),
+                        Some("translation" | "pronunciation")
+                    )
+                })
                 .find(|entry| {
                     entry.get("synced").and_then(Value::as_bool) == Some(true)
                         && !list(entry, "line").is_empty()
                 })
                 .or_else(|| entries.first())
         {
+            let cue_lines = list(lyrics, "cueLine");
             let lines: Vec<(Option<i64>, String)> = list(lyrics, "line")
                 .iter()
-                .map(|line| {
+                .enumerate()
+                .map(|(index, line)| {
+                    let timed = cue_lines
+                        .iter()
+                        .find(|cue_line| number(cue_line, "index") == i64::try_from(index).ok())
+                        .and_then(word_stamped);
                     (
                         number(line, "start"),
-                        text(line, "value").unwrap_or_default(),
+                        timed.unwrap_or_else(|| text(line, "value").unwrap_or_default()),
                     )
                 })
                 .collect();
@@ -745,12 +792,7 @@ impl Client {
                 let content = lines
                     .iter()
                     .map(|(start, value)| match (synced, start) {
-                        (true, Some(ms)) => format!(
-                            "[{:02}:{:02}.{:02}]{value}",
-                            ms / 60_000,
-                            (ms / 1000) % 60,
-                            (ms % 1000) / 10
-                        ),
+                        (true, Some(ms)) => format!("[{}]{value}", clock(*ms)),
                         _ => value.clone(),
                     })
                     .collect::<Vec<_>>()
@@ -1461,6 +1503,28 @@ mod tests {
         assert_eq!(
             classic.song_lyrics("x", "t", "a").unwrap().unwrap(),
             ("classic text".to_string(), false)
+        );
+    }
+
+    #[test]
+    fn word_cues_become_word_stamped_lrc() {
+        let server = MockServer::start(|endpoint, query| match endpoint {
+            "getOpenSubsonicExtensions" => ok(
+                r#""openSubsonic":true,"openSubsonicExtensions":[{"name":"songLyrics","versions":[1,2]}]"#,
+            ),
+            "ping" => ok(r#""openSubsonic":true"#),
+            "getLyricsBySongId" if param(query, "enhanced") == Some("true") => ok(
+                r#""lyricsList":{"structuredLyrics":[{"kind":"main","synced":true,"line":[{"start":1000,"value":"hello world"}],"cueLine":[{"index":0,"start":1000,"value":"hello world","cue":[{"start":1000,"end":1400,"value":"hel","byteStart":0,"byteEnd":2},{"start":1400,"end":1800,"value":"lo","byteStart":3,"byteEnd":4},{"start":1800,"end":2200,"value":"world","byteStart":6,"byteEnd":10}]}]}]}"#,
+            ),
+            _ => failed(70),
+        });
+        let client = Client::connect(&server.url, AuthKind::Token, "me", "pw").unwrap();
+
+        let (content, synced) = client.song_lyrics("x", "t", "a").unwrap().unwrap();
+        assert!(synced);
+        assert_eq!(
+            content,
+            "[00:01.00]<00:01.00>hel<00:01.40>lo <00:01.80>world<00:02.20>"
         );
     }
 
