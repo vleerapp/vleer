@@ -6,6 +6,8 @@ final class TapContext {
     var interleaved = false
     var channelCount = 2
     var isFloat32 = true
+    var integerBits = 0
+    var integerScale: Float = 1
     var capacity = 0
     let table = UnsafeMutablePointer<UnsafeMutablePointer<Float>>.allocate(capacity: AudioDSP.maxChannels)
     var planes: [UnsafeMutablePointer<Float>] = []
@@ -21,6 +23,72 @@ final class TapContext {
         capacity = max(frames, 1)
         planes = (0..<min(channels, AudioDSP.maxChannels)).map { _ in
             UnsafeMutablePointer<Float>.allocate(capacity: capacity)
+        }
+    }
+
+    var canProcess: Bool {
+        isFloat32 || integerBits == 16 || integerBits == 32
+    }
+
+    func processInteger(_ buffers: UnsafeMutableAudioBufferListPointer, frames: Int) {
+        if integerBits == 16 {
+            convert(Int16.self, buffers, frames: frames)
+        } else if integerBits == 32 {
+            convert(Int32.self, buffers, frames: frames)
+        }
+    }
+
+    private func convert<T: FixedWidthInteger & SignedInteger>(
+        _ type: T.Type,
+        _ buffers: UnsafeMutableAudioBufferListPointer,
+        frames: Int
+    ) {
+        let inverse = 1 / integerScale
+        let peak = integerScale - 1
+        if interleaved {
+            guard let first = buffers.first, let data = first.mData else { return }
+            let channels = min(max(Int(first.mNumberChannels), 1), planes.count)
+            let samples = data.assumingMemoryBound(to: T.self)
+            let stride = Int(first.mNumberChannels)
+            for channel in 0..<channels {
+                let plane = planes[channel]
+                for frame in 0..<frames {
+                    plane[frame] = Float(samples[frame * stride + channel]) * inverse
+                }
+                table[channel] = plane
+            }
+            dsp.process(channels: table, channelCount: channels, frames: frames)
+            for channel in 0..<channels {
+                let plane = planes[channel]
+                for frame in 0..<frames {
+                    samples[frame * stride + channel] = T(max(-1, min(1, plane[frame])) * peak)
+                }
+            }
+        } else {
+            var used = 0
+            for buffer in buffers where used < planes.count {
+                if buffer.mData != nil {
+                    let plane = planes[used]
+                    let samples = buffer.mData!.assumingMemoryBound(to: T.self)
+                    for frame in 0..<frames {
+                        plane[frame] = Float(samples[frame]) * inverse
+                    }
+                    table[used] = plane
+                    used += 1
+                }
+            }
+            dsp.process(channels: table, channelCount: used, frames: frames)
+            used = 0
+            for buffer in buffers where used < planes.count {
+                if buffer.mData != nil {
+                    let plane = planes[used]
+                    let samples = buffer.mData!.assumingMemoryBound(to: T.self)
+                    for frame in 0..<frames {
+                        samples[frame] = T(max(-1, min(1, plane[frame])) * peak)
+                    }
+                    used += 1
+                }
+            }
         }
     }
 
@@ -61,17 +129,26 @@ enum AudioTap {
                 context.interleaved = description.mFormatFlags & kAudioFormatFlagIsNonInterleaved == 0
                 context.channelCount = Int(description.mChannelsPerFrame)
                 context.isFloat32 = description.mFormatFlags & kAudioFormatFlagIsFloat != 0 && description.mBitsPerChannel == 32
+                let isInteger = description.mFormatFlags & kAudioFormatFlagIsSignedInteger != 0
+                    && description.mFormatFlags & kAudioFormatFlagIsFloat == 0
+                context.integerBits = isInteger ? Int(description.mBitsPerChannel) : 0
+                let fraction = Int((description.mFormatFlags & kLinearPCMFormatFlagsSampleFractionMask) >> UInt32(kLinearPCMFormatFlagsSampleFractionShift))
+                context.integerScale = fraction > 0 ? Float(1 << fraction) : Float(UInt64(1) << UInt64(max(description.mBitsPerChannel, 1) - 1))
                 context.allocate(frames: Int(maxFrames), channels: context.channelCount)
-                context.dsp.prepare(sampleRate: description.mSampleRate, isFloat32: context.isFloat32)
+                context.dsp.prepare(sampleRate: description.mSampleRate, isFloat32: context.canProcess)
             },
             unprepare: { _ in },
             process: { tap, frames, _, bufferList, framesOut, flagsOut in
                 let status = MTAudioProcessingTapGetSourceAudio(tap, frames, bufferList, flagsOut, nil, framesOut)
                 guard status == noErr else { return }
                 let context = Unmanaged<TapContext>.fromOpaque(MTAudioProcessingTapGetStorage(tap)).takeUnretainedValue()
-                guard context.isFloat32 else { return }
+                guard context.canProcess else { return }
                 let buffers = UnsafeMutableAudioBufferListPointer(bufferList)
                 let count = min(Int(framesOut.pointee), context.capacity)
+                if !context.isFloat32 {
+                    context.processInteger(buffers, frames: count)
+                    return
+                }
                 if context.interleaved {
                     guard let first = buffers.first, let data = first.mData else { return }
                     let channels = min(max(Int(first.mNumberChannels), 1), context.planes.count)
