@@ -887,9 +887,9 @@ dependencies = [
 
 [[package]]
 name = "cc"
-version = "1.13.0"
+version = "1.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "53b4e5299ae8fd0d9e848f3efafd5b4feed729b8c731df9d62375cb1efdc3f4e"
+checksum = "e2c83b047f9bcb5587644e37662f4d130495e397921920a78a9f7508bb9f9fc9"
 dependencies = [
  "find-msvc-tools",
  "jobserver",
@@ -1059,9 +1059,9 @@ dependencies = [
 
 [[package]]
 name = "cookie"
-version = "0.18.3"
+version = "0.18.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d55f2d6c30eeec7d5c6f98bd4395d4abb1895629eab97ee6522d340623615f8a"
+checksum = "6d1051564d50bd034562c2205b1757823903e6bdf5f9cc4b0bb1d3d757889010"
 dependencies = [
  "percent-encoding",
  "time",
@@ -1200,7 +1200,7 @@ dependencies = [
 [[package]]
 name = "cpal"
 version = "0.19.0"
-source = "git+https://github.com/RustAudio/cpal#da644608468206d669b80bdfc99f88b3f85fa730"
+source = "git+https://github.com/RustAudio/cpal#878d4a7f20bd4e12508815edf16d9de888a11bdb"
 dependencies = [
  "alsa",
  "block2 0.6.2",
@@ -1773,6 +1773,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "fearless_simd"
+version = "1.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6a7107516a8be9a4ffe92495f3dbfe04348be0ad18f17c67a1d846511f99e599"
+
+[[package]]
 name = "field-offset"
 version = "0.3.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1803,10 +1809,47 @@ dependencies = [
 ]
 
 [[package]]
-name = "find-msvc-tools"
-version = "0.1.17"
+name = "filtra"
+version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f35b0b9b788e7109a8eb0607f5c8a13495edee3ef8e246f60f0664a7cd25b277"
+checksum = "f4fe2f96c3e8a70b25d12e19aee14e2680d8a8655e568debdc42803873014adc"
+dependencies = [
+ "filtra_core",
+ "filtra_kernels",
+ "filtra_types",
+]
+
+[[package]]
+name = "filtra_core"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4d882e6081d3977a22432dd752f4b031e0ec36b0dc7b038dd245b48c79b59a85"
+dependencies = [
+ "filtra_types",
+]
+
+[[package]]
+name = "filtra_kernels"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "db6d702fd6fdb7ee6853aa518ede0e9eeb872f3ae0808e461d9f9c0ab2b851dc"
+dependencies = [
+ "fearless_simd",
+ "filtra_core",
+ "filtra_types",
+]
+
+[[package]]
+name = "filtra_types"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "41f1c187a92e1ee39a2e70ca7c569d53302c13ed721cce8deefe834595263d9f"
+
+[[package]]
+name = "find-msvc-tools"
+version = "0.1.18"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4bdf85a5bc8b49a7a104626cda0d7687a65acf630529b5486b88f92a0d1160c1"
 
 [[package]]
 name = "flate2"
@@ -2189,9 +2232,9 @@ dependencies = [
 
 [[package]]
 name = "gimli"
-version = "0.34.0"
+version = "0.34.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1033caf0b349c518623b5396bfb2cf0bddf44f0306d543a250e5743297aafd10"
+checksum = "2b83c778dfa203a4d6e56e6669997027f9ff599f84068cb77b1384f4f2a6628b"
 
 [[package]]
 name = "gio"
@@ -2345,7 +2388,7 @@ dependencies = [
 [[package]]
 name = "gpui"
 version = "0.3.0"
-source = "git+https://github.com/vleerapp/gpui?rev=d63ba22eb38ef4d2e555d375684b380609635f0c#d63ba22eb38ef4d2e555d375684b380609635f0c"
+source = "git+https://github.com/vleerapp/gpui?rev=206f2b909874ab7de000a60146d788893d9423fc#206f2b909874ab7de000a60146d788893d9423fc"
 dependencies = [
  "accesskit",
  "anyhow",
@@ -2357,7 +2400,7 @@ dependencies = [
  "embed-resource",
  "etagere",
  "futures",
- "getrandom 0.3.4",
+ "getrandom 0.4.4",
  "gpui-macros",
  "gpui_http_client",
  "gpui_refineable",
@@ -2366,10 +2409,11 @@ dependencies = [
  "gpui_sum_tree",
  "gpui_util",
  "heapless",
+ "icu_properties",
  "icu_segmenter",
  "image",
  "inventory",
- "itertools 0.14.0",
+ "itertools 0.15.0",
  "jiff",
  "libc",
  "log",
@@ -2378,13 +2422,12 @@ dependencies = [
  "objc2-core-foundation",
  "objc2-core-video",
  "parking",
- "parking_lot 0.12.5",
+ "parking_lot 0.13.0",
  "pin-project",
  "pollster",
  "profiling",
- "rand 0.9.5",
+ "rand 0.10.5",
  "raw-window-handle",
- "regex",
  "resvg",
  "schemars",
  "seahash",
@@ -2392,7 +2435,7 @@ dependencies = [
  "serde_json",
  "slotmap",
  "smallvec",
- "spin 0.10.1",
+ "spin 0.12.3",
  "strum",
  "taffy",
  "thiserror 2.0.21",
@@ -2403,42 +2446,42 @@ dependencies = [
  "usvg",
  "uuid 1.29.3",
  "waker-fn",
- "windows 0.62.2",
+ "windows 0.101.0",
  "zed-scap",
 ]
 
 [[package]]
 name = "gpui-macros"
 version = "0.3.0"
-source = "git+https://github.com/vleerapp/gpui?rev=d63ba22eb38ef4d2e555d375684b380609635f0c#d63ba22eb38ef4d2e555d375684b380609635f0c"
+source = "git+https://github.com/vleerapp/gpui?rev=206f2b909874ab7de000a60146d788893d9423fc#206f2b909874ab7de000a60146d788893d9423fc"
 dependencies = [
  "heck",
  "proc-macro2",
  "quote",
- "syn 2.0.119",
+ "syn 3.0.10",
 ]
 
 [[package]]
 name = "gpui_derive_refineable"
 version = "0.3.0"
-source = "git+https://github.com/vleerapp/gpui?rev=d63ba22eb38ef4d2e555d375684b380609635f0c#d63ba22eb38ef4d2e555d375684b380609635f0c"
+source = "git+https://github.com/vleerapp/gpui?rev=206f2b909874ab7de000a60146d788893d9423fc#206f2b909874ab7de000a60146d788893d9423fc"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 2.0.119",
+ "syn 3.0.10",
 ]
 
 [[package]]
 name = "gpui_http_client"
 version = "0.3.0"
-source = "git+https://github.com/vleerapp/gpui?rev=d63ba22eb38ef4d2e555d375684b380609635f0c#d63ba22eb38ef4d2e555d375684b380609635f0c"
+source = "git+https://github.com/vleerapp/gpui?rev=206f2b909874ab7de000a60146d788893d9423fc#206f2b909874ab7de000a60146d788893d9423fc"
 dependencies = [
  "anyhow",
  "bytes",
  "futures",
  "http",
  "http-body",
- "parking_lot 0.12.5",
+ "parking_lot 0.13.0",
  "serde",
  "serde_json",
  "serde_urlencoded",
@@ -2448,7 +2491,7 @@ dependencies = [
 [[package]]
 name = "gpui_platform"
 version = "0.3.0"
-source = "git+https://github.com/vleerapp/gpui?rev=d63ba22eb38ef4d2e555d375684b380609635f0c#d63ba22eb38ef4d2e555d375684b380609635f0c"
+source = "git+https://github.com/vleerapp/gpui?rev=206f2b909874ab7de000a60146d788893d9423fc#206f2b909874ab7de000a60146d788893d9423fc"
 dependencies = [
  "anyhow",
  "console_error_panic_hook",
@@ -2463,7 +2506,7 @@ dependencies = [
 [[package]]
 name = "gpui_platform_apple"
 version = "0.3.0"
-source = "git+https://github.com/vleerapp/gpui?rev=d63ba22eb38ef4d2e555d375684b380609635f0c#d63ba22eb38ef4d2e555d375684b380609635f0c"
+source = "git+https://github.com/vleerapp/gpui?rev=206f2b909874ab7de000a60146d788893d9423fc#206f2b909874ab7de000a60146d788893d9423fc"
 dependencies = [
  "anyhow",
  "async-task",
@@ -2491,7 +2534,7 @@ dependencies = [
  "objc2-metal 0.3.2",
  "objc2-quartz-core 0.3.2",
  "objc2-security",
- "parking_lot 0.12.5",
+ "parking_lot 0.13.0",
  "pathfinder_geometry",
  "serde_json",
  "smallvec",
@@ -2502,7 +2545,7 @@ dependencies = [
 [[package]]
 name = "gpui_platform_ios"
 version = "0.3.0"
-source = "git+https://github.com/vleerapp/gpui?rev=d63ba22eb38ef4d2e555d375684b380609635f0c#d63ba22eb38ef4d2e555d375684b380609635f0c"
+source = "git+https://github.com/vleerapp/gpui?rev=206f2b909874ab7de000a60146d788893d9423fc#206f2b909874ab7de000a60146d788893d9423fc"
 dependencies = [
  "anyhow",
  "block2 0.6.2",
@@ -2515,7 +2558,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "objc2-quartz-core 0.3.2",
  "objc2-ui-kit",
- "parking_lot 0.12.5",
+ "parking_lot 0.13.0",
  "raw-window-handle",
  "uuid 1.29.3",
 ]
@@ -2523,7 +2566,7 @@ dependencies = [
 [[package]]
 name = "gpui_platform_linux"
 version = "0.3.0"
-source = "git+https://github.com/vleerapp/gpui?rev=d63ba22eb38ef4d2e555d375684b380609635f0c#d63ba22eb38ef4d2e555d375684b380609635f0c"
+source = "git+https://github.com/vleerapp/gpui?rev=206f2b909874ab7de000a60146d788893d9423fc#206f2b909874ab7de000a60146d788893d9423fc"
 dependencies = [
  "accesskit",
  "accesskit_unix",
@@ -2545,7 +2588,7 @@ dependencies = [
  "notify-rust",
  "oo7",
  "open",
- "parking_lot 0.12.5",
+ "parking_lot 0.13.0",
  "raw-window-handle",
  "smallvec",
  "strum",
@@ -2566,7 +2609,7 @@ dependencies = [
 [[package]]
 name = "gpui_platform_macos"
 version = "0.3.0"
-source = "git+https://github.com/vleerapp/gpui?rev=d63ba22eb38ef4d2e555d375684b380609635f0c#d63ba22eb38ef4d2e555d375684b380609635f0c"
+source = "git+https://github.com/vleerapp/gpui?rev=206f2b909874ab7de000a60146d788893d9423fc#206f2b909874ab7de000a60146d788893d9423fc"
 dependencies = [
  "accesskit",
  "accesskit_macos",
@@ -2584,7 +2627,7 @@ dependencies = [
  "gpui_scheduler",
  "gpui_util",
  "image",
- "itertools 0.14.0",
+ "itertools 0.15.0",
  "log",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
@@ -2593,7 +2636,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "objc2-uniform-type-identifiers",
  "objc2-user-notifications",
- "parking_lot 0.12.5",
+ "parking_lot 0.13.0",
  "raw-window-handle",
  "semver",
  "serde_json",
@@ -2605,7 +2648,7 @@ dependencies = [
 [[package]]
 name = "gpui_platform_web"
 version = "0.3.0"
-source = "git+https://github.com/vleerapp/gpui?rev=d63ba22eb38ef4d2e555d375684b380609635f0c#d63ba22eb38ef4d2e555d375684b380609635f0c"
+source = "git+https://github.com/vleerapp/gpui?rev=206f2b909874ab7de000a60146d788893d9423fc#206f2b909874ab7de000a60146d788893d9423fc"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -2618,7 +2661,7 @@ dependencies = [
  "gpui_util",
  "js-sys",
  "log",
- "parking_lot 0.12.5",
+ "parking_lot 0.13.0",
  "raw-window-handle",
  "smallvec",
  "unicode-properties",
@@ -2635,7 +2678,7 @@ dependencies = [
 [[package]]
 name = "gpui_platform_windows"
 version = "0.3.0"
-source = "git+https://github.com/vleerapp/gpui?rev=d63ba22eb38ef4d2e555d375684b380609635f0c#d63ba22eb38ef4d2e555d375684b380609635f0c"
+source = "git+https://github.com/vleerapp/gpui?rev=206f2b909874ab7de000a60146d788893d9423fc#206f2b909874ab7de000a60146d788893d9423fc"
 dependencies = [
  "accesskit",
  "accesskit_windows",
@@ -2647,23 +2690,24 @@ dependencies = [
  "gpui_scheduler",
  "gpui_util",
  "image",
- "itertools 0.14.0",
+ "itertools 0.15.0",
  "log",
- "parking_lot 0.12.5",
- "rand 0.9.5",
+ "parking_lot 0.13.0",
+ "rand 0.10.5",
  "raw-window-handle",
+ "send_wrapper",
  "smallvec",
  "uuid 1.29.3",
- "windows 0.62.2",
- "windows-core 0.62.2",
- "windows-numerics 0.3.1",
+ "windows 0.101.0",
+ "windows-core 0.101.0",
+ "windows-numerics 0.101.0",
  "windows-registry",
 ]
 
 [[package]]
 name = "gpui_refineable"
 version = "0.3.0"
-source = "git+https://github.com/vleerapp/gpui?rev=d63ba22eb38ef4d2e555d375684b380609635f0c#d63ba22eb38ef4d2e555d375684b380609635f0c"
+source = "git+https://github.com/vleerapp/gpui?rev=206f2b909874ab7de000a60146d788893d9423fc#206f2b909874ab7de000a60146d788893d9423fc"
 dependencies = [
  "gpui_derive_refineable",
 ]
@@ -2671,23 +2715,23 @@ dependencies = [
 [[package]]
 name = "gpui_renderer_d3d11"
 version = "0.3.0"
-source = "git+https://github.com/vleerapp/gpui?rev=d63ba22eb38ef4d2e555d375684b380609635f0c#d63ba22eb38ef4d2e555d375684b380609635f0c"
+source = "git+https://github.com/vleerapp/gpui?rev=206f2b909874ab7de000a60146d788893d9423fc#206f2b909874ab7de000a60146d788893d9423fc"
 dependencies = [
  "anyhow",
  "etagere",
  "find-msvc-tools",
  "gpui",
  "gpui_util",
- "itertools 0.14.0",
+ "itertools 0.15.0",
  "log",
- "parking_lot 0.12.5",
- "windows 0.62.2",
+ "parking_lot 0.13.0",
+ "windows 0.101.0",
 ]
 
 [[package]]
 name = "gpui_renderer_wgpu"
 version = "0.3.0"
-source = "git+https://github.com/vleerapp/gpui?rev=d63ba22eb38ef4d2e555d375684b380609635f0c#d63ba22eb38ef4d2e555d375684b380609635f0c"
+source = "git+https://github.com/vleerapp/gpui?rev=206f2b909874ab7de000a60146d788893d9423fc#206f2b909874ab7de000a60146d788893d9423fc"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -2695,10 +2739,10 @@ dependencies = [
  "etagere",
  "gpui",
  "gpui_util",
- "itertools 0.14.0",
+ "itertools 0.15.0",
  "js-sys",
  "log",
- "parking_lot 0.12.5",
+ "parking_lot 0.13.0",
  "profiling",
  "raw-window-handle",
  "smallvec",
@@ -2714,14 +2758,14 @@ dependencies = [
 [[package]]
 name = "gpui_scheduler"
 version = "0.3.0"
-source = "git+https://github.com/vleerapp/gpui?rev=d63ba22eb38ef4d2e555d375684b380609635f0c#d63ba22eb38ef4d2e555d375684b380609635f0c"
+source = "git+https://github.com/vleerapp/gpui?rev=206f2b909874ab7de000a60146d788893d9423fc#206f2b909874ab7de000a60146d788893d9423fc"
 dependencies = [
  "async-task",
  "backtrace",
  "flume",
  "futures",
- "parking_lot 0.12.5",
- "rand 0.9.5",
+ "parking_lot 0.13.0",
+ "rand 0.10.5",
  "wasm_thread",
  "web-time",
 ]
@@ -2729,7 +2773,7 @@ dependencies = [
 [[package]]
 name = "gpui_shared_string"
 version = "0.3.0"
-source = "git+https://github.com/vleerapp/gpui?rev=d63ba22eb38ef4d2e555d375684b380609635f0c#d63ba22eb38ef4d2e555d375684b380609635f0c"
+source = "git+https://github.com/vleerapp/gpui?rev=206f2b909874ab7de000a60146d788893d9423fc#206f2b909874ab7de000a60146d788893d9423fc"
 dependencies = [
  "schemars",
  "serde",
@@ -2739,7 +2783,7 @@ dependencies = [
 [[package]]
 name = "gpui_sum_tree"
 version = "0.3.0"
-source = "git+https://github.com/vleerapp/gpui?rev=d63ba22eb38ef4d2e555d375684b380609635f0c#d63ba22eb38ef4d2e555d375684b380609635f0c"
+source = "git+https://github.com/vleerapp/gpui?rev=206f2b909874ab7de000a60146d788893d9423fc#206f2b909874ab7de000a60146d788893d9423fc"
 dependencies = [
  "heapless",
  "rayon",
@@ -2748,7 +2792,7 @@ dependencies = [
 [[package]]
 name = "gpui_util"
 version = "0.3.0"
-source = "git+https://github.com/vleerapp/gpui?rev=d63ba22eb38ef4d2e555d375684b380609635f0c#d63ba22eb38ef4d2e555d375684b380609635f0c"
+source = "git+https://github.com/vleerapp/gpui?rev=206f2b909874ab7de000a60146d788893d9423fc#206f2b909874ab7de000a60146d788893d9423fc"
 dependencies = [
  "anyhow",
  "log",
@@ -2834,14 +2878,15 @@ dependencies = [
 
 [[package]]
 name = "harfrust"
-version = "0.12.0"
+version = "0.16.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c03d949a14aa089bbb282f7dd76a498a7f684428e4257202efc119ec010376f9"
+checksum = "d29463af2039b1bd7ccf60cb9f11fafbfe14b18ab6fb1790dab57aba456e155f"
 dependencies = [
  "bitflags 2.13.2",
  "bytemuck",
- "read-fonts 0.41.0",
+ "read-fonts 0.47.0",
  "smallvec",
+ "yoke",
 ]
 
 [[package]]
@@ -3277,6 +3322,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "itertools"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8b4baf93f58d4425749ca49a51c50ebab072c5df6994d08fed93541c331481dc"
+dependencies = [
+ "either",
+]
+
+[[package]]
 name = "itoa"
 version = "1.0.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3417,9 +3471,9 @@ dependencies = [
 
 [[package]]
 name = "keccak"
-version = "0.2.2"
+version = "0.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d8f198d1db720e4940b5a493201d199d9f24f568f8f746bd13706243a2f71598"
+checksum = "6e02f1e37c90b7e3bbc99980de74d43c7e4c926069ab6265c66237d9b1e90fa8"
 dependencies = [
  "cfg-if",
  "cpufeatures",
@@ -3495,9 +3549,9 @@ dependencies = [
 
 [[package]]
 name = "ksni"
-version = "0.3.8"
+version = "0.3.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d49a7ac89853917f01d75f6bac3e7c8e282ae621dd63fbbfc50fe331304fa580"
+checksum = "5a8d7f1e0780c380123b30566c46f273a42612eb54b607724ed99a6f7dedb332"
 dependencies = [
  "arc-swap",
  "async-executor",
@@ -3902,9 +3956,9 @@ checksum = "68354c5c6bd36d73ff3feceb05efa59b6acb7626617f4962be322a825e61f79a"
 
 [[package]]
 name = "minisign-verify"
-version = "0.3.1"
+version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "34459fb1d7aa331b83fbf264269d5e59f77744162d13f2b265c6035edc8d5a25"
+checksum = "beec7eed7f5c4e28fcd0d431e33deda1cc005573e05cf652d00039e7a8877075"
 
 [[package]]
 name = "miniz_oxide"
@@ -3928,9 +3982,9 @@ dependencies = [
 
 [[package]]
 name = "mio"
-version = "1.2.5"
+version = "1.2.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "20521a903f02b0a573cd6840e9d0a5a0cc043d361fe924092cd70f8556cc9c4a"
+checksum = "2cdc282e00476816b4c0672d24e3cbf09caf9fef4916d8910fd9ffcefaebdc0b"
 dependencies = [
  "libc",
  "log",
@@ -3940,9 +3994,9 @@ dependencies = [
 
 [[package]]
 name = "moxcms"
-version = "0.8.1"
+version = "0.8.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bb85c154ba489f01b25c0d36ae69a87e4a1c73a72631fc6c0eb6dde34a73e44b"
+checksum = "c43bc72de2af4ccf9054523f29f90a5d5358c7fa55b10cbed92de2208ba71191"
 dependencies = [
  "num-traits",
  "pxfm",
@@ -5236,9 +5290,9 @@ dependencies = [
 
 [[package]]
 name = "pxfm"
-version = "0.1.30"
+version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d55d956fa96f5ec02be2e13af0e20391a5aa83d6a074e3ad368959d0fab299ea"
+checksum = "5688da11ccf90d77535f99e6ea6db13c1c8930cfd0f48a28e00127750724006d"
 
 [[package]]
 name = "qoi"
@@ -5484,6 +5538,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "read-fonts"
+version = "0.47.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a39d2f8f681030a7bcbbcf3e8568775ac2393afd51401a2e2133ee89e3953897"
+dependencies = [
+ "bytemuck",
+ "foldhash",
+ "font-types 0.12.7",
+ "once_cell",
+ "smallvec",
+ "yoke",
+]
+
+[[package]]
 name = "recvmsg"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5580,11 +5648,11 @@ checksum = "19b30a45b0cd0bcca8037f3d0dc3421eaf95327a17cad11964fb8179b4fc4832"
 
 [[package]]
 name = "resvg"
-version = "0.49.0"
+version = "0.51.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1572844b6727a1bf842190e9947641a68ac44bed83f50afb4bd1407a2564bee8"
+checksum = "30b1d5d388d99fc4d575e4bb7c649638990e4468b1f4ac17ac6a92f974f96851"
 dependencies = [
- "bytemuck",
+ "filtra",
  "gif",
  "image-webp",
  "log",
@@ -5635,9 +5703,9 @@ dependencies = [
 
 [[package]]
 name = "roxmltree"
-version = "0.21.2"
+version = "0.21.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9da7f59328b09405b181fee1018925fad50f157afb43c0c0f5c522c256dd5907"
+checksum = "4a9cd7b33b8883867a277a43930e18c9ba8a6e0c4950fddc95e4bab50609787a"
 dependencies = [
  "memchr",
 ]
@@ -5778,9 +5846,9 @@ dependencies = [
 
 [[package]]
 name = "rustls"
-version = "0.23.48"
+version = "0.23.49"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "86c8de8f13bac4bb046743409c751e2343621c0293a805c143ede57c5c95c3f8"
+checksum = "4f50569e424c72a5b49c9f321ca3ecde65f8eb362d4e4c97d651575eb6bec11f"
 dependencies = [
  "aws-lc-rs",
  "log",
@@ -5934,6 +6002,12 @@ dependencies = [
  "serde",
  "serde_core",
 ]
+
+[[package]]
+name = "send_wrapper"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cd0b0ec5f1c1ca621c432a25813d8d60c88abe6d3e08a3eb9cf37d97a0fe3d73"
 
 [[package]]
 name = "serde"
@@ -6154,6 +6228,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "skrifa"
+version = "0.50.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e85ba678a6023a063d0a78c8770f1c166674ef46af13523d05eff67430f79dfe"
+dependencies = [
+ "bytemuck",
+ "once_cell",
+ "read-fonts 0.47.0",
+ "smallvec",
+ "yoke",
+]
+
+[[package]]
 name = "slab"
 version = "0.4.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6185,9 +6272,9 @@ dependencies = [
 
 [[package]]
 name = "socket2"
-version = "0.6.5"
+version = "0.6.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c3d1e2c7f27f8d4cb10542a02c49005dbd6e93095799d6f3be745fae9f8fedd4"
+checksum = "72eb374a00caee87801f0a1743c2bd95da0118975f115310ed9a40e5c269f589"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
@@ -6216,9 +6303,9 @@ dependencies = [
 
 [[package]]
 name = "spin"
-version = "0.10.1"
+version = "0.12.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "023a211cb3138dbc438680b32560ad89f699977624c9f8dbb95a47d5b4c07dd3"
+checksum = "0134f9043ed38b087ac4f7d4af44c79e2c9e5094421fe3164f435ce585953b10"
 dependencies = [
  "lock_api 0.4.14",
 ]
@@ -6924,22 +7011,21 @@ dependencies = [
 
 [[package]]
 name = "tracing-attributes"
-version = "0.1.31"
+version = "0.1.32"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7490cfa5ec963746568740651ac6781f701c9c5ea257c58e057f3ba8cf69e8da"
+checksum = "a1bf18edb3c3149ac77584ae2b04ad490ff938f9acf35a61296cf105509fef64"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 2.0.119",
+ "syn 3.0.10",
 ]
 
 [[package]]
 name = "tracing-core"
-version = "0.1.36"
+version = "0.1.37"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "db97caf9d906fbde555dd62fa95ddba9eecfd14cb388e4f491a66d74cd5fb79a"
+checksum = "35ce68ad442924d0ecb5b35745e9f6c4acff2825ebb76cfccafacef9eed5315f"
 dependencies = [
- "once_cell",
  "valuable",
 ]
 
@@ -7065,9 +7151,9 @@ checksum = "3b09c83c3c29d37506a3e260c08c03743a6bb66a9cd432c6934ab501a190571f"
 
 [[package]]
 name = "unicode-properties"
-version = "0.1.3"
+version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e70f2a8b45122e719eb623c01822704c4e0907e7e426a05927e1a1cfff5b75d0"
+checksum = "993ad287eb20e8ba755312801cfe1413e0f25d604075863acaddca10b04c1833"
 
 [[package]]
 name = "unicode-script"
@@ -7145,15 +7231,16 @@ dependencies = [
 
 [[package]]
 name = "usvg"
-version = "0.49.0"
+version = "0.51.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d09b73ee83641d390ad7ffd9000f347b16eb128e437675b6ff277ea5c7fcf22c"
+checksum = "df9fda038c83cfdaa2e872e0ca3256df6e5c31961285e316e642520c66d72074"
 dependencies = [
  "base64",
  "data-url",
+ "filtra_types",
  "flate2",
  "fontdb 0.24.0",
- "harfrust 0.12.0",
+ "harfrust 0.16.2",
  "imagesize",
  "kurbo",
  "log",
@@ -7161,7 +7248,7 @@ dependencies = [
  "roxmltree",
  "simplecss",
  "siphasher",
- "skrifa 0.44.0",
+ "skrifa 0.50.0",
  "strict-num",
  "svgtypes",
  "tiny-skia-path",
@@ -8185,13 +8272,13 @@ dependencies = [
 
 [[package]]
 name = "windows-registry"
-version = "0.6.1"
+version = "0.101.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "02752bf7fbdcce7f2a27a742f798510f3e5ad88dbe84871e5168e2120c3d5720"
+checksum = "12fbe4d85e19fcacc2735a3585205c4fb144b6a434db14d4c17919f2caca2ae7"
 dependencies = [
- "windows-link 0.2.1",
- "windows-result 0.4.1",
- "windows-strings 0.5.1",
+ "windows-link 0.101.0",
+ "windows-result 0.101.0",
+ "windows-strings 0.101.0",
 ]
 
 [[package]]
