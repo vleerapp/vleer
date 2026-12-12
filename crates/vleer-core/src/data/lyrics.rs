@@ -28,6 +28,7 @@ pub struct Line {
     pub text: String,
     pub secondary: Option<String>,
     pub words: Vec<Word>,
+    pub background: Vec<Word>,
     pub end: Option<f32>,
 }
 
@@ -164,12 +165,69 @@ fn parse_words(rest: &str, line_at: f32) -> Timed {
     Timed { text, words, end }
 }
 
+fn split_background(words: Vec<Word>) -> (Vec<Word>, Vec<Word>) {
+    let mut main: Vec<Word> = Vec::new();
+    let mut background: Vec<Word> = Vec::new();
+    let mut inside = false;
+    let mut parenthesised = false;
+    for mut word in words {
+        let trimmed = word.text.trim();
+        if !inside {
+            let opens = trimmed.starts_with('(');
+            let overlaps = main.last().is_some_and(|last| word.at < last.at);
+            if opens || overlaps {
+                inside = true;
+                parenthesised = opens;
+            }
+        }
+        if !inside {
+            main.push(word);
+            continue;
+        }
+        let closes = parenthesised && trimmed.ends_with(')');
+        let body = word.text.trim_end();
+        let trailing = &word.text[body.len()..];
+        let mut body = body.to_owned();
+        if background.is_empty() && parenthesised {
+            body = body.trim_start().trim_start_matches('(').to_owned();
+        }
+        if closes {
+            body = body.trim_end_matches(')').to_owned();
+        }
+        word.text = format!("{body}{trailing}");
+        background.push(word);
+        if closes {
+            inside = false;
+        }
+    }
+    if main.is_empty() {
+        return (background, Vec::new());
+    }
+    if let Some(last) = main.last_mut() {
+        last.text = last.text.trim_end().to_owned();
+    }
+    if let Some(last) = background.last_mut() {
+        last.text = last.text.trim_end().to_owned();
+    }
+    (main, background)
+}
+
 pub fn parse_lrc(text: &str) -> Vec<Line> {
     let mut offset = 0.0f32;
     let mut lines: Vec<Line> = Vec::new();
 
     for raw in text.lines() {
         let mut rest = raw.trim();
+        if let Some(voice) = rest
+            .strip_prefix("[bg:")
+            .and_then(|voice| voice.strip_suffix(']'))
+        {
+            if let Some(line) = lines.last_mut() {
+                let words = parse_words(voice, line.at).words;
+                line.background.extend(words);
+            }
+            continue;
+        }
         let mut stamps = Vec::new();
         while let Some(body) = rest.strip_prefix('[') {
             let Some((tag, tail)) = body.split_once(']') else {
@@ -188,13 +246,25 @@ pub fn parse_lrc(text: &str) -> Vec<Line> {
             continue;
         }
         let single = stamps.len() == 1;
-        let timed = parse_words(rest, stamps[0]);
+        let mut timed = parse_words(rest, stamps[0]);
+        let mut background = Vec::new();
+        if single && !timed.words.is_empty() {
+            let (main, bg) = split_background(std::mem::take(&mut timed.words));
+            timed.words = main;
+            background = bg;
+            timed.text = timed.words.iter().map(|w| w.text.as_str()).collect();
+        }
         lines.extend(stamps.into_iter().map(|at| Line {
             at,
             text: timed.text.clone(),
             secondary: None,
             words: if single {
                 timed.words.clone()
+            } else {
+                Vec::new()
+            },
+            background: if single {
+                background.clone()
             } else {
                 Vec::new()
             },
@@ -206,7 +276,7 @@ pub fn parse_lrc(text: &str) -> Vec<Line> {
     for line in &mut lines {
         line.at = shift(line.at);
         line.end = line.end.map(shift);
-        for word in &mut line.words {
+        for word in line.words.iter_mut().chain(&mut line.background) {
             word.at = shift(word.at);
         }
     }
@@ -227,6 +297,7 @@ pub fn parse_lrc(text: &str) -> Vec<Line> {
                     }
                     None => last.secondary = Some(line.text),
                 }
+                last.background.extend(line.background);
             }
             _ => merged.push(line),
         }
@@ -250,6 +321,7 @@ pub fn parse_lrc(text: &str) -> Vec<Line> {
                 text: String::new(),
                 secondary: None,
                 words: Vec::new(),
+                background: Vec::new(),
                 end: None,
             },
         );
@@ -276,6 +348,7 @@ fn insert_inferred_gaps(lines: Vec<Line>) -> Vec<Line> {
                 text: String::new(),
                 secondary: None,
                 words: Vec::new(),
+                background: Vec::new(),
                 end: None,
             });
         }
@@ -541,6 +614,57 @@ mod tests {
     fn close_lines_get_no_inferred_gap() {
         let lines = parse_lrc("[00:02.00]hello there friend\n[00:09.00]world");
         assert_eq!(lines.len(), 2);
+    }
+
+    #[test]
+    fn parenthesised_words_become_the_background_voice() {
+        let lines = parse_lrc(
+            "[00:01.00]<00:01.00>come <00:03.69>back <00:03.67>(You <00:03.95>make <00:04.17>brighter, <00:06.45>brighter)<00:07.96>",
+        );
+
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].text, "come back");
+        assert_eq!(lines[0].words.len(), 2);
+        let voice: String = lines[0]
+            .background
+            .iter()
+            .map(|w| w.text.as_str())
+            .collect();
+        assert_eq!(voice, "You make brighter, brighter");
+        assert!((lines[0].background[0].at - 3.67).abs() < 0.001);
+    }
+
+    #[test]
+    fn a_word_starting_before_the_previous_one_opens_the_background_voice() {
+        let lines = parse_lrc(
+            "[00:01.00]<00:01.00>lead <00:03.00>here <00:02.50>echo <00:03.50>more<00:05.00>",
+        );
+
+        assert_eq!(lines[0].text, "lead here");
+        let voice: String = lines[0]
+            .background
+            .iter()
+            .map(|w| w.text.as_str())
+            .collect();
+        assert_eq!(voice, "echo more");
+    }
+
+    #[test]
+    fn a_fully_parenthesised_line_stays_in_the_lead() {
+        let lines = parse_lrc("[00:01.00]<00:01.00>(Oh <00:02.00>yeah)<00:03.00>");
+
+        assert_eq!(lines[0].words.len(), 2);
+        assert!(lines[0].background.is_empty());
+    }
+
+    #[test]
+    fn a_background_voice_joins_the_line_before_it() {
+        let lines = parse_lrc("[00:01.00]<00:01.00>lead<00:02.00>\n[bg:<00:01.50>echo<00:02.50>]");
+
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].text, "lead");
+        assert_eq!(lines[0].background[0].text, "echo");
+        assert!((lines[0].background[0].at - 1.5).abs() < 0.001);
     }
 
     #[test]

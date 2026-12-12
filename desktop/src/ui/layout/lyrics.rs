@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use crate::{
     data::{
         db::Database,
-        lyrics::{Line, Lyrics, active_line, active_line_by, is_gap, resolve},
+        lyrics::{Line, Lyrics, Word, active_line, active_line_by, is_gap, resolve},
         models::Cuid,
     },
     media::{playback::Playback, queue::Queue},
@@ -428,12 +428,11 @@ fn line_opacity(index: usize, lit: bool, active: Option<usize>, hover: Option<us
     }
 }
 
-fn syllable(text: String, sweep: Option<(f32, f32)>, variables: &Variables) -> AnyElement {
+fn syllable(text: String, sweep: Option<(f32, f32)>, color: Hsla) -> AnyElement {
     let base = div().whitespace_nowrap();
     let Some((progress, opacity)) = sweep else {
         return base.child(text).into_any_element();
     };
-    let color = Hsla::from(variables.text);
     let engaged = ((opacity - NEXT_OPACITY) / (1.0 - NEXT_OPACITY)).clamp(0.0, 1.0);
     let dim = color.opacity(opacity * (1.0 - (1.0 - WORD_DIM) * engaged));
     let lit = color.opacity(opacity);
@@ -492,20 +491,22 @@ fn script_runs(text: &str) -> Vec<String> {
     runs
 }
 
+fn line_end(line: &Line, next_at: Option<f32>) -> f32 {
+    line.end
+        .or(next_at)
+        .unwrap_or_else(|| line.words.last().map_or(line.at, |w| w.at + 1.0))
+}
+
 fn word_row(
-    line: &Line,
-    next_at: Option<f32>,
+    words: &[Word],
+    line_end: f32,
     position: f32,
     sweep_opacity: Option<f32>,
-    variables: &Variables,
+    color: Hsla,
 ) -> AnyElement {
-    let line_end = line
-        .end
-        .or(next_at)
-        .unwrap_or_else(|| line.words.last().map_or(line.at, |w| w.at + 1.0));
     let mut groups: Vec<Vec<AnyElement>> = vec![Vec::new()];
-    for (i, word) in line.words.iter().enumerate() {
-        let end = line.words.get(i + 1).map_or(line_end, |next| next.at);
+    for (i, word) in words.iter().enumerate() {
+        let end = words.get(i + 1).map_or(line_end, |next| next.at);
         let progress = ((position - word.at) / (end - word.at).max(0.001)).clamp(0.0, 1.0);
         if word.text.starts_with(char::is_whitespace)
             && groups.last().is_some_and(|group| !group.is_empty())
@@ -521,7 +522,7 @@ fn word_row(
             let to = seen as f32 / total;
             let sweep = sweep_opacity
                 .map(|opacity| (((progress - from) / (to - from)).clamp(0.0, 1.0), opacity));
-            group.push(syllable(run, sweep, variables));
+            group.push(syllable(run, sweep, color));
         }
         if word.text.ends_with(char::is_whitespace) {
             groups.push(Vec::new());
@@ -680,31 +681,68 @@ fn synced_rows(
                     .into_any_element();
             }
 
-            let next_at = lines.get(i + 1).map(|next| next.at);
+            let end = line_end(line, lines.get(i + 1).map(|next| next.at));
+            let main_end = match (line.background.first(), line.words.last()) {
+                (Some(bg), Some(last)) => {
+                    let handoff = if bg.at > last.at {
+                        bg.at
+                    } else {
+                        last.at + 0.6
+                    };
+                    handoff.min(end)
+                }
+                _ => end,
+            };
             let body = {
                 let main_text = if line.words.is_empty() {
                     line.text.clone().into_any_element()
                 } else {
-                    word_row(line, next_at, position, sung.then_some(opacity), &variables)
+                    word_row(
+                        &line.words,
+                        main_end,
+                        position,
+                        sung.then_some(opacity),
+                        Hsla::from(variables.text),
+                    )
                 };
                 div()
                     .py(px(6.0))
                     .text_size(px(LINE_SIZE))
                     .line_height(px(LINE_HEIGHT))
                     .font_weight(FontWeight(600.0))
-                    .child(flex_col().gap(px(2.0)).child(main_text).when_some(
-                        line.secondary.clone(),
-                        |this, secondary| {
-                            this.child(
-                                div()
-                                    .text_size(px(SECONDARY_SIZE))
-                                    .line_height(px(SECONDARY_HEIGHT))
-                                    .font_weight(FontWeight(500.0))
-                                    .opacity(0.7)
-                                    .child(secondary),
-                            )
-                        },
-                    ))
+                    .child(
+                        flex_col()
+                            .gap(px(2.0))
+                            .child(main_text)
+                            .when(!line.background.is_empty(), |this| {
+                                this.child(
+                                    div()
+                                        .text_size(px(SECONDARY_SIZE))
+                                        .line_height(px(SECONDARY_HEIGHT))
+                                        .font_weight(FontWeight(500.0))
+                                        .text_color(
+                                            Hsla::from(variables.text_secondary).opacity(opacity),
+                                        )
+                                        .child(word_row(
+                                            &line.background,
+                                            end,
+                                            position,
+                                            sung.then_some(opacity),
+                                            Hsla::from(variables.text_secondary),
+                                        )),
+                                )
+                            })
+                            .when_some(line.secondary.clone(), |this, secondary| {
+                                this.child(
+                                    div()
+                                        .text_size(px(SECONDARY_SIZE))
+                                        .line_height(px(SECONDARY_HEIGHT))
+                                        .font_weight(FontWeight(500.0))
+                                        .opacity(0.7)
+                                        .child(secondary),
+                                )
+                            }),
+                    )
             };
             div()
                 .id(("lyric-line", i))

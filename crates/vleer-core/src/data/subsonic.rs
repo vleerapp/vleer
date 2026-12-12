@@ -769,17 +769,19 @@ impl Client {
                 .or_else(|| entries.first())
         {
             let cue_lines = list(lyrics, "cueLine");
-            let lines: Vec<(Option<i64>, String)> = list(lyrics, "line")
+            let lines: Vec<(Option<i64>, String, String)> = list(lyrics, "line")
                 .iter()
                 .enumerate()
                 .map(|(index, line)| {
-                    let timed = cue_lines
+                    let mut voices = cue_lines
                         .iter()
-                        .find(|cue_line| number(cue_line, "index") == i64::try_from(index).ok())
-                        .and_then(word_stamped);
+                        .filter(|cue_line| number(cue_line, "index") == i64::try_from(index).ok());
+                    let timed = voices.next().and_then(word_stamped);
+                    let background = voices.filter_map(word_stamped).collect::<String>();
                     (
                         number(line, "start"),
                         timed.unwrap_or_else(|| text(line, "value").unwrap_or_default()),
+                        background,
                     )
                 })
                 .collect();
@@ -787,12 +789,17 @@ impl Client {
                 .get("synced")
                 .and_then(Value::as_bool)
                 .unwrap_or(false)
-                && lines.iter().all(|(start, _)| start.is_some());
+                && lines.iter().all(|(start, _, _)| start.is_some());
             if !lines.is_empty() {
                 let content = lines
                     .iter()
-                    .map(|(start, value)| match (synced, start) {
-                        (true, Some(ms)) => format!("[{}]{value}", clock(*ms)),
+                    .map(|(start, value, background)| match (synced, start) {
+                        (true, Some(ms)) if background.is_empty() => {
+                            format!("[{}]{value}", clock(*ms))
+                        }
+                        (true, Some(ms)) => {
+                            format!("[{}]{value}\n[bg:{background}]", clock(*ms))
+                        }
                         _ => value.clone(),
                     })
                     .collect::<Vec<_>>()
