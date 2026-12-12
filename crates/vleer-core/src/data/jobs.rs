@@ -479,6 +479,16 @@ impl JobContext {
         }))
     }
 
+    pub fn library_progress(&self) -> Progress {
+        let ui = self.ui.clone();
+        Progress::new(Arc::new(move || {
+            if let Some(ui) = &ui {
+                ui.notify(BackgroundUiEvent::LibraryDataChanged);
+                ui.notify(BackgroundUiEvent::HomeDataChanged);
+            }
+        }))
+    }
+
     pub fn spawn<F, Fut>(&self, name: &'static str, job: F)
     where
         F: FnOnce(JobContext) -> Fut + Send + 'static,

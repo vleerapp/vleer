@@ -10,7 +10,9 @@ use crate::data::models::{Cuid, Song};
 use crate::media::playback::Playback;
 use crate::media::queue::Queue;
 use crate::ui::components::button::Button;
-use crate::ui::components::context_menu::{ContextMenu, QueueChanged, song_context_menu_items};
+use crate::ui::components::context_menu::{
+    ContextMenu, LibraryDataChanged, QueueChanged, song_context_menu_items,
+};
 use crate::ui::components::div::{flex_col, flex_row};
 use crate::ui::components::icons::{self, icon};
 use crate::ui::components::scrollbar::{Scrollbar, ScrollbarAxis, ScrollbarHandle};
@@ -115,6 +117,9 @@ impl QueuePane {
             this.reload_songs(cx);
         })
         .detach();
+
+        cx.observe_global::<LibraryDataChanged>(|this, cx| this.reload_songs(cx))
+            .detach();
 
         let shift = cx.new(|_| ShiftAnimator::default());
         cx.observe(&shift, |_, _, cx| cx.notify()).detach();

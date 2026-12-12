@@ -1,6 +1,7 @@
 use parking_lot::RwLock;
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
+use tracing::{debug, info};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StatusColor {
@@ -39,19 +40,27 @@ impl StatusReporter {
         color: StatusColor,
         opens_settings: bool,
     ) {
-        self.entries.write().insert(
+        let text = text.into();
+        let previous = self.entries.write().insert(
             key.to_string(),
             StatusEntry {
-                text: text.into(),
+                text: text.clone(),
                 ratio,
                 color,
                 opens_settings,
             },
         );
+        match previous {
+            None => info!("status {key} shown: {text}"),
+            Some(prev) if prev.text != text => debug!("status {key} updated: {text}"),
+            Some(_) => {}
+        }
     }
 
     pub fn clear(&self, key: &str) {
-        self.entries.write().remove(key);
+        if let Some(prev) = self.entries.write().remove(key) {
+            info!("status {key} cleared (last: {})", prev.text);
+        }
     }
 
     pub fn get(&self, key: &str) -> Option<StatusEntry> {

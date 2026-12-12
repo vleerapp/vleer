@@ -20,6 +20,7 @@ use crate::data::jobs::{Bulk, Job, JobContext, Stop};
 use crate::data::metadata::{normalize_isrc, normalize_upc};
 use crate::data::models::Cuid;
 
+const REFETCH_STATUS_KEY: &str = "metadata.refetch";
 const BASE_URL: &str = "https://api.vleer.app/metadata/v1";
 const WARM_BATCH: i64 = 64;
 const MAX_NAME_CHARS: usize = 256;
@@ -442,13 +443,16 @@ fn identify_song_scoped(song: &SongLookup, cancel: &AtomicBool) -> Result<Option
         }),
     ];
     for scope in scopes.into_iter().flatten() {
-        let found = identify_song(song, scope, cancel)?
-            .filter(|matched| similar(&matched.attributes.name, &song.title));
+        let found =
+            identify_song(song, scope, cancel)?.filter(|matched| accepts_song(matched, song));
         if found.is_some() {
             return Ok(found);
         }
     }
-    identify_song(song, Scope::default(), cancel)
+    Ok(
+        identify_song(song, Scope::default(), cancel)?
+            .filter(|matched| accepts_song(matched, song)),
+    )
 }
 
 fn identify_album(
@@ -479,7 +483,8 @@ fn identify_album_scoped(
             return Ok(found);
         }
     }
-    identify_album(album, Scope::default(), cancel)
+    Ok(identify_album(album, Scope::default(), cancel)?
+        .filter(|matched| similar(&matched.attributes.name, &album.title)))
 }
 
 fn identify_artist(name: &str, cancel: &AtomicBool) -> Result<Option<ArtistResource>> {
@@ -540,26 +545,42 @@ fn albums_by_upc(
     Ok(found)
 }
 
+const MAX_DURATION_GAP_MS: i64 = 10_000;
+
+fn accepts_song(candidate: &SongResource, song: &SongLookup) -> bool {
+    if !similar(&candidate.attributes.name, &song.title) {
+        return false;
+    }
+    match candidate.attributes.duration_ms {
+        Some(ms) if song.duration > 0 => (ms - song.duration as i64).abs() <= MAX_DURATION_GAP_MS,
+        _ => true,
+    }
+}
+
 fn pick_song(candidates: Vec<SongResource>, song: &SongLookup) -> Option<SongResource> {
     let album = song.album.as_deref().map(str::to_lowercase);
-    candidates.into_iter().min_by_key(|candidate| {
-        let album_match = match (&album, &candidate.attributes.album_name) {
-            (Some(local), Some(remote)) => local == &remote.to_lowercase(),
-            _ => false,
-        };
-        let duration_gap = candidate
-            .attributes
-            .duration_ms
-            .map(|ms| (ms - song.duration as i64).abs())
-            .unwrap_or(i64::MAX);
-        (!album_match, duration_gap)
-    })
+    candidates
+        .into_iter()
+        .filter(|candidate| accepts_song(candidate, song))
+        .min_by_key(|candidate| {
+            let album_match = match (&album, &candidate.attributes.album_name) {
+                (Some(local), Some(remote)) => local == &remote.to_lowercase(),
+                _ => false,
+            };
+            let duration_gap = candidate
+                .attributes
+                .duration_ms
+                .map(|ms| (ms - song.duration as i64).abs())
+                .unwrap_or(i64::MAX);
+            (!album_match, duration_gap)
+        })
 }
 
 fn pick_album(candidates: Vec<AlbumResource>, album: &AlbumLookup) -> Option<AlbumResource> {
     let title = album.title.trim().to_lowercase();
     candidates
         .into_iter()
+        .filter(|candidate| similar(&candidate.attributes.name, &album.title))
         .min_by_key(|candidate| candidate.attributes.name.to_lowercase() != title)
 }
 
@@ -754,6 +775,14 @@ pub(crate) struct Pass {
     rounds: Arc<AtomicUsize>,
     counts: Arc<Mutex<MetadataCounts>>,
     progress: Arc<Mutex<Progress>>,
+    library: Arc<Mutex<Progress>>,
+    total: Arc<AtomicUsize>,
+    done: Arc<AtomicUsize>,
+    resolved: Arc<AtomicUsize>,
+    unmatched: Arc<AtomicUsize>,
+    failed: Arc<AtomicUsize>,
+    logged_percent: Arc<AtomicUsize>,
+    started: Instant,
     reset: bool,
 }
 
@@ -768,12 +797,50 @@ impl Pass {
             rounds: Arc::new(AtomicUsize::new(0)),
             counts: Arc::new(Mutex::new(MetadataCounts::default())),
             progress: Arc::new(Mutex::new(ctx.progress())),
+            library: Arc::new(Mutex::new(ctx.library_progress())),
+            total: Arc::new(AtomicUsize::new(0)),
+            done: Arc::new(AtomicUsize::new(0)),
+            resolved: Arc::new(AtomicUsize::new(0)),
+            unmatched: Arc::new(AtomicUsize::new(0)),
+            failed: Arc::new(AtomicUsize::new(0)),
+            logged_percent: Arc::new(AtomicUsize::new(0)),
+            started: Instant::now(),
             reset,
         }
     }
 
     fn cancelled(&self) -> bool {
         self.cancel.load(Ordering::Acquire)
+    }
+
+    fn publish_progress(&self) {
+        let total = self.total.load(Ordering::Acquire);
+        if total == 0 {
+            return;
+        }
+        let done = self.done.load(Ordering::Acquire).min(total);
+        let ratio = done as f32 / total as f32;
+        crate::status::status().set(
+            REFETCH_STATUS_KEY,
+            format!(
+                "Refetching metadata: {done}/{total} - {:.0}%",
+                ratio * 100.0
+            ),
+            Some(ratio),
+            crate::status::StatusColor::Accent,
+        );
+
+        let percent = (ratio * 100.0) as usize;
+        if self.logged_percent.fetch_max(percent, Ordering::AcqRel) < percent {
+            info!(
+                "metadata refetch {done}/{total} ({percent}%): resolved={} unmatched={} failed={} offline={} elapsed={:.0?}",
+                self.resolved.load(Ordering::Acquire),
+                self.unmatched.load(Ordering::Acquire),
+                self.failed.load(Ordering::Acquire),
+                self.offline(),
+                self.started.elapsed(),
+            );
+        }
     }
 
     fn offline(&self) -> bool {
@@ -837,10 +904,17 @@ impl Job for Pass {
             false
         });
         if self.reset || stale_format {
-            match self.db.reset_omm_ids(!stale_format) {
+            match self.db.reset_omm_ids(false) {
                 Ok(()) => debug!("omm ids reset, refetching all metadata"),
                 Err(e) => warn!("could not reset omm ids: {e}"),
             }
+        }
+        if self.reset {
+            let total = self.db.count_pending_omm().unwrap_or(0);
+            info!("metadata refetch started: {total} item(s) pending");
+            self.total.store(total, Ordering::Release);
+            self.done.store(0, Ordering::Release);
+            self.publish_progress();
         }
     }
 
@@ -868,7 +942,9 @@ impl Job for Pass {
     }
 
     fn report(&self) {
+        crate::status::status().clear(REFETCH_STATUS_KEY);
         self.progress.lock().flush();
+        self.library.lock().flush();
         let report = {
             let mut counts = self.counts.lock();
             (counts.bulk > 0).then(|| std::mem::take(&mut *counts))
@@ -1215,8 +1291,15 @@ async fn run_work(pass: &Pass, tier: Tier, work: Work) -> Result<Outcome> {
                 skip.hold(id.clone(), DONE_HOLD);
             }
             drop(skip);
+            pass.done.fetch_add(1, Ordering::AcqRel);
+            match outcome {
+                Ok(Outcome::Unresolved) => pass.unmatched.fetch_add(1, Ordering::AcqRel),
+                _ => pass.resolved.fetch_add(1, Ordering::AcqRel),
+            };
+            pass.publish_progress();
             if matches!(outcome, Ok(Outcome::Resolved | Outcome::ResolvedWithImage)) {
                 debug!("metadata resolved for {id} tier={tier:?}");
+                pass.library.lock().changed(tier);
                 let mut counts = pass.counts.lock();
                 bump(&mut counts);
                 if tier == Tier::Bulk {
@@ -1231,6 +1314,7 @@ async fn run_work(pass: &Pass, tier: Tier, work: Work) -> Result<Outcome> {
         Err(e) => {
             warn!("metadata lookup for {id} failed: {e:#}");
             pass.failures.fetch_add(1, Ordering::AcqRel);
+            pass.failed.fetch_add(1, Ordering::AcqRel);
             skip.fail(id);
         }
     }

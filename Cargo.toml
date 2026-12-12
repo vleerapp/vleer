@@ -11,8 +11,8 @@ repository = "https://github.com/vleerapp/vleer"
 license = "AGPL-3.0"
 
 [workspace.dependencies]
-gpui = { git = "https://github.com/vleerapp/gpui", rev = "d63ba22eb38ef4d2e555d375684b380609635f0c", features = ["font-kit", "x11", "wayland"] }
-gpui_platform = { git = "https://github.com/vleerapp/gpui", rev = "d63ba22eb38ef4d2e555d375684b380609635f0c", features = ["font-kit", "x11", "wayland"] }
+gpui = { git = "https://github.com/vleerapp/gpui", rev = "206f2b909874ab7de000a60146d788893d9423fc", features = ["font-kit", "x11", "wayland"] }
+gpui_platform = { git = "https://github.com/vleerapp/gpui", rev = "206f2b909874ab7de000a60146d788893d9423fc", features = ["font-kit", "x11", "wayland"] }
 anyhow = "1.0.105"
 dirs = "7.0.0"
 tracing = "0.1.44"
