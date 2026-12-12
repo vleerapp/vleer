@@ -623,8 +623,24 @@ jobs:
           NAME="Vleer-${{ needs.version.outputs.full }}-aarch64.ipa"
           mkdir -p "$RUNNER_TEMP/ipa/Payload" dist
           ditto ios/build/Build/Products/Release-iphoneos/Vleer.app "$RUNNER_TEMP/ipa/Payload/Vleer.app"
-          ditto -c -k --keepParent "$RUNNER_TEMP/ipa/Payload" "dist/$NAME"
+          (cd "$RUNNER_TEMP/ipa" && zip -qry "$GITHUB_WORKSPACE/dist/$NAME" Payload)
+          unzip -tq "dist/$NAME"
           echo "name=$NAME" >> $GITHUB_OUTPUT
+
+      - name: Write IPA metadata
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/ipameta"
+          SIZE=$(stat -f%z "dist/${{ steps.package.outputs.name }}")
+          jq -n --arg file "${{ steps.package.outputs.name }}" --argjson size "$SIZE" \
+            --arg version "${{ needs.version.outputs.base }}" --arg build "${{ github.run_number }}" \
+            '{file: $file, size: $size, version: $version, build: $build}' > "$RUNNER_TEMP/ipameta/meta.json"
+
+      - name: Upload IPA metadata
+        uses: actions/upload-artifact@v7
+        with:
+          name: ipameta
+          path: ${{ runner.temp }}/ipameta/meta.json
 
       - name: Sign IPA with minisign
         env:
@@ -725,6 +741,55 @@ jobs:
             --user "${S3_ACCESS_KEY_ID}:${S3_SECRET_ACCESS_KEY}" \
             --upload-file changelog.json \
             "${S3_ENDPOINT}/nightly/changelog.json"
+
+      - name: Publish AltStore source
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          NOTES: ${{ needs.changelog.outputs.markdown }}
+        run: |
+          set -euo pipefail
+          gh run download "${{ github.run_id }}" --repo "${{ github.repository }}" --name ipameta --dir ipameta
+          jq -n --slurpfile meta ipameta/meta.json --arg full "$VERSION" --arg date "$(date -u +%FT%TZ)" \
+            --arg notes "$NOTES" --arg cdn "https://cdn.vleer.app" '
+              $meta[0] as $m
+              | {
+                  name: "Vleer Nightly",
+                  identifier: "app.vleerapp.vleer.nightly",
+                  subtitle: "Music, but without the subscription.",
+                  description: "Nightly builds of Vleer.",
+                  iconURL: "https://raw.githubusercontent.com/vleerapp/vleer/main/assets/images/icon-512.png",
+                  website: "https://vleer.app",
+                  tintColor: "#A058FF",
+                  apps: [{
+                    name: "Vleer",
+                    bundleIdentifier: "app.vleerapp.vleer",
+                    developerName: "Vleer",
+                    subtitle: "Music, but without the subscription.",
+                    localizedDescription: "Music, but without the subscription.",
+                    iconURL: "https://raw.githubusercontent.com/vleerapp/vleer/main/assets/images/icon-512.png",
+                    tintColor: "#A058FF",
+                    screenshots: [],
+                    appPermissions: {entitlements: [], privacy: {NSLocalNetworkUsageDescription: "Vleer connects to music servers on your local network."}},
+                    versions: [{
+                      version: $m.version,
+                      buildVersion: $m.build,
+                      date: $date,
+                      localizedDescription: $notes,
+                      downloadURL: "\($cdn)/nightly/\($m.file)",
+                      size: $m.size,
+                      minOSVersion: "26.1"
+                    }]
+                  }],
+                  news: []
+                }
+            ' > altstore.json
+
+          curl --silent --show-error --fail-with-body \
+            --aws-sigv4 "aws:amz:${S3_REGION}:s3" \
+            --user "${S3_ACCESS_KEY_ID}:${S3_SECRET_ACCESS_KEY}" \
+            -H "Content-Type: application/json" \
+            --upload-file altstore.json \
+            "${S3_ENDPOINT}/nightly/altstore.json"
 
       - name: Download checksum metadata
         uses: actions/download-artifact@v7
