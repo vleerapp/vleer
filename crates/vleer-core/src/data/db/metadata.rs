@@ -216,6 +216,18 @@ impl Database {
         Ok(rows)
     }
 
+    pub fn count_pending_omm(&self) -> Result<usize> {
+        let conn = self.write_conn.lock();
+        let count: i64 = conn.query_row(
+            "SELECT (SELECT COUNT(*) FROM songs WHERE omm_id IS NULL)
+                  + (SELECT COUNT(*) FROM albums WHERE omm_id IS NULL)
+                  + (SELECT COUNT(*) FROM artists WHERE omm_id IS NULL)",
+            [],
+            |row| row.get(0),
+        )?;
+        Ok(count.max(0) as usize)
+    }
+
     pub fn get_pending_artists(&self, limit: i64) -> Result<Vec<(Cuid, String)>> {
         let conn = self.write_conn.lock();
         let rows = conn
@@ -298,9 +310,9 @@ impl Database {
             .prepare_cached(
                 "UPDATE songs SET
                     omm_id = ?2,
-                    track_number = COALESCE(track_number, ?3),
-                    date = CASE WHEN date IS NULL OR date = '' THEN COALESCE(?4, date) ELSE date END,
-                    isrc = COALESCE(isrc, ?5)
+                    track_number = COALESCE(?3, track_number),
+                    date = COALESCE(?4, date),
+                    isrc = COALESCE(?5, isrc)
                  WHERE id = ?1",
             )?
             .execute(params![
@@ -314,7 +326,7 @@ impl Database {
         if let Some(upc) = metadata.upc {
             tx.prepare_cached(
                 "UPDATE albums SET upc = ?2
-                 WHERE id = (SELECT album_id FROM songs WHERE id = ?1) AND upc IS NULL",
+                 WHERE id = (SELECT album_id FROM songs WHERE id = ?1)",
             )?
             .execute(params![song_id, upc])?;
         }
@@ -322,8 +334,7 @@ impl Database {
         if let Some(album_omm_id) = metadata.album_omm_id {
             tx.prepare_cached(
                 "UPDATE albums SET omm_id = ?2
-                 WHERE id = (SELECT album_id FROM songs WHERE id = ?1)
-                   AND NULLIF(omm_id, '') IS NULL",
+                 WHERE id = (SELECT album_id FROM songs WHERE id = ?1)",
             )?
             .execute(params![song_id, album_omm_id])?;
         }
@@ -352,16 +363,16 @@ impl Database {
             .execute(params![song_id, image_id])?;
         }
 
-        let has_genres: bool = tx
-            .prepare_cached("SELECT EXISTS(SELECT 1 FROM songs_genres WHERE song_id = ?1)")?
-            .query_row(params![song_id], |row| row.get(0))?;
-        if updated > 0 && !has_genres {
-            for name in metadata
-                .genres
-                .iter()
-                .map(|g| g.trim())
-                .filter(|g| !g.is_empty())
-            {
+        let genres: Vec<&str> = metadata
+            .genres
+            .iter()
+            .map(|g| g.trim())
+            .filter(|g| !g.is_empty())
+            .collect();
+        if updated > 0 {
+            tx.prepare_cached("DELETE FROM songs_genres WHERE song_id = ?1")?
+                .execute(params![song_id])?;
+            for name in genres {
                 let genre_id = Cuid::for_genre(name);
                 tx.prepare_cached(
                     "INSERT INTO genres (id, name) VALUES (?1, ?2) ON CONFLICT(id) DO NOTHING",
@@ -396,7 +407,7 @@ impl Database {
         }
 
         let updated = tx
-            .prepare_cached("UPDATE albums SET omm_id = ?2, upc = COALESCE(upc, ?3) WHERE id = ?1")?
+            .prepare_cached("UPDATE albums SET omm_id = ?2, upc = COALESCE(?3, upc) WHERE id = ?1")?
             .execute(params![album_id, metadata.omm_id, metadata.upc])?;
 
         if let Some((image_id, _)) = metadata.image {
