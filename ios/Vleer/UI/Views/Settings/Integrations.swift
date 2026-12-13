@@ -24,23 +24,61 @@ struct IntegrationsView: View {
 private struct ScrobblePointSection: View {
     @Environment(Engine.self) private var engine
     @State var threshold: Double
+    @State private var text = ""
+    @FocusState private var focused: Bool
+
+    private var percent: Int {
+        Int((threshold * 100).rounded())
+    }
+
+    private func commit() {
+        let parsed = Int(text.filter(\.isNumber)) ?? percent
+        threshold = Double(max(5, min(100, parsed))) / 100
+        text = "\(percent)"
+        engine.core.setScrobbleThreshold(threshold: Float(threshold))
+    }
 
     var body: some View {
         SettingsSection(title: "Scrobbling") {
             SettingsControlRow(title: "Scrobble point", detail: "How much of a song must play before it scrobbles") {
-                Text("\(Int((threshold * 100).rounded())) %")
-                    .font(Theme.itemSubtitle)
-                    .foregroundStyle(Theme.textSecondary)
+                HStack(spacing: 4) {
+                    TextField("", text: $text)
+                        .keyboardType(.numbersAndPunctuation)
+                        .submitLabel(.done)
+                        .multilineTextAlignment(.trailing)
+                        .focused($focused)
+                        .onSubmit { focused = false }
+                        .frame(width: 44)
+                    Text("%")
+                }
+                .font(Theme.body)
+                .foregroundStyle(Theme.textSecondary)
+                .padding(.horizontal, 14)
+                .frame(height: 36)
+                .background(Color(.secondarySystemGroupedBackground), in: Capsule())
+                .contentShape(Capsule())
+                .onTapGesture { focused = true }
             }
-            DashedSlider(value: $threshold, range: 0.05...1) { editing in
+            Slider(value: $threshold, in: 0.05...1) { editing in
                 if !editing {
                     engine.core.setScrobbleThreshold(threshold: Float(threshold))
                 }
             }
-            .frame(height: 32)
+            .tint(Theme.accent)
             .padding(.horizontal, Theme.gap)
             .padding(.bottom, 12)
             .accessibilityLabel("Scrobble point")
+        }
+        .onAppear { text = "\(percent)" }
+        .onChange(of: threshold) { _, _ in
+            if !focused {
+                text = "\(percent)"
+            }
+        }
+        .onChange(of: focused) { _, isFocused in
+            if !isFocused {
+                commit()
+            }
         }
     }
 }
@@ -151,7 +189,7 @@ private struct ListenbrainzSection: View {
                     .disabled(token.isEmpty || checking)
                 if let status {
                     Text(status)
-                        .font(Theme.caption)
+                        .font(Theme.subtext)
                         .foregroundStyle(Theme.destructive)
                 }
             }

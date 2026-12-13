@@ -67,13 +67,9 @@ struct EqualizerView: View {
                 HStack(spacing: Theme.gapSmall) {
                     NumberField(value: $frequencies[index], range: 20...20000, decimals: 0)
                         .frame(width: freqWidth, height: rowHeight)
-                    DashedSlider(
-                        value: Binding(
-                            get: { (gains[index] + 12) / 24 },
-                            set: { gains[index] = (($0 * 24 - 12) * 10).rounded() / 10 }
-                        )
-                    )
-                    .frame(height: rowHeight)
+                    Slider(value: $gains[index], in: -12...12, step: 0.1)
+                        .tint(Theme.accent)
+                        .frame(height: rowHeight)
                     NumberField(value: $gains[index], range: -12...12, decimals: 1)
                         .frame(width: gainWidth, height: rowHeight)
                     NumberField(value: $qValues[index], range: 0.2...12, decimals: 2)
@@ -85,7 +81,7 @@ struct EqualizerView: View {
 
     private func header(_ title: String) -> some View {
         Text(title)
-            .font(Theme.caption)
+            .font(Theme.subtext)
             .foregroundStyle(Theme.textSecondary)
     }
 

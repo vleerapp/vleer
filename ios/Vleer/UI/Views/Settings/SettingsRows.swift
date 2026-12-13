@@ -40,12 +40,12 @@ struct SettingsRow: View {
             DIcon(name: icon, color: color)
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
-                    .font(subtitle == nil ? Theme.body : Theme.itemTitle)
+                    .font(Theme.body)
                     .foregroundStyle(color)
                     .lineLimit(1)
                 if let subtitle, !subtitle.isEmpty {
                     Text(subtitle)
-                        .font(Theme.itemSubtitle)
+                        .font(Theme.subtext)
                         .foregroundStyle(Theme.textSecondary)
                         .lineLimit(1)
                 }
@@ -71,7 +71,7 @@ struct SettingsValueRow: View {
                 .foregroundStyle(Theme.text)
             Spacer(minLength: Theme.gapSmall)
             Text(value)
-                .font(Theme.itemSubtitle)
+                .font(Theme.subtext)
                 .foregroundStyle(Theme.textSecondary)
                 .lineLimit(1)
         }
@@ -131,7 +131,7 @@ struct SettingsControlRow<Control: View>: View {
                     .foregroundStyle(Theme.text)
                 if let detail, !detail.isEmpty {
                     Text(detail)
-                        .font(Theme.caption)
+                        .font(Theme.subtext)
                         .foregroundStyle(Theme.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -183,8 +183,8 @@ struct SettingsMenu<Value: Hashable>: View {
         } label: {
             HStack(spacing: Theme.gapSmall) {
                 Text(label(selected))
-                    .font(Theme.itemSubtitle)
-                    .foregroundStyle(Theme.text)
+                    .font(Theme.body)
+                    .foregroundStyle(Theme.textSecondary)
                     .lineLimit(1)
                     .fixedSize()
                 DIcon(name: "chevron-down", color: Theme.textSecondary, size: 16)
@@ -204,7 +204,7 @@ struct SettingsTextButton: View {
     var body: some View {
         Button(action: action) {
             Text(title)
-                .font(Theme.itemSubtitle)
+                .font(Theme.body)
                 .foregroundStyle(color)
                 .frame(height: Theme.buttonLabel)
         }
@@ -232,33 +232,35 @@ struct SettingsField: View {
     var secure = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Theme.gapSmall) {
-            Text(title)
-                .font(Theme.secondary)
-                .foregroundStyle(Theme.textSecondary)
-            Group {
-                if secure {
-                    SecureField("", text: $text, prompt: placeholder)
-                } else {
-                    TextField("", text: $text, prompt: placeholder)
-                        .keyboardType(keyboard)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 16) {
+                Text(title)
+                    .font(Theme.body)
+                    .foregroundStyle(Theme.text)
+                    .layoutPriority(1)
+                Group {
+                    if secure {
+                        SecureField(prompt, text: $text)
+                    } else {
+                        TextField(prompt, text: $text)
+                            .keyboardType(keyboard)
+                    }
                 }
+                .font(Theme.body)
+                .foregroundStyle(Theme.textSecondary)
+                .multilineTextAlignment(.trailing)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
             }
-            .font(Theme.body)
-            .foregroundStyle(Theme.text)
-            .textInputAutocapitalization(.never)
-            .autocorrectionDisabled()
-            .padding(Theme.gap)
-            .background(Theme.element)
+            .padding(.horizontal, 20)
+            .frame(minHeight: 52)
+            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 26, style: .continuous))
             if let detail {
                 Text(detail)
-                    .font(Theme.caption)
+                    .font(Theme.subtext)
                     .foregroundStyle(Theme.textSecondary)
+                    .padding(.horizontal, 20)
             }
         }
-    }
-
-    private var placeholder: Text {
-        Text(prompt).foregroundStyle(Theme.textSecondary.opacity(0.6))
     }
 }
