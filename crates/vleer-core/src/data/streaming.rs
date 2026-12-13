@@ -105,6 +105,17 @@ impl RemoteReader {
         self.shared.len
     }
 
+    pub fn fork(&self) -> RemoteReader {
+        RemoteReader {
+            shared: self.shared.clone(),
+            pos: 0,
+        }
+    }
+
+    pub fn failed(&self) -> bool {
+        self.shared.state.lock().failed.is_some()
+    }
+
     pub fn handle(&self) -> RemoteHandle {
         RemoteHandle {
             shared: self.shared.clone(),
@@ -126,8 +137,10 @@ impl RemoteHandle {
 
 impl Drop for RemoteReader {
     fn drop(&mut self) {
-        self.shared.state.lock().closed = true;
-        self.shared.cv.notify_all();
+        if Arc::strong_count(&self.shared) <= 2 {
+            self.shared.state.lock().closed = true;
+            self.shared.cv.notify_all();
+        }
     }
 }
 
@@ -562,6 +575,18 @@ pub fn proxy_transcodes(db: &Database, song_id: &Cuid, setting: &QualitySetting)
     db.remote_choices(song_id).is_ok_and(|choices| {
         choices.into_iter().max_by_key(rank).is_some_and(|choice| {
             native_quality(setting, choice.format.as_deref(), choice.bitrate).is_some()
+        })
+    })
+}
+
+pub fn proxy_decodes(db: &Database, song_id: &Cuid, setting: &QualitySetting) -> bool {
+    db.remote_choices(song_id).is_ok_and(|choices| {
+        choices.into_iter().max_by_key(rank).is_some_and(|choice| {
+            choice
+                .format
+                .as_deref()
+                .is_some_and(|format| format.eq_ignore_ascii_case("flac"))
+                && quality_for(setting, choice.format.as_deref(), choice.bitrate).is_none()
         })
     })
 }
