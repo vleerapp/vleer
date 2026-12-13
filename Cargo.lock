@@ -8109,6 +8109,7 @@ dependencies = [
  "dirs 7.0.0",
  "futures",
  "parking_lot 0.13.0",
+ "tracing-subscriber",
  "uniffi",
  "url",
  "vleer-core",
