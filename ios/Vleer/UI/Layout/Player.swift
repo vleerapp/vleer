@@ -78,15 +78,15 @@ struct PlayerView: View, Equatable {
 
             controls
                 .frame(maxWidth: .infinity)
+                .padding(.vertical, -12)
                 .allowsHitTesting(player.current != nil)
 
             Spacer(minLength: Theme.gapSmall)
 
             volume
+                .padding(.vertical, -6)
 
             Spacer(minLength: Theme.gapSmall)
-                .frame(maxHeight: Theme.section + Theme.gapSmall)
-                .layoutPriority(1)
 
             HStack(spacing: 0) {
                 panelButton(.lyrics, icon: "lyrics", label: "Lyrics")
