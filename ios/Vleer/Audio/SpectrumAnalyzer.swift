@@ -10,7 +10,10 @@ final class SpectrumAnalyzer: @unchecked Sendable {
     private var lock = os_unfair_lock()
     private let tap = UnsafeMutablePointer<Float>.allocate(capacity: SpectrumAnalyzer.capacity)
     private var validFrom = 0
-    private var validTo = 0
+    private var written = 0
+    private var anchor = 0.0
+    private var anchored = false
+    private var lastTime = -1.0
     private var rate = 44100.0
     private var factor = 1
 
@@ -46,7 +49,9 @@ final class SpectrumAnalyzer: @unchecked Sendable {
         factor = max(Int((sampleRate / 48000).rounded(.up)), 1)
         rate = sampleRate / Double(factor)
         validFrom = 0
-        validTo = 0
+        written = 0
+        anchored = false
+        lastTime = -1
     }
 
     var sampleRate: Double {
@@ -56,13 +61,19 @@ final class SpectrumAnalyzer: @unchecked Sendable {
     }
 
     func feed(channels: UnsafeMutablePointer<UnsafeMutablePointer<Float>>, channelCount: Int, frames: Int, time: Double) {
-        guard channelCount > 0, frames > 0, frames <= SpectrumAnalyzer.capacity else { return }
+        guard channelCount > 0, frames > 0, frames <= SpectrumAnalyzer.capacity, time >= 0, time.isFinite else { return }
         os_unfair_lock_lock(&lock)
         defer { os_unfair_lock_unlock(&lock) }
+        guard time != lastTime else { return }
+        lastTime = time
         let kept = frames / factor
-        let start = time >= 0 && time.isFinite ? Int((time * rate).rounded()) : validTo
-        if abs(start - validTo) > 64 {
-            validFrom = start
+        let observed = time * rate - Double(written)
+        if !anchored || abs(observed - anchor) > rate * 0.3 {
+            anchor = observed
+            anchored = true
+            validFrom = written
+        } else {
+            anchor += (observed - anchor) * 0.05
         }
         let scale = 1 / Float(channelCount * factor)
         for index in 0..<kept {
@@ -72,23 +83,23 @@ final class SpectrumAnalyzer: @unchecked Sendable {
                     sum += channels[channel][index * factor + offset]
                 }
             }
-            tap[(start + index) & (SpectrumAnalyzer.capacity - 1)] = sum * scale
+            tap[(written + index) & (SpectrumAnalyzer.capacity - 1)] = sum * scale
         }
-        validTo = start + kept
-        validFrom = max(validFrom, validTo - SpectrumAnalyzer.capacity)
+        written += kept
+        validFrom = max(validFrom, written - SpectrumAnalyzer.capacity)
     }
 
     @discardableResult
     func window(at time: Double, count: Int, into samples: inout [Float]) -> Bool {
         os_unfair_lock_lock(&lock)
         defer { os_unfair_lock_unlock(&lock) }
-        guard time >= 0, time.isFinite else { return false }
-        var end = Int(time * rate)
-        if end > validTo && Double(end - validTo) < rate / 10 {
-            end = validTo
+        guard anchored, time >= 0, time.isFinite else { return false }
+        var end = Int((time * rate - anchor).rounded())
+        if end > written {
+            guard Double(end - written) < rate / 10 else { return false }
+            end = written
         }
-        end = max(end, validFrom + count)
-        guard end <= validTo, Double(end) - time * rate < rate / 10 else { return false }
+        guard end - count >= validFrom else { return false }
         samples.removeAll(keepingCapacity: true)
         let start = (end - count) & (SpectrumAnalyzer.capacity - 1)
         let first = min(count, SpectrumAnalyzer.capacity - start)

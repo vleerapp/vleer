@@ -15,6 +15,7 @@ private final class SpectrumBars {
     private static let silentAfter = 0.15
     private static let windowGain: Float = 4
     private static let capHeight = 2.0
+    private static let ceiling = 0.94
     private static let beatAverageTau: Float = 0.4
     private static let beatAverageWeight: Float = 0.9
     private static let beatGate: Float = 0.08
@@ -91,14 +92,14 @@ private final class SpectrumBars {
             let highBin = min(max(Int((high / binWidth).rounded(.up)), lowBin + 1), data.count)
             let peak = data[lowBin..<max(highBin, lowBin + 1)].max() ?? 0
             let decibels = 20 * log10(peak * Self.windowGain + 1e-9)
-            let level = min(max((decibels - Self.floorDb) / (Self.maxDb - Self.floorDb), 0), 1)
+            let level = max((decibels - Self.floorDb) / (Self.maxDb - Self.floorDb), 0)
             if emphasize {
                 if !seeded {
                     averages[index] = level
                 }
                 let average = averages[index]
                 averages[index] += (level - average) * averageAlpha
-                let beat = min(max((level - average * Self.beatAverageWeight - Self.beatGate) * Self.beatGain, 0), 1)
+                let beat = max((level - average * Self.beatAverageWeight - Self.beatGate) * Self.beatGain, 0)
                 targets[index] = max(beat, pow(level, 4))
             } else {
                 averages[index] = level
@@ -139,6 +140,12 @@ private final class SpectrumBars {
         }
     }
 
+    private static func soft(_ level: Float) -> Double {
+        let knee: Float = 0.6
+        guard level > knee else { return Double(level) }
+        return Double(knee + (1 - knee) * (1 - exp(-(level - knee) / (1 - knee))))
+    }
+
     func draw(
         _ context: GraphicsContext,
         size canvas: CGSize,
@@ -158,11 +165,11 @@ private final class SpectrumBars {
         for index in levels.indices {
             let x = Double(index) * stride
             if levels[index] > Self.epsilon {
-                let height = Double(levels[index]) * canvas.height
+                let height = Self.soft(levels[index]) * Self.ceiling * canvas.height
                 bars.addRect(CGRect(x: x, y: canvas.height - height, width: width, height: height))
             }
             if caps && holds[index] > Self.epsilon {
-                let bottom = min(Double(holds[index]) * canvas.height, canvas.height - Self.capHeight)
+                let bottom = min(Self.soft(holds[index]) * Self.ceiling * canvas.height, canvas.height - Self.capHeight)
                 markers.addRect(CGRect(x: x, y: canvas.height - bottom - Self.capHeight, width: width, height: Self.capHeight))
             }
         }
