@@ -79,6 +79,7 @@ final class Engine {
         BackgroundDownloads.shared.register(core: core)
         trackDownloads()
         warm()
+        AutoTest.runIfRequested(engine: self)
         Task {
             await refreshServers()
             await refreshDownloadUsage()
@@ -355,6 +356,96 @@ final class EventRelay: CoreListener, @unchecked Sendable {
     func onEvent(event: CoreEvent) {
         Task { @MainActor [weak self] in
             self?.engine?.handle(event)
+        }
+    }
+}
+
+@MainActor
+enum AutoTest {
+    static func runIfRequested(engine: Engine) {
+        let environment = ProcessInfo.processInfo.environment
+        guard let count = environment["VLEER_AUTOTEST"].flatMap(Int.init), count > 0 else { return }
+        let core = engine.core
+        let player = engine.player
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(3))
+            let pool = await Task.detached { () -> [SongInfo] in
+                let songs = (try? core.songs(query: nil, order: .default, ascending: true, offset: 0, limit: 600)) ?? []
+                let format = environment["VLEER_AUTOTEST_FORMAT"]
+                return songs.filter { song in
+                    guard let source = try? core.playbackSource(songId: song.id), source.isRemote else { return false }
+                    if let title = environment["VLEER_AUTOTEST_TITLE"], !song.title.contains(title) {
+                        return false
+                    }
+                    return format == nil || source.info.format?.lowercased() == format
+                }
+            }.value
+            let flags = environment.filter { $0.key.hasPrefix("VLEER_") }.map { "\($0.key)=\($0.value)" }.sorted()
+            Diagnostics.write("autotest begin pool=\(pool.count) flags=\(flags)")
+            if environment["VLEER_CONTROLS"] != nil {
+                let picks = Array(pool.shuffled().prefix(2))
+                guard picks.count == 2 else { return }
+                func wait(_ seconds: Double) async {
+                    try? await Task.sleep(for: .milliseconds(Int(seconds * 1000)))
+                }
+                func until(_ limit: Double, _ check: () -> Bool) async -> Double? {
+                    let started = Date()
+                    while Date().timeIntervalSince(started) < limit {
+                        if check() {
+                            return Date().timeIntervalSince(started)
+                        }
+                        await wait(0.05)
+                    }
+                    return nil
+                }
+                func format(_ value: Double?) -> String {
+                    value.map { String(format: "%.2f", $0) } ?? "TIMEOUT"
+                }
+                player.start(core.queueSet(songIds: picks.map(\.id), startIndex: 0))
+                let started = await until(15) { player.audioTime > 0.2 }
+                await wait(1)
+                player.seek(to: 60)
+                let seekMiddle = await until(15) { player.audioTime > 60.2 }
+                await wait(0.5)
+                player.pause()
+                let paused = player.audioTime
+                await wait(1)
+                let drift = player.audioTime - paused
+                player.play()
+                let resumed = await until(5) { player.audioTime > paused + 0.2 }
+                player.seek(to: player.duration - 3)
+                let seekEnd = await until(15) { player.audioTime > player.duration - 2.8 }
+                let advanced = await until(15) { player.current?.id == picks[1].id && player.audioTime > 0.2 }
+                Diagnostics.write("controls start=\(format(started)) seekMiddle=\(format(seekMiddle)) drift=\(format(drift)) resume=\(format(resumed)) seekEnd=\(format(seekEnd)) advance=\(format(advanced))")
+                player.start(nil)
+                Diagnostics.write("autotest done controls")
+                return
+            }
+            var passed: [Double] = []
+            var failed = 0
+            for song in pool.shuffled().prefix(count) {
+                player.start(nil)
+                try? await Task.sleep(for: .milliseconds(500))
+                let started = Date()
+                player.start(core.queueSet(songIds: [song.id], startIndex: 0))
+                var elapsed: Double?
+                while Date().timeIntervalSince(started) < 25 {
+                    try? await Task.sleep(for: .milliseconds(100))
+                    if player.current?.id == song.id, player.audioTime > 0.3 {
+                        elapsed = Date().timeIntervalSince(started)
+                        break
+                    }
+                }
+                if let elapsed {
+                    passed.append(elapsed)
+                } else {
+                    failed += 1
+                }
+                Diagnostics.write("autotest result seconds=\(elapsed.map { String(format: "%.2f", $0) } ?? "TIMEOUT") failure=\(player.failure ?? "-") title=\(song.title)")
+            }
+            player.start(nil)
+            let average = passed.isEmpty ? 0 : passed.reduce(0, +) / Double(passed.count)
+            Diagnostics.write(String(format: "autotest done passed=%d failed=%d average=%.2f max=%.2f", passed.count, failed, average, passed.max() ?? 0))
         }
     }
 }
