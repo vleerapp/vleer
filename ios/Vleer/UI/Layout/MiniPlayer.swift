@@ -30,20 +30,14 @@ struct MiniPlayerContent: View {
             Button {
                 engine.openPlayer()
             } label: {
-                HStack(spacing: inline ? 8 : 12) {
+                HStack(spacing: 0) {
                     cover
+                        .zIndex(1)
                     VStack(alignment: .leading, spacing: 0) {
-                        Text(player.current?.title ?? "Not Playing")
-                            .font(Theme.itemTitle)
-                            .foregroundStyle(Theme.text)
-                            .lineLimit(1)
-                            .minimumScaleFactor(inline ? 0.7 : 0.85)
-                        Text(player.current?.artist ?? "Artist")
-                            .font(Theme.itemCaption)
-                            .foregroundStyle(Theme.text)
-                            .lineLimit(1)
-                            .minimumScaleFactor(inline ? 0.7 : 0.85)
+                        MarqueeText(text: player.current?.title ?? "Not Playing", font: Theme.subtextStrong, color: Theme.text, bleed: textGap)
+                        MarqueeText(text: player.current?.artist ?? "Artist", font: Theme.subtextRegular, color: Theme.text, bleed: textGap)
                     }
+                    .padding(.leading, textGap)
                     Spacer(minLength: Theme.gapSmall)
                 }
                 .contentShape(Rectangle())
@@ -54,7 +48,7 @@ struct MiniPlayerContent: View {
                 player.togglePlayPause()
             } label: {
                 PlayPauseIcon(isPlaying: player.isPlaying, color: Theme.text)
-                    .frame(width: inline ? 32 : 36, height: 40)
+                    .frame(width: inline ? 32 : 36, height: inline ? 40 : 32)
             }
             .buttonStyle(.plain)
             .allowsHitTesting(player.current != nil)
@@ -63,7 +57,7 @@ struct MiniPlayerContent: View {
                     player.next()
                 } label: {
                     DIcon(name: "next", color: Theme.text)
-                        .frame(width: 36, height: 40)
+                        .frame(width: 36, height: 32)
                 }
                 .buttonStyle(.plain)
                 .allowsHitTesting(player.current != nil)
@@ -71,11 +65,16 @@ struct MiniPlayerContent: View {
         }
         .padding(.leading, Theme.gap)
         .padding(.trailing, inline ? Theme.gapSmall : Theme.gap)
+        .padding(.vertical, inline ? 0 : Theme.gapSmall)
+    }
+
+    private var textGap: CGFloat {
+        inline ? 8 : 12
     }
 
     @ViewBuilder
     private var cover: some View {
-        let side: CGFloat = inline ? 28 : 36
+        let side: CGFloat = inline ? 28 : 32
         if replica {
             Color.clear.frame(width: side, height: side)
         } else {

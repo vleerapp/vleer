@@ -60,7 +60,7 @@ struct PlayerView: View, Equatable {
 
             if let failure = player.failure {
                 Text(failure)
-                    .font(Theme.caption)
+                    .font(Theme.subtext)
                     .foregroundStyle(Theme.warning)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -140,15 +140,9 @@ struct PlayerView: View, Equatable {
         let player = engine.player
         let artist = player.current?.artist ?? "Artist"
         return VStack(alignment: .leading, spacing: 4) {
-            Text(player.current?.title ?? "Not Playing")
-                .font(title)
-                .foregroundStyle(Theme.text)
-                .lineLimit(1)
+            MarqueeText(text: player.current?.title ?? "Not Playing", font: title, color: Theme.text)
             if !artist.isEmpty {
-                Text(artist)
-                    .font(subtitle)
-                    .foregroundStyle(Theme.textSecondary)
-                    .lineLimit(1)
+                MarqueeText(text: artist, font: subtitle, color: Theme.textSecondary)
             }
         }
     }
@@ -157,9 +151,10 @@ struct PlayerView: View, Equatable {
         let big = coverSide + Theme.playerMargin
         let shift = Theme.rowArt + Theme.gap
         return HStack(alignment: .center, spacing: Theme.gap) {
-            titleMenu(title: Theme.playerTitle, subtitle: Theme.playerSubtitle)
+            titleMenu(title: Theme.sectionTitle, subtitle: Theme.body)
                 .scaleEffect(queueMode ? 0.86 : 1, anchor: .leading)
-            Spacer(minLength: Theme.gapSmall)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.trailing, Theme.gapSmall)
             heart
             more
         }
@@ -198,6 +193,8 @@ struct PlayerView: View, Equatable {
             }
         } label: {
             titleBlock(title: title, subtitle: subtitle)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
         }
         .menuStyle(.button)
         .buttonStyle(SheetButtonStyle())
@@ -316,7 +313,7 @@ struct AudioInfoLine: View {
             if let info {
                 DIcon(name: icon(info.origin), color: Theme.textSecondary, size: 14)
                 Text(describe(info))
-                    .font(Theme.caption)
+                    .font(Theme.subtext)
                     .foregroundStyle(Theme.textSecondary)
                     .lineLimit(1)
             }
