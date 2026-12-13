@@ -57,7 +57,7 @@ struct PlaylistsView: View {
             }
         }
         .sortedTask(playlists, order: order, ranks: ranks, into: $shown)
-        .task(id: engine.libraryVersion) {
+        .task(id: engine.libraryRefresh) {
             let core = engine.core
             playlists = (try? await Task.detached { try core.playlists(query: "", offset: 0, limit: 20000) }.value) ?? []
             ranks = await engine.addedRanks()

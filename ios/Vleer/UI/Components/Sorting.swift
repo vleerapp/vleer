@@ -109,7 +109,7 @@ struct SortOrder: Hashable {
         return result
     }
 
-    func sorted<T: Sortable>(_ items: [T], ranks: [String: Int], dates: [String: String] = [:]) async -> [T] {
+    func sortedNow<T: Sortable>(_ items: [T], ranks: [String: Int], dates: [String: String] = [:]) -> [T] {
         let key = key
         let ascending = ascending
         var positions = [String: Int](minimumCapacity: items.count)
@@ -119,53 +119,58 @@ struct SortOrder: Hashable {
             }
         }
         let alphabetical = isAlphabetical
-        return await Task.detached(priority: .userInitiated) {
-            items.sorted { lhs, rhs in
-                let result: ComparisonResult
-                if alphabetical {
-                    let leftText: String
-                    let rightText: String
-                    switch key {
-                    case .artist:
-                        leftText = lhs.sortArtist
-                        rightText = rhs.sortArtist
-                    case .album:
-                        leftText = lhs.sortAlbum
-                        rightText = rhs.sortAlbum
-                    default:
-                        leftText = lhs.sortName
-                        rightText = rhs.sortName
-                    }
-                    let leftSymbol = LetterEntry.letter(for: leftText) == "#"
-                    let rightSymbol = LetterEntry.letter(for: rightText) == "#"
-                    if leftSymbol != rightSymbol {
-                        return rightSymbol
-                    }
-                }
+        return items.sorted { lhs, rhs in
+            let result: ComparisonResult
+            if alphabetical {
+                let leftText: String
+                let rightText: String
                 switch key {
-                case .playlistOrder:
-                    let left = positions[lhs.sortID] ?? 0
-                    let right = positions[rhs.sortID] ?? 0
-                    result = left == right ? .orderedSame : (left < right ? .orderedAscending : .orderedDescending)
-                case .album:
-                    let byAlbum = lhs.sortAlbum.localizedCaseInsensitiveCompare(rhs.sortAlbum)
-                    result = byAlbum == .orderedSame ? lhs.sortName.localizedCaseInsensitiveCompare(rhs.sortName) : byAlbum
-                case .releaseDate:
-                    let left = lhs.sortDate.isEmpty ? (dates[lhs.sortID] ?? "") : lhs.sortDate
-                    let right = rhs.sortDate.isEmpty ? (dates[rhs.sortID] ?? "") : rhs.sortDate
-                    result = left.compare(right)
-                case .dateAdded:
-                    let left = ranks[lhs.sortID] ?? Int.max
-                    let right = ranks[rhs.sortID] ?? Int.max
-                    result = left == right ? .orderedSame : (left > right ? .orderedAscending : .orderedDescending)
-                case .name:
-                    result = lhs.sortName.localizedCaseInsensitiveCompare(rhs.sortName)
                 case .artist:
-                    let byArtist = lhs.sortArtist.localizedCaseInsensitiveCompare(rhs.sortArtist)
-                    result = byArtist == .orderedSame ? lhs.sortName.localizedCaseInsensitiveCompare(rhs.sortName) : byArtist
+                    leftText = lhs.sortArtist
+                    rightText = rhs.sortArtist
+                case .album:
+                    leftText = lhs.sortAlbum
+                    rightText = rhs.sortAlbum
+                default:
+                    leftText = lhs.sortName
+                    rightText = rhs.sortName
                 }
-                return ascending ? result == .orderedAscending : result == .orderedDescending
+                let leftSymbol = LetterEntry.letter(for: leftText) == "#"
+                let rightSymbol = LetterEntry.letter(for: rightText) == "#"
+                if leftSymbol != rightSymbol {
+                    return rightSymbol
+                }
             }
+            switch key {
+            case .playlistOrder:
+                let left = positions[lhs.sortID] ?? 0
+                let right = positions[rhs.sortID] ?? 0
+                result = left == right ? .orderedSame : (left < right ? .orderedAscending : .orderedDescending)
+            case .album:
+                let byAlbum = lhs.sortAlbum.localizedCaseInsensitiveCompare(rhs.sortAlbum)
+                result = byAlbum == .orderedSame ? lhs.sortName.localizedCaseInsensitiveCompare(rhs.sortName) : byAlbum
+            case .releaseDate:
+                let left = lhs.sortDate.isEmpty ? (dates[lhs.sortID] ?? "") : lhs.sortDate
+                let right = rhs.sortDate.isEmpty ? (dates[rhs.sortID] ?? "") : rhs.sortDate
+                result = left.compare(right)
+            case .dateAdded:
+                let left = ranks[lhs.sortID] ?? Int.max
+                let right = ranks[rhs.sortID] ?? Int.max
+                result = left == right ? .orderedSame : (left > right ? .orderedAscending : .orderedDescending)
+            case .name:
+                result = lhs.sortName.localizedCaseInsensitiveCompare(rhs.sortName)
+            case .artist:
+                let byArtist = lhs.sortArtist.localizedCaseInsensitiveCompare(rhs.sortArtist)
+                result = byArtist == .orderedSame ? lhs.sortName.localizedCaseInsensitiveCompare(rhs.sortName) : byArtist
+            }
+            return ascending ? result == .orderedAscending : result == .orderedDescending
+        }
+    }
+
+    func sorted<T: Sortable>(_ items: [T], ranks: [String: Int], dates: [String: String] = [:]) async -> [T] {
+        let order = self
+        return await Task.detached(priority: .userInitiated) {
+            order.sortedNow(items, ranks: ranks, dates: dates)
         }.value
     }
 }

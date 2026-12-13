@@ -4,11 +4,16 @@ import VleerKit
 struct PlaylistDetailView: View {
     @Environment(Engine.self) private var engine
     let playlist: PlaylistInfo
-    @State private var songs: [SongInfo] = []
-    @State private var info: PlaylistInfo?
+    @State private var loaded: PlaylistPage?
+
+    private var page: PlaylistPage {
+        loaded ?? engine.page("playlist:\(playlist.id)", PlaylistPage.load(playlist.id))
+    }
+
+    private var songs: [SongInfo] { page.songs }
 
     private var current: PlaylistInfo {
-        info ?? playlist
+        page.info ?? playlist
     }
 
     private var playlistSubtitle: String {
@@ -27,16 +32,24 @@ struct PlaylistDetailView: View {
             keys: [.playlistOrder, .dateAdded, .name, .artist, .album, .releaseDate],
             sortStoreKey: "playlistSongs"
         ) {
-            VStack(spacing: 0) {
-                StatusList()
-                DetailHeader(imageId: current.imageId, title: current.name, subtitle: playlistSubtitle)
-            }
+            DetailHeader(imageId: current.imageId, title: current.name, subtitle: playlistSubtitle)
         }
-        .task(id: engine.libraryVersion) {
-            let core = engine.core
-            let id = playlist.id
-            songs = (try? await Task.detached { try core.playlistSongs(playlistId: id) }.value) ?? []
-            info = (try? await Task.detached { try core.playlistInfo(playlistId: id) }.value) ?? nil
+        .task(id: engine.libraryRefresh) {
+            loaded = await engine.refreshPage("playlist:\(playlist.id)", PlaylistPage.load(playlist.id))
+        }
+    }
+}
+
+struct PlaylistPage: Sendable {
+    let songs: [SongInfo]
+    let info: PlaylistInfo?
+
+    static func load(_ id: String) -> @Sendable (VleerCore) -> PlaylistPage {
+        { core in
+            PlaylistPage(
+                songs: (try? core.playlistSongs(playlistId: id)) ?? [],
+                info: (try? core.playlistInfo(playlistId: id)) ?? nil
+            )
         }
     }
 }

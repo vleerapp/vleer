@@ -21,7 +21,7 @@ struct HomeView: View {
                         RootTitle(title: "Home")
                             .padding(.horizontal, Theme.margin)
                         Text(Self.welcome)
-                            .font(Font(Theme.mono("FeatureMono-Regular", 12, .caption1)))
+                            .font(Theme.subtext)
                             .foregroundStyle(Theme.accent)
                             .lineLimit(6)
                             .minimumScaleFactor(0.3)
@@ -50,7 +50,7 @@ struct HomeView: View {
             .rootTitle("Home")
             .routes()
         }
-        .task(id: engine.homeVersion + engine.libraryVersion) {
+        .task(id: engine.homeVersion + engine.libraryRefresh) {
             let core = engine.core
             played = (try? await Task.detached { try core.recentlyPlayed(limit: 12) }.value) ?? []
             added = (try? await Task.detached { try core.recentlyAdded(limit: 12) }.value) ?? []

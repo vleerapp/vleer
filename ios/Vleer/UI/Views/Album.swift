@@ -4,12 +4,17 @@ import VleerKit
 struct AlbumDetailView: View {
     @Environment(Engine.self) private var engine
     let album: AlbumInfo
-    @State private var songs: [SongInfo] = []
-    @State private var details: AlbumDetails?
-    @State private var info: AlbumInfo?
+    @State private var loaded: AlbumPage?
+
+    private var page: AlbumPage {
+        loaded ?? engine.page("album:\(album.id)", AlbumPage.load(album.id))
+    }
+
+    private var songs: [SongInfo] { page.songs }
+    private var details: AlbumDetails? { page.details }
 
     private var current: AlbumInfo {
-        info ?? album
+        page.info ?? album
     }
 
     private var artistNames: [String] {
@@ -46,12 +51,24 @@ struct AlbumDetailView: View {
                 subtitle: subtitle
             )
         }
-        .task {
-            let core = engine.core
-            let id = album.id
-            songs = (try? await Task.detached { try core.albumSongs(albumId: id) }.value) ?? []
-            details = try? await Task.detached { try core.albumDetails(albumId: id) }.value
-            info = (try? await Task.detached { try core.albumInfo(albumId: id) }.value) ?? nil
+        .task(id: engine.libraryRefresh) {
+            loaded = await engine.refreshPage("album:\(album.id)", AlbumPage.load(album.id))
+        }
+    }
+}
+
+struct AlbumPage: Sendable {
+    let songs: [SongInfo]
+    let details: AlbumDetails?
+    let info: AlbumInfo?
+
+    static func load(_ id: String) -> @Sendable (VleerCore) -> AlbumPage {
+        { core in
+            AlbumPage(
+                songs: (try? core.albumSongs(albumId: id)) ?? [],
+                details: try? core.albumDetails(albumId: id),
+                info: (try? core.albumInfo(albumId: id)) ?? nil
+            )
         }
     }
 }

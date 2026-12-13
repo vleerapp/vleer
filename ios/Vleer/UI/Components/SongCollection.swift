@@ -43,7 +43,15 @@ struct SongCollectionView<Header: View>: View {
     }
 
     private var displayed: [SongInfo] {
-        sortable ? shown : songs
+        guard sortable else { return songs }
+        if shown.isEmpty && !songs.isEmpty {
+            return order.sortedNow(
+                songs,
+                ranks: ranks.isEmpty ? (engine.cachedRanks ?? [:]) : ranks,
+                dates: dates.isEmpty ? (engine.cachedDates ?? [:]) : dates
+            )
+        }
+        return shown
     }
 
     var body: some View {

@@ -51,7 +51,7 @@ struct MissingSongsView: View {
 
             VStack(alignment: .leading, spacing: Theme.gapSmall) {
                 Text("\(LocalFolders.displayName(folder)) · \(files.count) song\(files.count == 1 ? "" : "s")")
-                    .font(Theme.itemSubtitle)
+                    .font(Theme.subtext)
                     .foregroundStyle(Theme.textSecondary)
                 HStack(spacing: Theme.gapSmall) {
                     SettingsTextButton(title: allSelected ? "Deselect all" : "Select all") {
@@ -87,7 +87,7 @@ struct MissingSongsView: View {
                         toggle(group.files.map(\.path))
                     } label: {
                         Text("\(group.name) · \(group.files.count)")
-                            .font(Theme.bodyMedium)
+                            .font(Theme.body)
                             .foregroundStyle(
                                 group.files.allSatisfy { selected.contains($0.path) } ? Theme.accent : Theme.textSecondary
                             )
@@ -104,7 +104,7 @@ struct MissingSongsView: View {
         .environment(\.defaultMinListRowHeight, 0)
         .screenBackground()
         .pageTitle("Missing songs")
-        .task(id: engine.libraryVersion) {
+        .task(id: engine.libraryRefresh) {
             await reload()
         }
     }
@@ -118,15 +118,15 @@ struct MissingSongsView: View {
                 CoverView(imageId: file.imageId, size: Theme.rowArt)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(file.title)
-                        .font(Theme.itemTitle)
+                        .font(Theme.body)
                         .foregroundStyle(isSelected ? Theme.accent : Theme.text)
                         .lineLimit(1)
                     Text(file.artist)
-                        .font(Theme.itemSubtitle)
+                        .font(Theme.subtext)
                         .foregroundStyle(Theme.textSecondary)
                         .lineLimit(1)
                     Text(file.relativePath)
-                        .font(Theme.caption)
+                        .font(Theme.subtext)
                         .foregroundStyle(Theme.textSecondary)
                         .lineLimit(1)
                         .truncationMode(.middle)

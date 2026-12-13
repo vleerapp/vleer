@@ -57,7 +57,7 @@ struct SongsView: View {
         .pageTitle("Songs")
         .sortMenu($order, keys: [.dateAdded, .name, .artist, .album, .releaseDate], storeKey: "songs")
         .sortedTask(songs, order: order, ranks: ranks, dates: dates, into: $shown)
-        .task(id: engine.libraryVersion) {
+        .task(id: engine.libraryRefresh) {
             let core = engine.core
             songs = (try? await Task.detached {
                 try core.songs(query: nil, order: .default, ascending: true, offset: 0, limit: 20000)

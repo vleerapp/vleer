@@ -48,7 +48,7 @@ struct ArtistsView: View {
         .pageTitle("Artists")
         .sortMenu($order, keys: [.dateAdded, .name], storeKey: "artists")
         .sortedTask(artists, order: order, ranks: ranks, into: $shown)
-        .task(id: engine.libraryVersion) {
+        .task(id: engine.libraryRefresh) {
             let core = engine.core
             artists = (try? await Task.detached { try core.artists(query: "", offset: 0, limit: 20000) }.value) ?? []
             ranks = await engine.addedRanks()

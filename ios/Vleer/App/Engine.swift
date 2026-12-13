@@ -20,6 +20,7 @@ final class Engine {
     private(set) var libraryVersion = 0
     private(set) var homeVersion = 0
     private(set) var coversVersion = 0
+    var libraryRefresh: Int { libraryVersion + coversVersion }
     private(set) var serversVersion = 0
     private(set) var queueVersion = 0
     private(set) var downloadsVersion = 0
@@ -55,6 +56,7 @@ final class Engine {
     private let relay = EventRelay()
     @ObservationIgnored private var rankCache: (version: Int, ranks: [String: Int])?
     @ObservationIgnored private var dateCache: (version: Int, dates: [String: String])?
+    @ObservationIgnored private var pages: [String: Any] = [:]
 
     init() throws {
         AudioSession.activate()
@@ -76,6 +78,7 @@ final class Engine {
         core.rescan()
         BackgroundDownloads.shared.register(core: core)
         trackDownloads()
+        warm()
         Task {
             await refreshServers()
             await refreshDownloadUsage()
@@ -191,7 +194,9 @@ final class Engine {
 
     func handle(_ event: CoreEvent) {
         switch event {
-        case .libraryChanged: libraryVersion += 1
+        case .libraryChanged:
+            libraryVersion += 1
+            warm()
         case .homeChanged: homeVersion += 1
         case .coversChanged: coversVersion += 1
         case .serversChanged: serversVersion += 1
@@ -212,6 +217,44 @@ final class Engine {
 
     func shuffle(_ songs: [SongInfo]) {
         player.start(core.queueSetShuffled(songIds: songs.map(\.id)))
+    }
+
+    func page<T>(_ key: String, _ load: (VleerCore) -> T) -> T {
+        if let hit = pages[key] as? T {
+            return hit
+        }
+        let value = load(core)
+        store(key, value)
+        return value
+    }
+
+    func refreshPage<T: Sendable>(_ key: String, _ load: @escaping @Sendable (VleerCore) -> T) async -> T {
+        let core = core
+        let value = await Task.detached { load(core) }.value
+        store(key, value)
+        return value
+    }
+
+    private func store(_ key: String, _ value: Any) {
+        if pages.count > 48 {
+            pages.removeAll()
+        }
+        pages[key] = value
+    }
+
+    var cachedRanks: [String: Int]? {
+        rankCache.flatMap { $0.version == libraryVersion ? $0.ranks : nil }
+    }
+
+    var cachedDates: [String: String]? {
+        dateCache.flatMap { $0.version == libraryVersion ? $0.dates : nil }
+    }
+
+    func warm() {
+        Task {
+            _ = await addedRanks()
+            _ = await songDates()
+        }
     }
 
     func addedRanks() async -> [String: Int] {

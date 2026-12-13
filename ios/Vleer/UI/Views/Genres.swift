@@ -47,7 +47,7 @@ struct GenresView: View {
         .pageTitle("Genres")
         .sortMenu($order, keys: [.dateAdded, .name], storeKey: "genres")
         .sortedTask(genres, order: order, ranks: ranks, into: $shown)
-        .task(id: engine.libraryVersion + engine.coversVersion) {
+        .task(id: engine.libraryRefresh) {
             let core = engine.core
             genres = (try? await Task.detached { try core.genres(query: "") }.value) ?? []
             ranks = await engine.addedRanks()

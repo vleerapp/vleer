@@ -55,7 +55,7 @@ struct AlbumsView: View {
         .pageTitle("Albums")
         .sortMenu($order, keys: [.dateAdded, .name, .artist, .releaseDate], storeKey: "albums")
         .sortedTask(albums, order: order, ranks: ranks, into: $shown)
-        .task(id: engine.libraryVersion) {
+        .task(id: engine.libraryRefresh) {
             let core = engine.core
             albums = (try? await Task.detached { try core.albums(query: "", offset: 0, limit: 20000) }.value) ?? []
             ranks = await engine.addedRanks()

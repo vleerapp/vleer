@@ -4,25 +4,29 @@ import VleerKit
 struct GenreDetailView: View {
     @Environment(Engine.self) private var engine
     let genre: GenreInfo
-    @State private var songs: [SongInfo] = []
-    @State private var loaded = false
+    @State private var fresh: [SongInfo]?
+
+    private var songs: [SongInfo] {
+        fresh ?? engine.page("genre:\(genre.id)", GenreDetailView.load(genre.id))
+    }
+
+    static func load(_ id: String) -> @Sendable (VleerCore) -> [SongInfo] {
+        { core in (try? core.genreSongs(genreId: id)) ?? [] }
+    }
 
     private var subtitle: String {
-        let count = loaded ? songs.count : Int(genre.songCount)
+        let count = songs.count
         let noun = count == 1 ? "song" : "songs"
         let total = songs.reduce(0) { $0 + Int($1.durationMs) }
-        return loaded && total > 0 ? "\(count) \(noun) · \(formatTotalDuration(milliseconds: total))" : "\(count) \(noun)"
+        return total > 0 ? "\(count) \(noun) · \(formatTotalDuration(milliseconds: total))" : "\(count) \(noun)"
     }
 
     var body: some View {
         SongCollectionView(songs: songs, more: .genre(genre), sortStoreKey: "genreSongs") {
             DetailHeader(imageId: genre.imageId, title: genre.name, subtitle: subtitle)
         }
-        .task {
-            let core = engine.core
-            let id = genre.id
-            songs = (try? await Task.detached { try core.genreSongs(genreId: id) }.value) ?? []
-            loaded = true
+        .task(id: engine.libraryRefresh) {
+            fresh = await engine.refreshPage("genre:\(genre.id)", GenreDetailView.load(genre.id))
         }
     }
 }

@@ -43,6 +43,7 @@ struct LibraryView: View {
                     VStack(spacing: 0) {
                         RootTitle(title: "Library")
                             .padding(.bottom, Theme.gapSmall)
+                        StatusList()
                         ForEach(LibrarySection.allCases) { section in
                             NavigationLink(value: section) {
                                 NavigationRow(icon: section.icon, title: section.rawValue)
@@ -73,10 +74,10 @@ struct LibraryView: View {
             .rootTitle("Library")
             .routes()
         }
-        .task(id: engine.libraryVersion + engine.coversVersion) {
+        .task(id: engine.libraryRefresh) {
             let core = engine.core
             let entries = (try? await Task.detached { try core.libraryRecent(limit: 200) }.value) ?? []
-            let shown: Set<String> = ["Album", "Artist", "Playlist"]
+            let shown: Set<String> = ["Album", "Playlist"]
             recent = entries.filter { shown.contains($0.kind) }.prefix(60).map { $0 }
         }
     }
@@ -90,12 +91,6 @@ struct LibraryView: View {
             }
             .buttonStyle(.plain)
             .menu(.album(AlbumInfo(id: entry.id, title: entry.title, artist: entry.subtitle, imageId: entry.imageId, year: nil)))
-        case "Artist":
-            NavigationLink(value: ArtistInfo(id: entry.id, name: entry.title, imageId: entry.imageId)) {
-                MediaCard(imageId: entry.imageId, title: entry.title, subtitle: "Artist", circular: true)
-            }
-            .buttonStyle(.plain)
-            .menu(.artist(ArtistInfo(id: entry.id, name: entry.title, imageId: entry.imageId)))
         case "Playlist":
             NavigationLink(value: PlaylistInfo(id: entry.id, name: entry.title, imageId: entry.imageId, songCount: 0)) {
                 MediaCard(imageId: entry.imageId, title: entry.title, subtitle: "Playlist")
