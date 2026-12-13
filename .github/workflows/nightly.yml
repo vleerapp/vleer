@@ -749,8 +749,13 @@ jobs:
         run: |
           set -euo pipefail
           gh run download "${{ github.run_id }}" --repo "${{ github.repository }}" --name ipameta --dir ipameta
+          PLAIN=$(printf '%s\n' "$NOTES" | sed -E \
+            -e 's/^### :[a-z_0-9-]+: *//' \
+            -e 's/^- \[`[0-9a-f]+`\]\([^)]*\) - /- /' \
+            -e 's/ by \[@[^]]+\]\([^)]*\)$//' \
+            -e 's/\*\*([^*]+)\*\*/\1/g')
           jq -n --slurpfile meta ipameta/meta.json --arg full "$VERSION" --arg date "$(date -u +%FT%TZ)" \
-            --arg notes "$NOTES" --arg cdn "https://cdn.vleer.app" '
+            --arg notes "$PLAIN" --arg cdn "https://cdn.vleer.app" '
               $meta[0] as $m
               | {
                   name: "Vleer Nightly",
@@ -771,7 +776,7 @@ jobs:
                     screenshots: [],
                     appPermissions: {entitlements: [], privacy: {NSLocalNetworkUsageDescription: "Vleer connects to music servers on your local network."}},
                     versions: [{
-                      version: $m.version,
+                      version: $full,
                       buildVersion: $m.build,
                       date: $date,
                       localizedDescription: $notes,
