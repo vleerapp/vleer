@@ -8,7 +8,7 @@ use crate::ui::app::MainWindow;
 use crate::ui::assets::image_cache::vleer_cache;
 use crate::ui::components::div::{flex_col, flex_row};
 use crate::ui::components::icons::{self, icon};
-use crate::ui::components::nav::{open_album, open_artist_named};
+use crate::ui::components::nav::{open_album, open_artist, open_artist_named};
 use crate::ui::components::scroller::SmoothScrollable;
 use crate::ui::core_glue::{
     play_album_last, play_album_next, play_artist_now, play_playlist_last, play_playlist_next,
@@ -742,6 +742,7 @@ pub fn artist_context_menu_items(artist_id: Cuid, cx: &App) -> Vec<ContextMenuIt
             }
         }),
         ContextMenuItem::entry(pin_label, pin_icon, {
+            let artist_id = artist_id.clone();
             move |_, cx| {
                 let id = &artist_id;
                 write_and_notify_pinned(cx, move |db| {
@@ -752,7 +753,10 @@ pub fn artist_context_menu_items(artist_id: Cuid, cx: &App) -> Vec<ContextMenuIt
             }
         }),
         ContextMenuItem::separator(),
-        ContextMenuItem::entry("Go to albums", icons::ALBUM, move |_, _| {}),
+        ContextMenuItem::entry("Go to albums", icons::ALBUM, {
+            let id = artist_id.clone();
+            move |window, cx| open_artist(id.clone(), window, cx)
+        }),
         // to be implemented
         // ContextMenuItem::entry("Properties", icons::PROPERTIES, move |_, _| {}),
     ]
