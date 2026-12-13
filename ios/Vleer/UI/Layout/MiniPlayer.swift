@@ -33,9 +33,11 @@ struct MiniPlayerContent: View {
                 HStack(spacing: 0) {
                     cover
                         .zIndex(1)
-                    VStack(alignment: .leading, spacing: 0) {
-                        MarqueeText(text: player.current?.title ?? "Not Playing", font: Theme.subtextStrong, color: Theme.text, bleed: textGap)
-                        MarqueeText(text: player.current?.artist ?? "Artist", font: Theme.subtextRegular, color: Theme.text, bleed: textGap)
+                    MarqueeScope {
+                        VStack(alignment: .leading, spacing: 0) {
+                            MarqueeText(text: player.current?.title ?? "Not Playing", font: Theme.subtextStrong, color: Theme.text, bleed: textGap)
+                            MarqueeText(text: player.current?.artist ?? "Artist", font: Theme.subtextRegular, color: Theme.text, bleed: textGap)
+                        }
                     }
                     .padding(.leading, textGap)
                     Spacer(minLength: Theme.gapSmall)

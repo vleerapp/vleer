@@ -139,10 +139,12 @@ struct PlayerView: View, Equatable {
     private func titleBlock(title: Font, subtitle: Font) -> some View {
         let player = engine.player
         let artist = player.current?.artist ?? "Artist"
-        return VStack(alignment: .leading, spacing: 4) {
-            MarqueeText(text: player.current?.title ?? "Not Playing", font: title, color: Theme.text)
-            if !artist.isEmpty {
-                MarqueeText(text: artist, font: subtitle, color: Theme.textSecondary)
+        return MarqueeScope {
+            VStack(alignment: .leading, spacing: 4) {
+                MarqueeText(text: player.current?.title ?? "Not Playing", font: title, color: Theme.text)
+                if !artist.isEmpty {
+                    MarqueeText(text: artist, font: subtitle, color: Theme.textSecondary)
+                }
             }
         }
     }
