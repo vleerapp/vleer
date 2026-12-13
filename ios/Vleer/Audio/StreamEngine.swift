@@ -1,195 +1,380 @@
 import AVFoundation
-import MediaToolbox
+import Foundation
+import VleerKit
 
-final class TapContext {
-    let dsp: AudioDSP
-    var interleaved = false
-    var channelCount = 2
-    var isFloat32 = true
-    var integerBits = 0
-    var integerScale: Float = 1
-    var capacity = 0
-    let table = UnsafeMutablePointer<UnsafeMutablePointer<Float>>.allocate(capacity: AudioDSP.maxChannels)
-    var planes: [UnsafeMutablePointer<Float>] = []
+final class SampleRing: @unchecked Sendable {
+    private var lock = os_unfair_lock()
+    private let storage: UnsafeMutablePointer<Float>
+    let capacity: Int
+    private var head = 0
+    private var count = 0
 
-    init(dsp: AudioDSP) {
-        self.dsp = dsp
+    init(capacity: Int) {
+        self.capacity = capacity
+        storage = UnsafeMutablePointer<Float>.allocate(capacity: capacity)
+        storage.initialize(repeating: 0, count: capacity)
     }
 
-    func allocate(frames: Int, channels: Int) {
-        for plane in planes {
-            plane.deallocate()
+    deinit {
+        storage.deallocate()
+    }
+
+    var available: Int {
+        os_unfair_lock_lock(&lock)
+        defer { os_unfair_lock_unlock(&lock) }
+        return count
+    }
+
+    var space: Int {
+        os_unfair_lock_lock(&lock)
+        defer { os_unfair_lock_unlock(&lock) }
+        return capacity - count
+    }
+
+    func clear() {
+        os_unfair_lock_lock(&lock)
+        head = 0
+        count = 0
+        os_unfair_lock_unlock(&lock)
+    }
+
+    func write(_ samples: UnsafeBufferPointer<Float>) -> Int {
+        guard let base = samples.baseAddress else { return 0 }
+        os_unfair_lock_lock(&lock)
+        defer { os_unfair_lock_unlock(&lock) }
+        let amount = min(samples.count, capacity - count)
+        var tail = (head + count) % capacity
+        var done = 0
+        while done < amount {
+            let run = min(amount - done, capacity - tail)
+            (storage + tail).update(from: base + done, count: run)
+            done += run
+            tail = (tail + run) % capacity
         }
-        capacity = max(frames, 1)
+        count += amount
+        return amount
+    }
+
+    func read(into target: UnsafeMutablePointer<Float>, samples: Int) -> Int {
+        os_unfair_lock_lock(&lock)
+        defer { os_unfair_lock_unlock(&lock) }
+        let amount = min(samples, count)
+        var done = 0
+        while done < amount {
+            let run = min(amount - done, capacity - head)
+            (target + done).update(from: storage + head, count: run)
+            done += run
+            head = (head + run) % capacity
+        }
+        count -= amount
+        return amount
+    }
+}
+
+final class StreamTrack: @unchecked Sendable {
+    let songId: String
+    let channels: Int
+    let sampleRate: Double
+    private let stream: AudioStream
+    private let ring: SampleRing
+    private var lock = os_unfair_lock()
+    private var played: Int64 = 0
+    private var base: Double = 0
+    private var pendingSeek: Double?
+    private var seeking = false
+    private var ended = false
+    private var cancelled = false
+    private var finished = false
+    private var started = false
+    private let scratch: UnsafeMutablePointer<Float>
+    private let planes: [UnsafeMutablePointer<Float>]
+    private let table: UnsafeMutablePointer<UnsafeMutablePointer<Float>>
+    private static let chunkFrames = 4096
+    private static let bufferSeconds = 12.0
+    var onFinish: (@Sendable () -> Void)?
+
+    init(songId: String, stream: AudioStream) {
+        self.songId = songId
+        self.stream = stream
+        channels = max(Int(stream.channels()), 1)
+        sampleRate = Double(stream.sampleRate())
+        ring = SampleRing(capacity: Int(sampleRate * Self.bufferSeconds) * channels)
+        scratch = UnsafeMutablePointer<Float>.allocate(capacity: Self.chunkFrames * channels)
         planes = (0..<min(channels, AudioDSP.maxChannels)).map { _ in
-            UnsafeMutablePointer<Float>.allocate(capacity: capacity)
+            UnsafeMutablePointer<Float>.allocate(capacity: Self.chunkFrames)
         }
-    }
-
-    var canProcess: Bool {
-        isFloat32 || integerBits == 16 || integerBits == 32
-    }
-
-    func processInteger(_ buffers: UnsafeMutableAudioBufferListPointer, frames: Int, time: Double) {
-        if integerBits == 16 {
-            convert(Int16.self, buffers, frames: frames, time: time)
-        } else if integerBits == 32 {
-            convert(Int32.self, buffers, frames: frames, time: time)
-        }
-    }
-
-    private func convert<T: FixedWidthInteger & SignedInteger>(
-        _ type: T.Type,
-        _ buffers: UnsafeMutableAudioBufferListPointer,
-        frames: Int,
-        time: Double
-    ) {
-        let inverse = 1 / integerScale
-        let peak = integerScale - 1
-        if interleaved {
-            guard let first = buffers.first, let data = first.mData else { return }
-            let channels = min(max(Int(first.mNumberChannels), 1), planes.count)
-            let samples = data.assumingMemoryBound(to: T.self)
-            let stride = Int(first.mNumberChannels)
-            for channel in 0..<channels {
-                let plane = planes[channel]
-                for frame in 0..<frames {
-                    plane[frame] = Float(samples[frame * stride + channel]) * inverse
-                }
-                table[channel] = plane
-            }
-            dsp.process(channels: table, channelCount: channels, frames: frames, time: time)
-            for channel in 0..<channels {
-                let plane = planes[channel]
-                for frame in 0..<frames {
-                    samples[frame * stride + channel] = T(max(-1, min(1, plane[frame])) * peak)
-                }
-            }
-        } else {
-            var used = 0
-            for buffer in buffers where used < planes.count {
-                if buffer.mData != nil {
-                    let plane = planes[used]
-                    let samples = buffer.mData!.assumingMemoryBound(to: T.self)
-                    for frame in 0..<frames {
-                        plane[frame] = Float(samples[frame]) * inverse
-                    }
-                    table[used] = plane
-                    used += 1
-                }
-            }
-            dsp.process(channels: table, channelCount: used, frames: frames, time: time)
-            used = 0
-            for buffer in buffers where used < planes.count {
-                if buffer.mData != nil {
-                    let plane = planes[used]
-                    let samples = buffer.mData!.assumingMemoryBound(to: T.self)
-                    for frame in 0..<frames {
-                        samples[frame] = T(max(-1, min(1, plane[frame])) * peak)
-                    }
-                    used += 1
-                }
-            }
+        table = UnsafeMutablePointer<UnsafeMutablePointer<Float>>.allocate(capacity: AudioDSP.maxChannels)
+        for (index, plane) in planes.enumerated() {
+            table[index] = plane
         }
     }
 
     deinit {
+        scratch.deallocate()
         for plane in planes {
             plane.deallocate()
         }
         table.deallocate()
     }
-}
 
-enum AudioTap {
-    @MainActor
-    static func attach(to item: AVPlayerItem, dsp: AudioDSP) async {
-        guard let tap = make(dsp: dsp) else { return }
-        guard let track = try? await item.asset.loadTracks(withMediaType: .audio).first else { return }
-        let parameters = AVMutableAudioMixInputParameters(track: track)
-        parameters.audioTapProcessor = tap
-        let mix = AVMutableAudioMix()
-        mix.inputParameters = [parameters]
-        item.audioMix = mix
+    func begin() {
+        os_unfair_lock_lock(&lock)
+        let first = !started
+        started = true
+        os_unfair_lock_unlock(&lock)
+        guard first else { return }
+        let thread = Thread { [self] in decodeLoop() }
+        thread.name = "vleer-decode"
+        thread.qualityOfService = .userInitiated
+        thread.start()
     }
 
-    private static func make(dsp: AudioDSP) -> MTAudioProcessingTap? {
-        let context = TapContext(dsp: dsp)
-        var callbacks = MTAudioProcessingTapCallbacks(
-            version: kMTAudioProcessingTapCallbacksVersion_0,
-            clientInfo: Unmanaged.passRetained(context).toOpaque(),
-            init: { _, clientInfo, storageOut in
-                storageOut.pointee = clientInfo
-            },
-            finalize: { tap in
-                Unmanaged<TapContext>.fromOpaque(MTAudioProcessingTapGetStorage(tap)).release()
-            },
-            prepare: { tap, maxFrames, format in
-                let context = Unmanaged<TapContext>.fromOpaque(MTAudioProcessingTapGetStorage(tap)).takeUnretainedValue()
-                let description = format.pointee
-                context.interleaved = description.mFormatFlags & kAudioFormatFlagIsNonInterleaved == 0
-                context.channelCount = Int(description.mChannelsPerFrame)
-                context.isFloat32 = description.mFormatFlags & kAudioFormatFlagIsFloat != 0 && description.mBitsPerChannel == 32
-                let isInteger = description.mFormatFlags & kAudioFormatFlagIsSignedInteger != 0
-                    && description.mFormatFlags & kAudioFormatFlagIsFloat == 0
-                context.integerBits = isInteger ? Int(description.mBitsPerChannel) : 0
-                let fraction = Int((description.mFormatFlags & kLinearPCMFormatFlagsSampleFractionMask) >> UInt32(kLinearPCMFormatFlagsSampleFractionShift))
-                context.integerScale = fraction > 0 ? Float(1 << fraction) : Float(UInt64(1) << UInt64(max(description.mBitsPerChannel, 1) - 1))
-                context.allocate(frames: Int(maxFrames), channels: context.channelCount)
-                context.dsp.prepare(sampleRate: description.mSampleRate, isFloat32: context.canProcess)
-            },
-            unprepare: { _ in },
-            process: { tap, frames, _, bufferList, framesOut, flagsOut in
-                var range = CMTimeRange.invalid
-                let status = MTAudioProcessingTapGetSourceAudio(tap, frames, bufferList, flagsOut, &range, framesOut)
-                guard status == noErr else { return }
-                let context = Unmanaged<TapContext>.fromOpaque(MTAudioProcessingTapGetStorage(tap)).takeUnretainedValue()
-                guard context.canProcess else { return }
-                let buffers = UnsafeMutableAudioBufferListPointer(bufferList)
-                let count = min(Int(framesOut.pointee), context.capacity)
-                let time = range.start.isNumeric ? range.start.seconds : -1
-                if !context.isFloat32 {
-                    context.processInteger(buffers, frames: count, time: time)
-                    return
+    func cancel() {
+        os_unfair_lock_lock(&lock)
+        cancelled = true
+        os_unfair_lock_unlock(&lock)
+    }
+
+    var position: Double {
+        os_unfair_lock_lock(&lock)
+        defer { os_unfair_lock_unlock(&lock) }
+        if let pendingSeek {
+            return pendingSeek
+        }
+        return base + Double(played) / sampleRate
+    }
+
+    var bufferedSeconds: Double {
+        Double(ring.available / channels) / sampleRate
+    }
+
+    func seek(to seconds: Double) {
+        os_unfair_lock_lock(&lock)
+        pendingSeek = seconds
+        seeking = true
+        finished = false
+        os_unfair_lock_unlock(&lock)
+    }
+
+    private func decodeLoop() {
+        let chunk = UInt32(Self.chunkFrames * channels)
+        var pending: [Float] = []
+        var offset = 0
+        while true {
+            os_unfair_lock_lock(&lock)
+            let stop = cancelled
+            let target = pendingSeek
+            let done = ended
+            os_unfair_lock_unlock(&lock)
+            if stop {
+                return
+            }
+            if let target {
+                ring.clear()
+                pending = []
+                offset = 0
+                let landed = stream.seek(seconds: target)
+                ring.clear()
+                os_unfair_lock_lock(&lock)
+                if pendingSeek == target {
+                    pendingSeek = nil
+                    seeking = false
+                    base = landed ? target : base + Double(played) / sampleRate
+                    played = 0
+                    ended = false
                 }
-                if context.interleaved {
-                    guard let first = buffers.first, let data = first.mData else { return }
-                    let channels = min(max(Int(first.mNumberChannels), 1), context.planes.count)
-                    let interleaved = data.assumingMemoryBound(to: Float.self)
-                    for channel in 0..<channels {
-                        let plane = context.planes[channel]
-                        for frame in 0..<count {
-                            plane[frame] = interleaved[frame * channels + channel]
-                        }
-                        context.table[channel] = plane
+                os_unfair_lock_unlock(&lock)
+                continue
+            }
+            if offset >= pending.count {
+                if done {
+                    Thread.sleep(forTimeInterval: 0.02)
+                    continue
+                }
+                pending = stream.read(maxSamples: chunk)
+                offset = 0
+                if pending.isEmpty {
+                    os_unfair_lock_lock(&lock)
+                    if pendingSeek == nil {
+                        ended = true
                     }
-                    context.dsp.process(channels: context.table, channelCount: channels, frames: count, time: time)
-                    for channel in 0..<channels {
-                        let plane = context.planes[channel]
-                        for frame in 0..<count {
-                            interleaved[frame * channels + channel] = plane[frame]
-                        }
-                    }
-                } else {
-                    var used = 0
-                    for buffer in buffers where used < AudioDSP.maxChannels {
-                        if let data = buffer.mData {
-                            context.table[used] = data.assumingMemoryBound(to: Float.self)
-                            used += 1
-                        }
-                    }
-                    context.dsp.process(channels: context.table, channelCount: used, frames: count, time: time)
+                    os_unfair_lock_unlock(&lock)
+                    continue
                 }
             }
-        )
-        var tap: MTAudioProcessingTap?
-        let status = MTAudioProcessingTapCreate(
-            kCFAllocatorDefault,
-            &callbacks,
-            kMTAudioProcessingTapCreationFlag_PostEffects,
-            &tap
-        )
-        guard status == noErr, let tap else { return nil }
-        return tap
+            let written = pending.withUnsafeBufferPointer { buffer in
+                ring.write(UnsafeBufferPointer(rebasing: buffer[offset...]))
+            }
+            offset += written
+            if written == 0 {
+                Thread.sleep(forTimeInterval: 0.01)
+            }
+        }
+    }
+
+    func render(_ buffers: UnsafeMutableAudioBufferListPointer, frames: Int, dsp: AudioDSP) {
+        for buffer in buffers {
+            if let data = buffer.mData {
+                memset(data, 0, Int(buffer.mDataByteSize))
+            }
+        }
+        os_unfair_lock_lock(&lock)
+        let silent = seeking || cancelled
+        let isEnded = ended
+        os_unfair_lock_unlock(&lock)
+        guard !silent else { return }
+        var filled = 0
+        while filled < frames {
+            let want = min(frames - filled, Self.chunkFrames)
+            let got = ring.read(into: scratch, samples: want * channels) / channels
+            if got == 0 {
+                break
+            }
+            for channel in 0..<planes.count {
+                let plane = planes[channel]
+                for frame in 0..<got {
+                    plane[frame] = scratch[frame * channels + channel]
+                }
+            }
+            os_unfair_lock_lock(&lock)
+            let time = base + Double(played) / sampleRate
+            played += Int64(got)
+            os_unfair_lock_unlock(&lock)
+            dsp.process(channels: table, channelCount: planes.count, frames: got, time: time)
+            var index = 0
+            for buffer in buffers {
+                guard let data = buffer.mData?.assumingMemoryBound(to: Float.self) else { continue }
+                let source = planes[min(index, planes.count - 1)]
+                (data + filled).update(from: source, count: got)
+                index += 1
+            }
+            filled += got
+        }
+        if filled < frames, isEnded, ring.available == 0 {
+            os_unfair_lock_lock(&lock)
+            let notify = !finished
+            finished = true
+            os_unfair_lock_unlock(&lock)
+            if notify {
+                onFinish?()
+            }
+        }
+    }
+}
+
+final class TrackSlot: @unchecked Sendable {
+    private var lock = os_unfair_lock()
+    private var track: StreamTrack?
+
+    func set(_ value: StreamTrack?) {
+        os_unfair_lock_lock(&lock)
+        track = value
+        os_unfair_lock_unlock(&lock)
+    }
+
+    func get() -> StreamTrack? {
+        os_unfair_lock_lock(&lock)
+        defer { os_unfair_lock_unlock(&lock) }
+        return track
+    }
+}
+
+@MainActor
+final class StreamEngine {
+    private let engine = AVAudioEngine()
+    private var node: AVAudioSourceNode?
+    private var format: AVAudioFormat?
+    private let slot = TrackSlot()
+    private let dsp: AudioDSP
+    private var wantsRunning = false
+    private var observer: NSObjectProtocol?
+
+    init(dsp: AudioDSP) {
+        self.dsp = dsp
+        observer = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange,
+            object: engine,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.restartIfNeeded()
+            }
+        }
+    }
+
+    var track: StreamTrack? {
+        slot.get()
+    }
+
+    func load(_ track: StreamTrack, playing: Bool) {
+        slot.get()?.cancel()
+        let wanted = AVAudioFormat(standardFormatWithSampleRate: track.sampleRate, channels: AVAudioChannelCount(min(track.channels, 2)))
+        if let wanted, format != wanted {
+            rebuild(format: wanted, sampleRate: track.sampleRate)
+        }
+        dsp.prepare(sampleRate: track.sampleRate)
+        slot.set(track)
+        track.begin()
+        if playing {
+            play()
+        }
+    }
+
+    func clear() {
+        slot.get()?.cancel()
+        slot.set(nil)
+        pause()
+    }
+
+    func play() {
+        wantsRunning = true
+        guard !engine.isRunning else { return }
+        do {
+            try engine.start()
+        } catch {
+            Diagnostics.write("engine start failed \(error.localizedDescription)")
+        }
+    }
+
+    func pause() {
+        wantsRunning = false
+        engine.pause()
+    }
+
+    private func restartIfNeeded() {
+        guard wantsRunning, !engine.isRunning else { return }
+        try? engine.start()
+    }
+
+    private func rebuild(format wanted: AVAudioFormat, sampleRate: Double) {
+        let running = engine.isRunning
+        engine.stop()
+        if let node {
+            engine.detach(node)
+        }
+        try? AVAudioSession.sharedInstance().setPreferredSampleRate(sampleRate)
+        let slot = slot
+        let dsp = dsp
+        let created = AVAudioSourceNode(format: wanted) { _, _, frameCount, audioBufferList -> OSStatus in
+            let buffers = UnsafeMutableAudioBufferListPointer(audioBufferList)
+            guard let track = slot.get() else {
+                for buffer in buffers {
+                    if let data = buffer.mData {
+                        memset(data, 0, Int(buffer.mDataByteSize))
+                    }
+                }
+                return noErr
+            }
+            track.render(buffers, frames: Int(frameCount), dsp: dsp)
+            return noErr
+        }
+        engine.attach(created)
+        engine.connect(created, to: engine.mainMixerNode, format: wanted)
+        engine.prepare()
+        node = created
+        format = wanted
+        if running {
+            try? engine.start()
+        }
     }
 }
