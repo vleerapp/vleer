@@ -3,6 +3,22 @@ import Foundation
 import Observation
 import VleerKit
 
+enum Diagnostics {
+    static func write(_ line: String) {
+        let stamp = String(format: "%.3f", Date().timeIntervalSinceReferenceDate)
+        guard let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first?.appendingPathComponent("diag.txt"),
+              let data = "\(stamp) \(line)\n".data(using: .utf8)
+        else { return }
+        if let handle = try? FileHandle(forWritingTo: url) {
+            handle.seekToEndOfFile()
+            handle.write(data)
+            try? handle.close()
+        } else {
+            try? data.write(to: url)
+        }
+    }
+}
+
 @MainActor
 @Observable
 final class NativePlayer {
@@ -19,6 +35,7 @@ final class NativePlayer {
     }
 
     private static let preciseTimingLimitMs = 15 * 60 * 1000
+    @ObservationIgnored private var sampleCount = 0
     @ObservationIgnored private(set) var dsp = AudioDSP()
     @ObservationIgnored private let core: VleerCore
     @ObservationIgnored private let player = AVQueuePlayer()
@@ -35,7 +52,7 @@ final class NativePlayer {
     @ObservationIgnored private var seekInFlight = false
     @ObservationIgnored private var fallback: (song: SongInfo, url: URL, source: PlaybackSource)?
     @ObservationIgnored private var directUntil = Date.distantPast
-    private static let proxyPatience: Duration = .seconds(5)
+    private static let proxyPatience: Duration = .seconds(20)
     private static let directMemory: TimeInterval = 300
 
     private struct Prefetched {
@@ -177,13 +194,15 @@ final class NativePlayer {
         guard let target = seekTarget, !seekInFlight, !isLoading else { return }
         seekInFlight = true
         let generation = loadGeneration
+        Diagnostics.write(String(format: "seek begin target=%.3f current=%.3f remote=%d", target, player.currentTime().seconds, currentIsRemote ? 1 : 0))
         dsp.resetState()
         player.seek(
             to: CMTime(seconds: target, preferredTimescale: 600),
             toleranceBefore: .zero,
             toleranceAfter: .zero
-        ) { [weak self] _ in
+        ) { [weak self] finished in
             Task { @MainActor [weak self] in
+                Diagnostics.write(String(format: "seek end finished=%d target=%.3f current=%.3f", finished ? 1 : 0, target, self?.player.currentTime().seconds ?? -1))
                 self?.seekFinished(target, generation: generation)
             }
         }
@@ -299,6 +318,7 @@ final class NativePlayer {
         directUntil = Date().addingTimeInterval(Self.directMemory)
         discardPrefetch()
         let resume = position
+        Diagnostics.write("switch to direct resume=\(resume)")
         isLoading = true
         resetSeek()
         if resume > 1 {
@@ -311,6 +331,7 @@ final class NativePlayer {
     }
 
     private func activate(item: AVPlayerItem, song: SongInfo, source: PlaybackSource, generation: Int, logging: Bool, attached: AudioDSP? = nil) {
+        Diagnostics.write("activate url=\(URL(string: source.url)?.host ?? "file") remote=\(source.isRemote ? 1 : 0) hasFallback=\(source.fallbackUrl != nil ? 1 : 0)")
         lufs = source.lufs
         audioInfo = source.info
         currentIsRemote = source.isRemote
@@ -363,6 +384,12 @@ final class NativePlayer {
             performSeek()
             prefetchNext(generation: generation)
         case .failed:
+            let error = item.error as NSError?
+            Diagnostics.write("item failed code=\(error?.code ?? 0) \(error?.localizedDescription ?? "-") position=\(position)")
+            NSLog("[vleer] item failed domain=%@ code=%ld desc=%@ underlying=%@", error?.domain ?? "-", error?.code ?? 0, error?.localizedDescription ?? "-", String(describing: error?.userInfo[NSUnderlyingErrorKey]))
+            for event in item.errorLog()?.events ?? [] {
+                NSLog("[vleer] errorlog status=%ld domain=%@ comment=%@ uri=%@", event.errorStatusCode, event.errorDomain, event.errorComment ?? "-", event.uri ?? "-")
+            }
             if switchToDirect(generation: generation) {
                 return
             }
@@ -407,6 +434,8 @@ final class NativePlayer {
     }
 
     private func fail(_ message: String) {
+        NSLog("[vleer] fail: %@", message)
+        Diagnostics.write("fail \(message)")
         failure = message
         isLoading = false
         isPlaying = false
@@ -433,6 +462,10 @@ final class NativePlayer {
             MainActor.assumeIsolated {
                 guard let self, self.current != nil, !self.isLoading, !self.scrubbing, self.seekTarget == nil else { return }
                 self.position = seconds
+                self.sampleCount += 1
+                if self.sampleCount % 12 == 0 {
+                    Diagnostics.write(String(format: "sample position=%.3f rate=%.1f status=%d", seconds, self.player.rate, self.player.timeControlStatus.rawValue))
+                }
                 self.report()
             }
         }
@@ -474,7 +507,7 @@ final class NativePlayer {
     }
 
     private static func item(_ url: URL, of song: SongInfo) -> AVPlayerItem {
-        let precise = song.durationMs < preciseTimingLimitMs
+        let precise = (url.isFileURL || url.host == "127.0.0.1") && song.durationMs < preciseTimingLimitMs
         return AVPlayerItem(asset: AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: precise]))
     }
 
