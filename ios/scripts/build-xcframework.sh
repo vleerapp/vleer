@@ -25,7 +25,11 @@ for target in aarch64-apple-ios aarch64-apple-ios-sim; do
 done
 
 cargo build -p vleer-ffi ${CARGO_FLAGS[@]+"${CARGO_FLAGS[@]}"}
-HOST_LIB="$ROOT/target/$PROFILE_DIR/libvleer_ffi.dylib"
+case "$(uname -s)" in
+  Darwin) HOST_EXT=dylib ;;
+  *) HOST_EXT=so ;;
+esac
+HOST_LIB="$ROOT/target/$PROFILE_DIR/libvleer_ffi.$HOST_EXT"
 
 rm -rf "$OUT"
 mkdir -p "$OUT/bindings" "$OUT/headers"
