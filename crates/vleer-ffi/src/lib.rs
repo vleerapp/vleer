@@ -7,6 +7,7 @@ mod playback;
 mod playlists;
 mod servers;
 mod settings;
+mod stream;
 mod types;
 
 pub use core::{CoreEvent, CoreListener, VleerCore};
@@ -17,6 +18,7 @@ pub use lyrics::*;
 pub use playlists::*;
 pub use servers::*;
 pub use settings::*;
+pub use stream::AudioStream;
 pub use types::*;
 
 uniffi::setup_scaffolding!();

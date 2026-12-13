@@ -1,7 +1,7 @@
 use crate::data::config::QualitySetting;
 use crate::data::db::Database;
 use crate::data::models::{Cuid, RemoteChoice};
-use crate::data::subsonic::{AuthKind, Client, ServerInfo, StreamResponse, looks_like_error_body};
+use crate::data::subsonic::{AuthKind, Client, ServerInfo, looks_like_error_body};
 use crate::data::sync::load_secret;
 use anyhow::{Context, Result, anyhow, bail};
 use parking_lot::{Condvar, Mutex};
@@ -13,11 +13,13 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use tracing::{debug, warn};
 
-const BLOCK: u64 = 256 * 1024;
-const FIRST_CHUNK_BLOCKS: u64 = 1;
-const CHUNK_BLOCKS: u64 = 4;
+const BLOCK: u64 = 64 * 1024;
+const FIRST_CHUNK_BLOCKS: u64 = 4;
+const CHUNK_BLOCKS: u64 = 32;
+const JUMP_BLOCKS: u64 = 1;
 const READ_TIMEOUT: Duration = Duration::from_secs(30);
 const RETRIES: u32 = 5;
+const OPEN_ATTEMPTS: u32 = 3;
 const LOSSLESS: [&str; 7] = ["flac", "alac", "wav", "aiff", "ape", "wavpack", "musepack"];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -35,7 +37,15 @@ struct State {
 
 type CompleteHook = Box<dyn FnOnce(PathBuf) + Send>;
 
+#[derive(Clone)]
+struct Origin {
+    client: Client,
+    remote_id: String,
+    quality: Option<StreamQuality>,
+}
+
 struct Shared {
+    origin: Option<Origin>,
     path: PathBuf,
     file: Mutex<File>,
     len: u64,
@@ -119,6 +129,62 @@ impl RemoteReader {
     pub fn handle(&self) -> RemoteHandle {
         RemoteHandle {
             shared: self.shared.clone(),
+        }
+    }
+
+    pub fn prefetcher(&self) -> Prefetcher {
+        Prefetcher {
+            shared: Arc::downgrade(&self.shared),
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct Prefetcher {
+    shared: std::sync::Weak<Shared>,
+}
+
+impl Prefetcher {
+    pub fn fetch(&self, from: u64, to: u64) {
+        let Some(shared) = self.shared.upgrade() else {
+            return;
+        };
+        let Some(origin) = shared.origin.clone() else {
+            return;
+        };
+        let to = to.min(shared.len.saturating_sub(1));
+        if from > to {
+            return;
+        }
+        let first = (from / BLOCK) as usize;
+        let last = (to / BLOCK) as usize;
+        {
+            let state = shared.state.lock();
+            if state.closed || (first..=last).all(|block| state.have[block]) {
+                return;
+            }
+        }
+        let start = first as u64 * BLOCK;
+        let end = ((last as u64 + 1) * BLOCK).min(shared.len) - 1;
+        let spawned = std::thread::Builder::new()
+            .name("stream-prefetch".into())
+            .spawn(move || {
+                let transcode = origin
+                    .quality
+                    .as_ref()
+                    .map(|quality| (quality.format.as_str(), quality.bitrate));
+                if let Ok(mut response) =
+                    origin
+                        .client
+                        .stream_open(&origin.remote_id, Some((start, end)), transcode)
+                    && response.ranged
+                    && response.total == shared.len
+                {
+                    let _ = pump(&shared, &mut response.reader, 0, response.start, None);
+                }
+            });
+        if let Err(error) = spawned {
+            debug!("could not start a prefetch: {error}");
         }
     }
 }
@@ -229,18 +295,39 @@ pub fn sweep_cache() {
     }
 }
 
-fn pump(shared: &Shared, reader: &mut dyn Read, mut skip: u64, mut pos: u64) -> Result<()> {
+fn wanted_elsewhere(shared: &Shared, from: u64, to: u64) -> bool {
+    let state = shared.state.lock();
+    let wanted = state.wanted;
+    if state.have.get(wanted).copied().unwrap_or(true) {
+        return false;
+    }
+    let at = wanted as u64 * BLOCK;
+    at < from || at > to
+}
+
+fn pump(
+    shared: &Shared,
+    reader: &mut dyn Read,
+    mut skip: u64,
+    mut pos: u64,
+    window: Option<(u64, u64)>,
+) -> Result<bool> {
     let run_start = pos;
     let mut buf = vec![0u8; 64 * 1024];
     loop {
         if shared.state.lock().closed {
-            return Ok(());
+            return Ok(false);
+        }
+        if let Some((from, to)) = window
+            && wanted_elsewhere(shared, from, to)
+        {
+            return Ok(true);
         }
         let n = reader
             .read(&mut buf)
             .map_err(|_| anyhow!("the stream was interrupted"))?;
         if n == 0 {
-            return Ok(());
+            return Ok(false);
         }
         if skip > 0 {
             let skipped = skip.min(n as u64) as usize;
@@ -264,6 +351,7 @@ fn fetch_loop(
     quality: Option<StreamQuality>,
 ) {
     let mut failures = 0u32;
+    let mut sequential_from = FIRST_CHUNK_BLOCKS as usize;
     loop {
         let missing = {
             let state = shared.state.lock();
@@ -279,7 +367,13 @@ fn fetch_loop(
             return;
         };
         let start = block as u64 * BLOCK;
-        let end = (start + CHUNK_BLOCKS * BLOCK).min(shared.len) - 1;
+        let blocks = if block == sequential_from {
+            CHUNK_BLOCKS
+        } else {
+            JUMP_BLOCKS
+        };
+        let end = (start + blocks * BLOCK).min(shared.len) - 1;
+        sequential_from = block + blocks as usize;
         let fetch_start = Instant::now();
         let before = shared.ready_blocks();
         let transcode = quality
@@ -292,10 +386,21 @@ fn fetch_loop(
                     bail!("the server changed the length of the song while streaming");
                 }
                 let skip = if response.ranged { 0 } else { start };
-                pump(&shared, &mut response.reader, skip, start)
+                pump(
+                    &shared,
+                    &mut response.reader,
+                    skip,
+                    start,
+                    Some((start, end)),
+                )
             });
         if shared.state.lock().closed {
             return;
+        }
+        if matches!(outcome, Ok(true)) {
+            debug!("fetch from block {block} left for a jump");
+            failures = 0;
+            continue;
         }
         if shared.ready_blocks() > before {
             debug!("fetched from block {block} in {:?}", fetch_start.elapsed());
@@ -354,7 +459,13 @@ pub fn start_stream(
         .open(&path)?;
     file.set_len(total)?;
     let blocks = total.div_ceil(BLOCK) as usize;
+    let origin = response.ranged.then(|| Origin {
+        client: client.clone(),
+        remote_id: remote_id.to_string(),
+        quality: quality.clone(),
+    });
     let shared = Arc::new(Shared {
+        origin,
         path,
         file: Mutex::new(file),
         len: total,
@@ -401,7 +512,7 @@ pub fn start_stream(
             std::thread::Builder::new()
                 .name("stream-fill".into())
                 .spawn(move || {
-                    let result = pump(&worker, &mut response.reader, 0, pos);
+                    let result = pump(&worker, &mut response.reader, 0, pos, None);
                     let complete = worker.state.lock().have.iter().all(|have| *have);
                     if complete {
                         worker.finished();
@@ -555,69 +666,25 @@ pub fn open_remote(
     choices.sort_by_key(|choice| std::cmp::Reverse(rank(choice)));
     let mut last = anyhow!("no server could be reached");
     for choice in choices {
-        let attempt = (|| {
-            let client = client_for(db, &choice)?;
-            let quality = quality_for(setting, choice.format.as_deref(), choice.bitrate);
-            start_stream(client, &choice.remote_id, quality)
-        })();
-        match attempt {
-            Ok(reader) => {
-                debug!("streaming {} from {}", song_id, choice.server.name);
-                return Ok(reader);
+        for round in 1..=OPEN_ATTEMPTS {
+            let attempt = (|| {
+                let client = client_for(db, &choice)?;
+                let quality = quality_for(setting, choice.format.as_deref(), choice.bitrate);
+                start_stream(client, &choice.remote_id, quality)
+            })();
+            match attempt {
+                Ok(reader) => {
+                    debug!("streaming {} from {}", song_id, choice.server.name);
+                    return Ok(reader);
+                }
+                Err(e) => {
+                    warn!("opening {song_id} on {} failed: {e:#}", choice.server.name);
+                    last = e.context(format!("{} failed", choice.server.name));
+                    if round < OPEN_ATTEMPTS {
+                        std::thread::sleep(Duration::from_millis(300));
+                    }
+                }
             }
-            Err(e) => last = e.context(format!("{} failed", choice.server.name)),
-        }
-    }
-    Err(last)
-}
-
-pub fn proxy_transcodes(db: &Database, song_id: &Cuid, setting: &QualitySetting) -> bool {
-    db.remote_choices(song_id).is_ok_and(|choices| {
-        choices.into_iter().max_by_key(rank).is_some_and(|choice| {
-            native_quality(setting, choice.format.as_deref(), choice.bitrate).is_some()
-        })
-    })
-}
-
-pub fn proxy_decodes(db: &Database, song_id: &Cuid, setting: &QualitySetting) -> bool {
-    db.remote_choices(song_id).is_ok_and(|choices| {
-        choices.into_iter().max_by_key(rank).is_some_and(|choice| {
-            choice
-                .format
-                .as_deref()
-                .is_some_and(|format| format.eq_ignore_ascii_case("flac"))
-                && quality_for(setting, choice.format.as_deref(), choice.bitrate).is_none()
-        })
-    })
-}
-
-pub fn open_proxy_stream(
-    db: &Database,
-    song_id: &Cuid,
-    setting: &QualitySetting,
-    range: Option<(u64, u64)>,
-) -> Result<StreamResponse> {
-    let mut choices = db.remote_choices(song_id)?;
-    if choices.is_empty() {
-        bail!("no server has this song");
-    }
-    choices.sort_by_key(|choice| std::cmp::Reverse(rank(choice)));
-    let mut last = anyhow!("no server could be reached");
-    for choice in choices {
-        let attempt = (|| {
-            let client = client_for(db, &choice)?;
-            let quality = native_quality(setting, choice.format.as_deref(), choice.bitrate);
-            client.stream_open(
-                &choice.remote_id,
-                range,
-                quality
-                    .as_ref()
-                    .map(|quality| (quality.format.as_str(), quality.bitrate)),
-            )
-        })();
-        match attempt {
-            Ok(response) => return Ok(response),
-            Err(e) => last = e.context(format!("{} failed", choice.server.name)),
         }
     }
     Err(last)
@@ -627,23 +694,6 @@ pub fn open_proxy_stream(
 const UNPLAYABLE_NATIVELY: [&str; 4] = ["vorbis", "wavpack", "ape", "musepack"];
 #[cfg(not(target_os = "ios"))]
 const UNPLAYABLE_NATIVELY: [&str; 6] = ["opus", "ogg", "oga", "wavpack", "ape", "musepack"];
-
-pub fn stream_url(db: &Database, song_id: &Cuid, setting: &QualitySetting) -> Result<String> {
-    let mut choices = db.remote_choices(song_id)?;
-    if choices.is_empty() {
-        bail!("no server has this song");
-    }
-    choices.sort_by_key(|choice| std::cmp::Reverse(rank(choice)));
-    let choice = choices.swap_remove(0);
-    let client = client_for(db, &choice)?;
-    let quality = native_quality(setting, choice.format.as_deref(), choice.bitrate);
-    client.stream_url(
-        &choice.remote_id,
-        quality
-            .as_ref()
-            .map(|quality| (quality.format.as_str(), quality.bitrate)),
-    )
-}
 
 #[cfg(test)]
 pub(crate) mod testing {

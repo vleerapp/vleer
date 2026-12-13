@@ -10,7 +10,6 @@ pub mod lyrics;
 pub mod metadata;
 pub mod models;
 pub mod omm;
-pub mod proxy;
 pub mod scanner;
 pub mod search;
 pub mod streaming;

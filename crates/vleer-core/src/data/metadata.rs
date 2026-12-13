@@ -563,41 +563,245 @@ pub(crate) fn convert_to_jpeg(img: DynamicImage) -> Result<Vec<u8>> {
     Ok(buffer.into_inner())
 }
 
-pub struct Offset<R> {
-    inner: R,
-    start: u64,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Span {
+    at: u64,
+    source: Option<u64>,
     len: u64,
 }
 
-impl<R: Seek> Offset<R> {
-    fn new(mut inner: R, start: u64, len: u64) -> std::io::Result<Self> {
-        inner.seek(SeekFrom::Start(start))?;
-        Ok(Self { inner, start, len })
-    }
+#[derive(Clone, Debug)]
+pub struct SeekMap {
+    spans: Vec<Span>,
+    frames_start: u64,
+    len: u64,
 }
 
-impl<R: Read> Read for Offset<R> {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        self.inner.read(buf)
+impl SeekMap {
+    fn source_of(&self, position: u64) -> u64 {
+        let span = self
+            .spans
+            .iter()
+            .rev()
+            .find(|span| span.source.is_some() && span.at <= position)
+            .or_else(|| self.spans.iter().find(|span| span.source.is_some()));
+        match span {
+            Some(Span {
+                at,
+                source: Some(source),
+                len,
+            }) => source + position.saturating_sub(*at).min(*len),
+            _ => position,
+        }
     }
-}
 
-impl<R: Seek> Seek for Offset<R> {
-    fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
-        let absolute = match pos {
-            SeekFrom::Start(offset) => SeekFrom::Start(self.start.saturating_add(offset)),
-            SeekFrom::End(offset) => {
-                let end = (self.start + self.len) as i64;
-                SeekFrom::Start(end.saturating_add(offset).max(self.start as i64) as u64)
+    pub fn probe_ranges(&self, fraction: f64) -> Vec<(u64, u64)> {
+        const PROBE: u64 = 16 * 1024;
+        const WINDOW: u64 = 768 * 1024;
+        let fraction = fraction.clamp(0.0, 1.0);
+        let mut low = self.frames_start;
+        let mut high = self.len;
+        let estimate = low + ((high - low) as f64 * fraction) as u64;
+        let mut ranges = Vec::new();
+        while high - low > WINDOW {
+            let middle = (low + high) / 2;
+            ranges.push((middle, middle + PROBE));
+            if estimate < middle {
+                high = middle;
+            } else {
+                low = middle;
             }
-            SeekFrom::Current(offset) => {
-                let here = self.inner.stream_position()?;
-                let target = (here as i64).saturating_add(offset);
-                SeekFrom::Start(target.max(self.start as i64) as u64)
+        }
+        ranges.push((low.saturating_sub(PROBE), (high + PROBE).min(self.len)));
+        ranges
+            .into_iter()
+            .map(|(from, to)| {
+                (
+                    self.source_of(from),
+                    self.source_of(to.min(self.len.saturating_sub(1))),
+                )
+            })
+            .collect()
+    }
+}
+
+pub struct Spliced<R> {
+    inner: R,
+    spans: Vec<Span>,
+    memory: Vec<u8>,
+    len: u64,
+    position: u64,
+    inner_position: Option<u64>,
+}
+
+impl<R: Read + Seek> Spliced<R> {
+    fn new(inner: R, pieces: Vec<Piece>) -> Self {
+        let mut spans = Vec::with_capacity(pieces.len());
+        let mut memory = Vec::new();
+        let mut at = 0;
+        for piece in pieces {
+            let span = match piece {
+                Piece::Bytes(bytes) => {
+                    let span = Span {
+                        at,
+                        source: None,
+                        len: bytes.len() as u64,
+                    };
+                    memory.extend_from_slice(&bytes);
+                    span
+                }
+                Piece::Source { from, len } => Span {
+                    at,
+                    source: Some(from),
+                    len,
+                },
+            };
+            at += span.len;
+            spans.push(span);
+        }
+        Self {
+            inner,
+            spans,
+            memory,
+            len: at,
+            position: 0,
+            inner_position: None,
+        }
+    }
+
+    fn map(&self, frames_start: u64) -> SeekMap {
+        SeekMap {
+            spans: self.spans.clone(),
+            frames_start,
+            len: self.len,
+        }
+    }
+
+    fn memory_offset(&self, index: usize) -> u64 {
+        self.spans[..index]
+            .iter()
+            .filter(|span| span.source.is_none())
+            .map(|span| span.len)
+            .sum()
+    }
+}
+
+impl<R: Read + Seek> Read for Spliced<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if buf.is_empty() || self.position >= self.len {
+            return Ok(0);
+        }
+        let Some(index) = self
+            .spans
+            .iter()
+            .position(|span| self.position < span.at + span.len)
+        else {
+            return Ok(0);
+        };
+        let span = self.spans[index];
+        let inside = self.position - span.at;
+        let wanted = (buf.len() as u64).min(span.len - inside) as usize;
+        let got = match span.source {
+            None => {
+                let start = (self.memory_offset(index) + inside) as usize;
+                buf[..wanted].copy_from_slice(&self.memory[start..start + wanted]);
+                wanted
+            }
+            Some(source) => {
+                let target = source + inside;
+                if self.inner_position != Some(target) {
+                    self.inner.seek(SeekFrom::Start(target))?;
+                }
+                let got = self.inner.read(&mut buf[..wanted])?;
+                self.inner_position = Some(target + got as u64);
+                got
             }
         };
-        Ok(self.inner.seek(absolute)?.saturating_sub(self.start))
+        self.position += got as u64;
+        Ok(got)
     }
+}
+
+impl<R: Read + Seek> Seek for Spliced<R> {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        let target = match to {
+            SeekFrom::Start(offset) => offset as i128,
+            SeekFrom::End(offset) => self.len as i128 + offset as i128,
+            SeekFrom::Current(offset) => self.position as i128 + offset as i128,
+        };
+        if target < 0 {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        self.position = (target as u64).min(self.len);
+        Ok(self.position)
+    }
+}
+
+enum Piece {
+    Bytes(Vec<u8>),
+    Source { from: u64, len: u64 },
+}
+
+const FLAC_STREAMINFO: u8 = 0;
+const FLAC_SEEKTABLE: u8 = 3;
+
+fn flac_pieces<R: Read + Seek>(
+    file: &mut R,
+    start: u64,
+    file_len: u64,
+) -> io::Result<Option<(Vec<Piece>, u64)>> {
+    let mut magic = [0u8; 4];
+    file.seek(SeekFrom::Start(start))?;
+    if file.read_exact(&mut magic).is_err() || &magic != b"fLaC" {
+        return Ok(None);
+    }
+    let mut kept = Vec::new();
+    let mut position = start + 4;
+    for _ in 0..128 {
+        let mut header = [0u8; 4];
+        file.seek(SeekFrom::Start(position))?;
+        if file.read_exact(&mut header).is_err() {
+            return Ok(None);
+        }
+        let last = header[0] & 0x80 != 0;
+        let kind = header[0] & 0x7f;
+        let len = u64::from(header[1]) << 16 | u64::from(header[2]) << 8 | u64::from(header[3]);
+        if matches!(kind, FLAC_STREAMINFO | FLAC_SEEKTABLE) {
+            kept.push((kind, position + 4, len));
+        }
+        position += 4 + len;
+        if position > file_len {
+            return Ok(None);
+        }
+        if last {
+            if kept
+                .first()
+                .is_none_or(|(kind, _, _)| *kind != FLAC_STREAMINFO)
+            {
+                return Ok(None);
+            }
+            let mut pieces = vec![Piece::Bytes(b"fLaC".to_vec())];
+            let count = kept.len();
+            let mut frames_start = 4;
+            for (index, (kind, body, len)) in kept.into_iter().enumerate() {
+                let flag = if index + 1 == count { 0x80 } else { 0 };
+                pieces.push(Piece::Bytes(vec![
+                    flag | kind,
+                    (len >> 16) as u8,
+                    (len >> 8) as u8,
+                    len as u8,
+                ]));
+                pieces.push(Piece::Source { from: body, len });
+                frames_start += 4 + len;
+            }
+            pieces.push(Piece::Source {
+                from: position,
+                len: file_len - position,
+            });
+            return Ok(Some((pieces, frames_start)));
+        }
+    }
+    Ok(None)
 }
 
 pub enum MediaReader {
@@ -688,30 +892,56 @@ fn empty_info_frame_len<R: Read + Seek>(file: &mut R, start: u64) -> std::io::Re
     Ok(slots * kbps * 1000 / sample_rate + u64::from((frame[2] >> 1) & 1))
 }
 
-pub fn open_decoder(path: &str) -> Result<Decoder<Offset<MediaReader>>> {
+pub type MediaDecoder = Decoder<Spliced<MediaReader>>;
+
+pub fn open_decoder(path: &str) -> Result<MediaDecoder> {
     let file = File::open(path).with_context(|| format!("open {path}"))?;
     let file_len = file.metadata()?.len();
-    decoder_for(MediaReader::File(BufReader::new(file)), file_len)
+    decoder_for(MediaReader::File(BufReader::new(file)), file_len, false)
+        .map(|(decoder, _)| decoder)
 }
 
-pub fn open_remote_decoder(
+pub fn open_remote_decoder(reader: crate::data::streaming::RemoteReader) -> Result<MediaDecoder> {
+    open_remote_decoder_with_map(reader).map(|(decoder, _)| decoder)
+}
+
+pub fn open_remote_decoder_with_map(
     reader: crate::data::streaming::RemoteReader,
-) -> Result<Decoder<Offset<MediaReader>>> {
+) -> Result<(MediaDecoder, Option<SeekMap>)> {
     let len = reader.len();
-    decoder_for(MediaReader::Remote(reader), len)
+    decoder_for(MediaReader::Remote(reader), len, true)
 }
 
-fn decoder_for(mut media: MediaReader, file_len: u64) -> Result<Decoder<Offset<MediaReader>>> {
-    let mut start = id3v2_len(&mut media, file_len)?;
-    start = (start + empty_info_frame_len(&mut media, start)?).min(file_len);
-    let len = file_len - start;
-    let reader = Offset::new(media, start, len)?;
-    DecoderBuilder::new()
+fn decoder_for(
+    mut media: MediaReader,
+    file_len: u64,
+    coarse_seek: bool,
+) -> Result<(MediaDecoder, Option<SeekMap>)> {
+    let start = id3v2_len(&mut media, file_len)?;
+    let (reader, map) = match flac_pieces(&mut media, start, file_len)? {
+        Some((pieces, frames_start)) => {
+            let reader = Spliced::new(media, pieces);
+            let map = reader.map(frames_start);
+            (reader, Some(map))
+        }
+        None => {
+            let start = (start + empty_info_frame_len(&mut media, start)?).min(file_len);
+            let pieces = vec![Piece::Source {
+                from: start,
+                len: file_len - start,
+            }];
+            (Spliced::new(media, pieces), None)
+        }
+    };
+    let len = reader.len;
+    let decoder = DecoderBuilder::new()
         .with_decoder::<OpusDecoder>()
         .with_data(reader)
         .with_byte_len(len)
+        .with_coarse_seek(coarse_seek)
         .build()
-        .context("decode")
+        .context("decode")?;
+    Ok((decoder, map))
 }
 
 #[cfg(test)]
@@ -796,8 +1026,9 @@ mod tests {
     }
 
     #[test]
-    fn offset_reads_and_seeks_relative_to_the_start() {
-        let mut view = Offset::new(Cursor::new(b"0123456789".to_vec()), 4, 6).unwrap();
+    fn spliced_reads_and_seeks_relative_to_the_start() {
+        let source = Piece::Source { from: 4, len: 6 };
+        let mut view = Spliced::new(Cursor::new(b"0123456789".to_vec()), vec![source]);
         let mut buf = [0u8; 2];
         view.read_exact(&mut buf).unwrap();
         assert_eq!(&buf, b"45");
@@ -806,6 +1037,62 @@ mod tests {
         assert_eq!(&buf, b"78");
         assert_eq!(view.seek(SeekFrom::End(0)).unwrap(), 6);
         assert_eq!(view.seek(SeekFrom::Current(-1)).unwrap(), 5);
+    }
+
+    fn flac_block(kind: u8, last: bool, body: &[u8]) -> Vec<u8> {
+        let len = body.len();
+        let mut block = vec![
+            if last { 0x80 } else { 0 } | kind,
+            (len >> 16) as u8,
+            (len >> 8) as u8,
+            len as u8,
+        ];
+        block.extend_from_slice(body);
+        block
+    }
+
+    #[test]
+    fn flac_pictures_are_left_out_of_the_decoded_view() {
+        let mut file = b"fLaC".to_vec();
+        file.extend(flac_block(FLAC_STREAMINFO, false, &[7; 34]));
+        file.extend(flac_block(6, false, &[9; 5000]));
+        file.extend(flac_block(FLAC_SEEKTABLE, false, &[5; 18]));
+        file.extend(flac_block(4, true, &[1; 40]));
+        file.extend_from_slice(b"FRAMES");
+        let len = file.len() as u64;
+        let mut cursor = Cursor::new(file);
+        let (pieces, frames_start) = flac_pieces(&mut cursor, 0, len).unwrap().unwrap();
+        let mut view = Spliced::new(cursor, pieces);
+        let mut out = Vec::new();
+        view.read_to_end(&mut out).unwrap();
+        let mut expected = b"fLaC".to_vec();
+        expected.extend(flac_block(FLAC_STREAMINFO, false, &[7; 34]));
+        expected.extend(flac_block(FLAC_SEEKTABLE, true, &[5; 18]));
+        let header_len = expected.len() as u64;
+        expected.extend_from_slice(b"FRAMES");
+        assert_eq!(out, expected);
+        assert_eq!(frames_start, header_len);
+        let map = view.map(frames_start);
+        assert_eq!(map.source_of(frames_start), len - 6);
+    }
+
+    #[test]
+    fn seek_probes_follow_the_estimate_and_end_in_a_window() {
+        let map = SeekMap {
+            spans: vec![Span {
+                at: 0,
+                source: Some(0),
+                len: 64 * 1024 * 1024,
+            }],
+            frames_start: 0,
+            len: 64 * 1024 * 1024,
+        };
+        let ranges = map.probe_ranges(0.25);
+        assert_eq!(ranges[0].0, 32 * 1024 * 1024);
+        assert_eq!(ranges[1].0, 16 * 1024 * 1024);
+        let (from, to) = *ranges.last().unwrap();
+        assert!(from <= 16 * 1024 * 1024 && to >= 16 * 1024 * 1024);
+        assert!(to - from < 2 * 1024 * 1024);
     }
 
     #[test]

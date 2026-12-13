@@ -1,9 +1,9 @@
 use crate::data::models::RemoteSong;
 use anyhow::{Result, anyhow, bail};
+use reqwest::blocking::{Client as Http, Response};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
-use reqwest::blocking::{Client as Http, Response};
 
 const API_VERSION: &str = "1.16.1";
 const CLIENT_NAME: &str = "vleer";
@@ -380,7 +380,8 @@ fn transport_error(error: &reqwest::Error, what: &str) -> anyhow::Error {
         return anyhow!("{what} timed out");
     }
     if error.is_connect() {
-        let mut source: Option<&(dyn std::error::Error + 'static)> = std::error::Error::source(error);
+        let mut source: Option<&(dyn std::error::Error + 'static)> =
+            std::error::Error::source(error);
         while let Some(inner) = source {
             if inner.to_string().contains("dns error") {
                 return anyhow!("server not found");
@@ -496,28 +497,6 @@ impl Client {
 
     pub fn url(&self) -> &str {
         &self.base
-    }
-
-    pub fn stream_url(&self, id: &str, transcode: Option<(&str, u32)>) -> Result<String> {
-        let mut url = url::Url::parse(&format!("{}/rest/stream.view", self.base))
-            .map_err(|e| anyhow!("invalid server address: {e}"))?;
-        {
-            let mut query = url.query_pairs_mut();
-            query
-                .append_pair("v", API_VERSION)
-                .append_pair("c", CLIENT_NAME);
-            for (key, value) in self.credentials() {
-                query.append_pair(key, &value);
-            }
-            query.append_pair("id", id);
-            match transcode {
-                Some((format, bitrate)) => query
-                    .append_pair("format", format)
-                    .append_pair("maxBitRate", &bitrate.to_string()),
-                None => query.append_pair("format", "raw"),
-            };
-        }
-        Ok(url.to_string())
     }
 
     fn credentials(&self) -> Vec<(&'static str, String)> {
@@ -658,9 +637,7 @@ impl Client {
             };
             request = request.header("Range", value);
         }
-        let response = request
-            .send()
-            .map_err(|e| transport_error(&e, "stream"))?;
+        let response = request.send().map_err(|e| transport_error(&e, "stream"))?;
         let response = checked(response, "stream")?;
         let partial = response.status().as_u16() == 206;
         let content_range = response

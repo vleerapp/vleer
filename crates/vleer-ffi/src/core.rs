@@ -10,13 +10,13 @@ use vleer_core::data::db::Database;
 use vleer_core::data::downloads::{DownloadManager, downloads_dir};
 use vleer_core::data::jobs::Jobs;
 use vleer_core::data::models::{Album, Artist, Cuid, Playlist, Song};
-use vleer_core::data::proxy::StreamProxy;
 use vleer_core::data::scanner::Scanner;
 use vleer_core::data::sync::{self, SyncManager};
 use vleer_core::data::telemetry::Telemetry;
 use vleer_core::data::{loudness, streaming};
 use vleer_core::events::{BackgroundUiEvent, BackgroundUiNotifier};
 use vleer_core::executor::Executor;
+use vleer_core::media::decoded::DecodedStream;
 use vleer_core::media::queue::Queue;
 use vleer_core::paths;
 use vleer_core::services::lastfm::{LastfmClient, LastfmScrobbler};
@@ -66,7 +66,6 @@ pub struct VleerCore {
     pub(crate) lastfm: LastfmClient,
     pub(crate) listenbrainz: ListenbrainzClient,
     pub(crate) report: SharedReport,
-    proxy: Option<StreamProxy>,
 }
 
 #[uniffi::export]
@@ -79,7 +78,9 @@ impl VleerCore {
         listener: Arc<dyn CoreListener>,
     ) -> Result<Arc<Self>> {
         let _ = tracing_subscriber::fmt()
-            .with_env_filter(tracing_subscriber::EnvFilter::new("vleer_core=debug,vleer_ffi=debug"))
+            .with_env_filter(tracing_subscriber::EnvFilter::new(
+                "vleer_core=debug,vleer_ffi=debug",
+            ))
             .with_ansi(false)
             .with_writer(std::io::stderr)
             .try_init();
@@ -106,7 +107,6 @@ impl VleerCore {
         sync::load_server_config(&mut config.clone(), &db);
         let sync = SyncManager::new(executor.clone(), Some(notifier.clone()), db.clone());
 
-        let proxy = StreamProxy::start(db.clone(), config.clone());
         let downloads = DownloadManager::new(
             executor.clone(),
             Some(notifier.clone()),
@@ -144,7 +144,6 @@ impl VleerCore {
             lastfm,
             listenbrainz,
             report,
-            proxy,
         });
         core.jobs.start(&core.db, false);
         core.start_event_pump(&executor, rx, listener);
@@ -461,41 +460,34 @@ impl VleerCore {
             .db
             .get_song(&song_id)?
             .ok_or_else(|| VleerError::Failed("this song is no longer in the library".into()))?;
-        let local = song
-            .file_path
-            .as_deref()
-            .map(PathBuf::from)
-            .filter(|path| path.exists());
-        let downloaded = self
-            .db
-            .downloaded_file(&song_id)?
-            .map(|name| downloads_dir().join(name))
-            .filter(|path| path.exists());
+        let (local, downloaded) = self.local_files(&song)?;
         let info = self.audio_info(&song_id, local.as_deref(), downloaded.as_deref());
-        let (url, fallback_url, is_remote) = match local.or(downloaded) {
-            Some(path) => (
-                url::Url::from_file_path(&path)
-                    .map_err(|_| VleerError::Failed("invalid file path".into()))?
-                    .to_string(),
-                None,
-                false,
-            ),
-            None => {
-                let direct =
-                    streaming::stream_url(&self.db, &song_id, &self.config.get().servers.stream)?;
-                match &self.proxy {
-                    Some(proxy) => (proxy.url_for(&song_id.to_string()), Some(direct), true),
-                    None => (direct, None, true),
-                }
-            }
-        };
+        let is_remote = local.is_none() && downloaded.is_none();
         Ok(PlaybackSource {
-            url,
-            fallback_url,
             lufs: song.lufs,
             is_remote,
             info,
         })
+    }
+
+    pub fn open_stream(&self, song_id: String) -> Result<Arc<crate::stream::AudioStream>> {
+        let song_id = Cuid::from(song_id);
+        let song = self
+            .db
+            .get_song(&song_id)?
+            .ok_or_else(|| VleerError::Failed("this song is no longer in the library".into()))?;
+        let (local, downloaded) = self.local_files(&song)?;
+        let stream = match local.or(downloaded) {
+            Some(path) => DecodedStream::open_file(&path)?,
+            None => DecodedStream::open_remote(
+                &self.db,
+                &song_id,
+                &self.config.get().servers.stream,
+                song.lufs.is_none(),
+                Some(self.notifier.clone()),
+            )?,
+        };
+        Ok(Arc::new(crate::stream::AudioStream::new(stream)))
     }
 
     pub fn measure_loudness(&self, song_id: String) {
@@ -699,6 +691,20 @@ impl VleerCore {
             .ok()
             .flatten()
             .map(|song| SongInfo::from_song(song, None))
+    }
+
+    fn local_files(&self, song: &Song) -> Result<(Option<PathBuf>, Option<PathBuf>)> {
+        let local = song
+            .file_path
+            .as_deref()
+            .map(PathBuf::from)
+            .filter(|path| path.exists());
+        let downloaded = self
+            .db
+            .downloaded_file(&song.id)?
+            .map(|name| downloads_dir().join(name))
+            .filter(|path| path.exists());
+        Ok((local, downloaded))
     }
 
     fn audio_info(
