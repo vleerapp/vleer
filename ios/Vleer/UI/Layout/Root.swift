@@ -26,7 +26,7 @@ struct RootView: View {
 
     private func tabLabel(_ title: String, _ icon: String) -> some View {
         Label {
-            Text(title).font(Theme.caption)
+            Text(title).font(Theme.subtext)
         } icon: {
             Image(icon)
         }

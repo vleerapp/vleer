@@ -14,7 +14,7 @@ struct DetailHeader: View {
             CoverView(imageId: imageId, size: 240, circular: circular)
             VStack(spacing: 4) {
                 Text(title)
-                    .font(Theme.title)
+                    .font(Theme.sectionTitle)
                     .foregroundStyle(Theme.text)
                     .multilineTextAlignment(.center)
                 if let artist, !artist.isEmpty {
@@ -26,7 +26,7 @@ struct DetailHeader: View {
                 }
                 if let subtitle, !subtitle.isEmpty {
                     Text(subtitle)
-                        .font(Theme.itemSubtitle)
+                        .font(Theme.subtext)
                         .foregroundStyle(Theme.textSecondary)
                         .multilineTextAlignment(.center)
                 }
@@ -39,7 +39,7 @@ struct DetailHeader: View {
 extension DetailHeader {
     func artistText(_ value: String) -> some View {
         Text(value)
-            .font(Theme.titleRegular)
+            .font(Theme.sectionTitle)
             .foregroundStyle(Theme.text)
             .multilineTextAlignment(.center)
     }

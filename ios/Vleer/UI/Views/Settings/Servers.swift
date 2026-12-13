@@ -9,13 +9,13 @@ struct ServersView: View {
         let servers = engine.servers
         SettingsPage(title: "OpenSubsonic") {
             Text("Mixes songs and playlists from Subsonic and OpenSubsonic servers into your library")
-                .font(Theme.caption)
+                .font(Theme.subtext)
                 .foregroundStyle(Theme.textSecondary)
 
             SettingsGroup {
                 if servers.isEmpty {
                     Text("No servers connected")
-                        .font(Theme.itemSubtitle)
+                        .font(Theme.subtext)
                         .foregroundStyle(Theme.textSecondary)
                         .padding(Theme.gap)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -120,7 +120,7 @@ struct ServerDetailView: View {
 
             if let state {
                 Text(state.detail)
-                    .font(Theme.caption)
+                    .font(Theme.subtext)
                     .foregroundStyle(state.failed ? Theme.warning : Theme.textSecondary)
                 if let ratio = state.ratio {
                     RatioBar(ratio: Double(ratio))

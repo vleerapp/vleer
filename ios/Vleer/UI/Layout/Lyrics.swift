@@ -169,7 +169,7 @@ struct LyricsPanel: View {
 
     private func message(_ text: String) -> some View {
         Text(text)
-            .font(Theme.secondary)
+            .font(Theme.subtext)
             .foregroundStyle(Theme.textSecondary)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -195,7 +195,7 @@ private struct PlainLyrics: View {
             LazyVStack(alignment: .leading, spacing: 0) {
                 ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
                     Text(line.isEmpty ? " " : line)
-                        .font(Theme.lyricPlain)
+                        .font(Theme.sectionTitle)
                         .foregroundStyle(Theme.text)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.vertical, 3)
@@ -336,14 +336,14 @@ private struct SyncedLyrics: View {
                     } else {
                         VStack(alignment: .leading, spacing: 6) {
                             text(index, sung: sung, opacity: opacity)
-                                .font(Theme.lyric)
+                                .font(Theme.pageTitle)
                             if !line.background.isEmpty {
                                 background(index, sung: sung, opacity: opacity)
-                                    .font(Theme.lyricSecondary)
+                                    .font(Theme.body)
                             }
                             if let secondary = line.secondary {
                                 Text(secondary)
-                                    .font(Theme.lyricSecondary)
+                                    .font(Theme.body)
                                     .foregroundStyle(Theme.text.opacity(opacity * 0.7))
                             }
                         }

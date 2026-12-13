@@ -14,23 +14,12 @@ enum Theme {
     static let destructive = Color(hex: 0xFF5858)
     static let warning = Color(hex: 0xFFAA2A)
 
-    static let largeTitle = Font(mono("FeatureMono-Bold", 34, .largeTitle))
-    static let title = Font(mono("FeatureMono-Bold", 24, .title2))
-    static let titleRegular = Font(mono("FeatureMono-Regular", 24, .title2))
-    static let heading = Font(mono("FeatureMono-Medium", 20, .title3))
-    static let body = Font(mono("FeatureMono-Regular", 17, .body))
-    static let bodyMedium = Font(mono("FeatureMono-Medium", 17, .body))
-    static let secondary = Font(mono("FeatureMono-Regular", 15, .subheadline))
-    static let caption = Font(mono("FeatureMono-Regular", 13, .caption1))
-    static let mini = Font(mono("FeatureMono-Medium", 12, .caption2))
-    static let itemTitle = Font(mono("FeatureMono-Bold", 17, .body))
-    static let itemSubtitle = Font(mono("FeatureMono-Medium", 15, .subheadline))
-    static let itemCaption = Font(mono("FeatureMono-Medium", 13, .caption1))
-    static let lyric = Font(mono("FeatureMono-Bold", 30, .title1))
-    static let lyricPlain = Font(mono("FeatureMono-Regular", 22, .title3))
-    static let lyricSecondary = Font(mono("FeatureMono-Medium", 19, .body))
-    static let playerTitle = Font(mono("FeatureMono-Bold", 20, .title3))
-    static let playerSubtitle = Font(mono("FeatureMono-Medium", 17, .body))
+    static let pageTitle = Font(mono("FeatureMono-Bold", 34, .largeTitle))
+    static let sectionTitle = Font(mono("FeatureMono-Bold", 20, .title3))
+    static let body = Font(mono("FeatureMono-Medium", 17, .body))
+    static let subtextStrong = Font(mono("FeatureMono-Bold", 13, .caption1))
+    static let subtextRegular = Font(mono("FeatureMono-Regular", 13, .caption1))
+    static let subtext = Font(mono("FeatureMono-Medium", 13, .caption1))
 
     static let margin: CGFloat = 20
     static let ease = Animation.timingCurve(0.22, 1, 0.36, 1, duration: 0.5)
@@ -76,10 +65,10 @@ enum Theme {
             .foregroundColor: primary,
         ]
         UIBarButtonItem.appearance().setTitleTextAttributes(
-            [.font: mono("FeatureMono-Regular", 17, .body)],
+            [.font: mono("FeatureMono-Medium", 17, .body)],
             for: .normal
         )
-        let tabLabel: [NSAttributedString.Key: Any] = [.font: mono("FeatureMono-Regular", 11, .caption2)]
+        let tabLabel: [NSAttributedString.Key: Any] = [.font: mono("FeatureMono-Medium", 13, .caption1)]
         let tabAppearance = UITabBarAppearance()
         tabAppearance.configureWithDefaultBackground()
         for item in [tabAppearance.stackedLayoutAppearance, tabAppearance.inlineLayoutAppearance, tabAppearance.compactInlineLayoutAppearance] {
@@ -93,7 +82,7 @@ enum Theme {
             UITabBarItem.appearance().setTitleTextAttributes(tabLabel, for: state)
         }
         UISearchTextField.appearance().defaultTextAttributes = [
-            .font: mono("FeatureMono-Regular", 17, .body),
+            .font: mono("FeatureMono-Medium", 17, .body),
             .foregroundColor: primary,
         ]
     }

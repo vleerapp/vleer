@@ -103,7 +103,7 @@ struct QueuePanel: View {
 
             if items.isEmpty {
                 Text("Queue is empty")
-                    .font(Theme.secondary)
+                    .font(Theme.subtext)
                     .foregroundStyle(Theme.textSecondary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
@@ -187,11 +187,11 @@ struct QueuePanel: View {
                 }
             VStack(alignment: .leading, spacing: 2) {
                 Text(song.title)
-                    .font(Theme.itemTitle)
+                    .font(Theme.body)
                     .foregroundStyle(Theme.text)
                     .lineLimit(1)
                 Text(song.artist)
-                    .font(Theme.itemSubtitle)
+                    .font(Theme.subtext)
                     .foregroundStyle(Theme.textSecondary)
                     .lineLimit(1)
             }
@@ -375,11 +375,11 @@ struct FloatingQueueRow: View {
             CoverView(imageId: floating.song.imageId, size: 44)
             VStack(alignment: .leading, spacing: 2) {
                 Text(floating.song.title)
-                    .font(Theme.itemTitle)
+                    .font(Theme.body)
                     .foregroundStyle(Theme.text)
                     .lineLimit(1)
                 Text(floating.song.artist)
-                    .font(Theme.itemSubtitle)
+                    .font(Theme.subtext)
                     .foregroundStyle(Theme.textSecondary)
                     .lineLimit(1)
             }

@@ -87,7 +87,7 @@ struct ServerFormView: View {
                 .disabled(isIncomplete || isConnecting)
                 if case .failed(let message) = state {
                     Text("Error: \(message)")
-                        .font(Theme.secondary)
+                        .font(Theme.subtext)
                         .foregroundStyle(Theme.destructive)
                 }
             }

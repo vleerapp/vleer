@@ -35,7 +35,7 @@ struct DesktopButton: View {
                 DIcon(name: icon, color: color)
             }
             Text(title)
-                .font(Theme.bodyMedium)
+                .font(Theme.body)
                 .foregroundStyle(color)
         }
         .frame(maxWidth: .infinity, minHeight: height)
@@ -69,7 +69,7 @@ struct PlayShuffleBar: View {
                 HStack(spacing: Theme.gapSmall) {
                     DIcon(name: "play", color: Theme.background)
                     Text("Play")
-                        .font(Theme.bodyMedium)
+                        .font(Theme.body)
                         .foregroundStyle(Theme.background)
                 }
                 .frame(width: 160, height: height)

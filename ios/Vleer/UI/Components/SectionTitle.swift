@@ -5,7 +5,7 @@ struct SectionTitle: View {
 
     var body: some View {
         Text(title)
-            .font(Theme.heading)
+            .font(Theme.sectionTitle)
             .foregroundStyle(Theme.text)
             .frame(maxWidth: .infinity, alignment: .leading)
     }

@@ -19,12 +19,12 @@ struct NavigationRow: View {
             }
             VStack(alignment: .leading, spacing: 3) {
                 Text(title)
-                    .font(hasSubtitle ? Theme.itemTitle : Theme.body)
+                    .font(Theme.body)
                     .foregroundStyle(Theme.text)
                     .lineLimit(1)
                 if let subtitle, !subtitle.isEmpty {
                     Text(subtitle)
-                        .font(Theme.itemSubtitle)
+                        .font(Theme.subtext)
                         .foregroundStyle(Theme.textSecondary)
                         .lineLimit(1)
                 }

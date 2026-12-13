@@ -55,9 +55,9 @@ struct StartupFailureView: View {
                 .font(.largeTitle)
                 .foregroundStyle(Theme.warning)
             Text("Vleer could not start")
-                .font(Theme.title)
+                .font(Theme.sectionTitle)
             Text(message)
-                .font(Theme.secondary)
+                .font(Theme.subtext)
                 .foregroundStyle(Theme.textSecondary)
                 .multilineTextAlignment(.center)
         }

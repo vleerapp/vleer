@@ -30,7 +30,7 @@ struct LetterSidebar: View {
         VStack(spacing: 0) {
             ForEach(alphabet, id: \.self) { letter in
                 Text(letter)
-                    .font(Theme.mini)
+                    .font(Theme.subtext)
                     .foregroundStyle(Theme.accent.opacity(present.contains(letter) ? 1 : 0.35))
                     .frame(width: Theme.margin, height: cell)
             }
@@ -58,7 +58,7 @@ struct LetterHeader: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.gapSmall) {
             Text(letter)
-                .font(Theme.heading)
+                .font(Theme.sectionTitle)
                 .foregroundStyle(Theme.text)
             Rectangle()
                 .fill(Theme.elementHover)

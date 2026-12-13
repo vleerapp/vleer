@@ -14,13 +14,13 @@ struct AboutView: View {
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
                 Text("Vleer")
-                    .font(Theme.title)
+                    .font(Theme.sectionTitle)
                     .foregroundStyle(Theme.text)
                 Text(about.description)
-                    .font(Theme.itemSubtitle)
+                    .font(Theme.subtext)
                     .foregroundStyle(Theme.textSecondary)
                 Text(about.license)
-                    .font(Theme.caption)
+                    .font(Theme.subtext)
                     .foregroundStyle(Theme.textSecondary)
             }
 

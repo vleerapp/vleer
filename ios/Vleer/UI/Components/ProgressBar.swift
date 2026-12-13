@@ -72,7 +72,7 @@ struct DesktopProgressBar: View {
             Spacer()
             Text(formatSeconds(duration))
         }
-        .font(Theme.caption)
+        .font(Theme.subtext)
         .padding(.horizontal, 8)
     }
 }

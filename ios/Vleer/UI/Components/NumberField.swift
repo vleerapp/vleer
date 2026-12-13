@@ -11,7 +11,7 @@ struct NumberField: View {
 
     var body: some View {
         TextField("", text: $text)
-            .font(Theme.secondary)
+            .font(Theme.subtext)
             .foregroundStyle(Theme.textSecondary)
             .multilineTextAlignment(.center)
             .keyboardType(.numbersAndPunctuation)

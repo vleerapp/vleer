@@ -94,7 +94,7 @@ struct StatusList: View {
                     ForEach(Array(messages.enumerated()), id: \.offset) { _, message in
                         VStack(alignment: .leading, spacing: Theme.gapSmall) {
                             Text(message.text)
-                                .font(Theme.caption)
+                                .font(Theme.subtext)
                                 .foregroundStyle(message.warning ? Theme.warning : Theme.text)
                             if let ratio = message.ratio {
                                 RatioBar(ratio: Double(ratio))
