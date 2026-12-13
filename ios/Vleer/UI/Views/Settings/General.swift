@@ -25,6 +25,15 @@ struct GeneralView: View {
 
             SettingsGroup {
                 SettingsControlRow(
+                    title: "Force full scan",
+                    detail: "Reads every file in your folders again, even if it has not changed. Runs in the background"
+                ) {
+                    SettingsTextButton(title: "Scan") {
+                        engine.core.forceRescan()
+                    }
+                }
+                SettingsDivider()
+                SettingsControlRow(
                     title: "Refetch metadata",
                     detail: "Downloads song, album and artist info, genres and artwork from OpenMusicMetadata again for your whole library. Runs in the background and can take a while"
                 ) {

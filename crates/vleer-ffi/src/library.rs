@@ -103,29 +103,11 @@ impl VleerCore {
     }
 
     pub fn rescan(&self) {
-        if self.config.get().library.paths.is_empty() {
-            return;
-        }
-        let (scanner, db, config, telemetry, notifier) = (
-            self.scanner.clone(),
-            self.db.clone(),
-            self.config.clone(),
-            self.telemetry.clone(),
-            self.notifier.clone(),
-        );
-        let jobs = self.jobs.clone();
-        self.executor
-            .spawn(async move {
-                let Ok(stats) = scanner.scan(&db).await else {
-                    return;
-                };
-                if stats.added > 0 || stats.updated > 0 || stats.removed > 0 {
-                    telemetry.submit(&db, &config);
-                    notifier.notify(BackgroundUiEvent::LibraryDataChanged);
-                    jobs.start(&db, false);
-                }
-            })
-            .detach();
+        self.scan(false);
+    }
+
+    pub fn force_rescan(&self) {
+        self.scan(true);
     }
 
     pub fn refetch_metadata(&self) {
@@ -162,5 +144,38 @@ impl VleerCore {
         self.notifier.notify(BackgroundUiEvent::LibraryDataChanged);
         self.queue_changed();
         Ok(())
+    }
+}
+
+impl VleerCore {
+    fn scan(&self, force: bool) {
+        if self.config.get().library.paths.is_empty() {
+            return;
+        }
+        let (scanner, db, config, telemetry, notifier) = (
+            self.scanner.clone(),
+            self.db.clone(),
+            self.config.clone(),
+            self.telemetry.clone(),
+            self.notifier.clone(),
+        );
+        let jobs = self.jobs.clone();
+        self.executor
+            .spawn(async move {
+                let result = if force {
+                    scanner.force_scan(&db).await
+                } else {
+                    scanner.scan(&db).await
+                };
+                let Ok(stats) = result else {
+                    return;
+                };
+                if stats.added > 0 || stats.updated > 0 || stats.removed > 0 {
+                    telemetry.submit(&db, &config);
+                    notifier.notify(BackgroundUiEvent::LibraryDataChanged);
+                    jobs.start(&db, false);
+                }
+            })
+            .detach();
     }
 }
