@@ -14,6 +14,8 @@ struct PlayerOverlay: View {
     @State private var queueFloat: QueueFloat?
     @State private var dragArmed: Bool?
     @State private var startP: CGFloat = 0
+    @State private var resume: SheetMetrics?
+    @State private var lift: CGFloat = 0
     @State private var closeEpoch = 0
     @State private var probe = SheetProbe()
     @GestureState private var touching = false
@@ -49,6 +51,8 @@ struct PlayerOverlay: View {
                 bar: bar,
                 miniCover: miniCover,
                 startP: startP,
+                resume: resume,
+                lift: lift,
                 probe: probe,
                 queueFloat: $queueFloat,
                 onClose: { shrinkAway(velocity: 0) },
@@ -141,6 +145,8 @@ struct PlayerOverlay: View {
 
     private func shrinkAway(velocity: CGFloat) {
         guard !closing else { return }
+        resume = nil
+        startP = 0
         fling = max(0, min(10, velocity))
         closing = true
         settled = false
@@ -156,7 +162,7 @@ struct PlayerOverlay: View {
 
     private func reopen() {
         guard closing else { return }
-        let from = PlayerSheet.phase(clock: probe.clock, closing: true, startP: 0)
+        let snapshot = PlayerSheet.metrics(clock: probe.clock, closing: true, startP: 0, fling: fling, lift: nil)
         closeEpoch += 1
         var transaction = Transaction()
         transaction.disablesAnimations = true
@@ -166,18 +172,25 @@ struct PlayerOverlay: View {
             }
             landed = false
             faded = false
-            startP = from
+            lift = 0
+            resume = snapshot
+            startP = snapshot.p
             closing = false
             settled = false
             drag = 0
-            clock = 0
         }
-        DispatchQueue.main.async {
-            withAnimation(.linear(duration: SheetSpring.openDuration), completionCriteria: .logicallyComplete) {
+        withAnimation(.linear(duration: SheetSpring.openDuration), completionCriteria: .logicallyComplete) {
+            lift = 1
+        } completion: {
+            var finish = Transaction()
+            finish.disablesAnimations = true
+            withTransaction(finish) {
                 clock = 1
-            } completion: {
-                settled = !closing
+                resume = nil
+                startP = 0
+                lift = 0
             }
+            settled = !closing
         }
     }
 
@@ -227,6 +240,16 @@ final class SheetProbe {
     var clock: CGFloat = 0
 }
 
+struct SheetMetrics {
+    var p: CGFloat
+    var rise: CGFloat
+    var dip: CGFloat
+    var solid: CGFloat
+    var content: CGFloat
+    var compact: CGFloat
+    var blur: CGFloat
+}
+
 private struct PlayerSheet: View, Animatable {
     @Environment(Engine.self) private var engine
     var clock: CGFloat
@@ -241,6 +264,8 @@ private struct PlayerSheet: View, Animatable {
     let bar: CGRect
     let miniCover: CGRect
     let startP: CGFloat
+    let resume: SheetMetrics?
+    var lift: CGFloat
     let probe: SheetProbe
     @Binding var queueFloat: QueueFloat?
     let onClose: () -> Void
@@ -248,12 +273,12 @@ private struct PlayerSheet: View, Animatable {
 
     private let openRadius: CGFloat = 55
 
-    var animatableData: AnimatablePair<CGFloat, CGFloat> {
-        get { AnimatablePair(clock, panelAmount) }
+    var animatableData: AnimatablePair<AnimatablePair<CGFloat, CGFloat>, CGFloat> {
+        get { AnimatablePair(AnimatablePair(clock, panelAmount), lift) }
         set {
-            clock = newValue.first
-            probe.clock = newValue.first
-            panelAmount = newValue.second
+            clock = newValue.first.first
+            panelAmount = newValue.first.second
+            lift = newValue.second
         }
     }
 
@@ -265,25 +290,87 @@ private struct PlayerSheet: View, Animatable {
         max(0, min(1, (value - from) / (to - from)))
     }
 
-    static func phase(clock: CGFloat, closing: Bool, startP: CGFloat) -> CGFloat {
+    static func phase(clock: CGFloat, closing: Bool, startP: CGFloat, lift: CGFloat?) -> CGFloat {
         let duration = closing ? SheetSpring.closeDuration : SheetSpring.openDuration
-        let elapsed = (closing ? 1 - clock : clock) * CGFloat(duration)
-        let travel = SheetSpring.size.progress(elapsed)
-        let ended = closing ? clock <= 0 : clock >= 1
+        let unit = closing ? 1 - clock : (lift ?? clock)
+        let travel = SheetSpring.size.progress(max(0, unit) * CGFloat(duration))
+        let ended = closing ? clock <= 0 : (lift ?? clock) >= 1
         return closing ? (ended ? 0 : 1 - travel) : (ended ? 1 : startP + (1 - startP) * travel)
     }
 
-    var body: some View {
+    static func metrics(clock: CGFloat, closing: Bool, startP: CGFloat, fling: CGFloat, lift: CGFloat?) -> SheetMetrics {
         let duration = closing ? SheetSpring.closeDuration : SheetSpring.openDuration
-        let elapsed = (closing ? 1 - clock : clock) * CGFloat(duration)
-        let ended = closing ? clock <= 0 : clock >= 1
-        let p = Self.phase(clock: clock, closing: closing, startP: startP)
-        let rise = closing ? (ended ? 0 : 1 - SheetSpring.top.progress(elapsed, velocity: fling)) : p
-        let dip = closing ? (ended ? 0 : 1 - SheetSpring.cover.progress(elapsed, velocity: fling)) : p
-        let solid = closing ? ramp(p, from: 0.5, to: 0.95) : ramp(p, from: 0.4, to: 0.95)
-        let content = closing ? ramp(p, from: 0.85, to: 1) : ramp(p, from: 0.3, to: 0.8)
-        let compact = 1 - (closing ? ramp(p, from: 0.88, to: 1) : ramp(p, from: 0.1, to: 0.8))
-        let blur = closing ? 3 * max(0, 1 - abs(p - 0.6) / 0.4) : 0
+        let unit = closing ? 1 - clock : (lift ?? clock)
+        let elapsed = max(0, unit) * CGFloat(duration)
+        let ended = closing ? clock <= 0 : (lift ?? clock) >= 1
+        let p = phase(clock: clock, closing: closing, startP: startP, lift: lift)
+        let ramp = { (value: CGFloat, from: CGFloat, to: CGFloat) -> CGFloat in
+            max(0, min(1, (value - from) / (to - from)))
+        }
+        return SheetMetrics(
+            p: p,
+            rise: closing ? (ended ? 0 : 1 - SheetSpring.top.progress(elapsed, velocity: fling)) : p,
+            dip: closing ? (ended ? 0 : 1 - SheetSpring.cover.progress(elapsed, velocity: fling)) : p,
+            solid: closing ? ramp(p, 0.5, 0.95) : ramp(p, 0.4, 0.95),
+            content: closing ? ramp(p, 0.85, 1) : ramp(p, 0.3, 0.8),
+            compact: 1 - (closing ? ramp(p, 0.88, 1) : ramp(p, 0.1, 0.8)),
+            blur: closing ? 3 * max(0, 1 - abs(p - 0.6) / 0.4) : 0
+        )
+    }
+
+    private func adjusted(_ metrics: SheetMetrics, resume: SheetMetrics) -> SheetMetrics {
+        let origin = Self.metrics(clock: 0, closing: false, startP: startP, fling: 0, lift: 0)
+        let weight = startP < 1 ? max(0, min(1, (1 - metrics.p) / (1 - startP))) : 0
+        var result = metrics
+        result.rise += (resume.rise - origin.rise) * weight
+        result.dip += (resume.dip - origin.dip) * weight
+        result.solid += (resume.solid - origin.solid) * weight
+        result.content += (resume.content - origin.content) * weight
+        result.compact += (resume.compact - origin.compact) * weight
+        result.blur += (resume.blur - origin.blur) * weight
+        return result
+    }
+
+    private func coverTop(_ insets: UIEdgeInsets) -> CGFloat {
+        insets.top + Theme.gapSmall + 24 + Theme.playerMargin
+    }
+
+    private func coverPosition(_ metrics: SheetMetrics, closing: Bool, side: CGFloat, targetSide: CGFloat) -> CGFloat {
+        let top = coverTop(insets)
+        let minY = lerp(bar.minY, drag, metrics.rise)
+        if closing {
+            return lerp(miniCover.midY, drag + top + targetSide / 2, metrics.dip) - side / 2
+        }
+        return minY + lerp(miniCover.minY - bar.minY, top, metrics.p)
+    }
+
+    private func resolved() -> (SheetMetrics, CGFloat) {
+        if closing {
+            probe.clock = clock
+        }
+        var m = Self.metrics(clock: clock, closing: closing, startP: startP, fling: fling, lift: resume == nil ? nil : lift)
+        guard !closing, let resume else { return (m, 0) }
+        let big = size.width - Theme.playerMargin * 2
+        let targetSide = lerp(big, Theme.rowArt, panelAmount)
+        m = adjusted(m, resume: resume)
+        let weight = startP < 1 ? max(0, min(1, (1 - m.p) / (1 - startP))) : 0
+        let start = adjusted(Self.metrics(clock: 0, closing: false, startP: startP, fling: 0, lift: 0), resume: resume)
+        let startSide = lerp(miniCover.width, targetSide, start.p)
+        let from = coverPosition(resume, closing: true, side: startSide, targetSide: targetSide)
+        let to = coverPosition(start, closing: false, side: startSide, targetSide: targetSide)
+        return (m, (from - to) * weight)
+    }
+
+    var body: some View {
+        let (m, coverShift) = resolved()
+        let big = size.width - Theme.playerMargin * 2
+        let targetSide = lerp(big, Theme.rowArt, panelAmount)
+        let p = m.p
+        let rise = m.rise
+        let solid = m.solid
+        let content = m.content
+        let compact = m.compact
+        let blur = m.blur
         let rect = CGRect(
             x: lerp(bar.minX, 0, p),
             y: lerp(bar.minY, drag, rise),
@@ -299,14 +386,9 @@ private struct PlayerSheet: View, Animatable {
             topTrailingRadius: radius,
             style: p < 0.15 ? .circular : .continuous
         )
-        let coverTop = insets.top + Theme.gapSmall + 24 + Theme.playerMargin
-        let big = size.width - Theme.playerMargin * 2
-        let targetSide = lerp(big, Theme.rowArt, panelAmount)
         let side = lerp(miniCover.width, targetSide, p)
         let coverX = lerp(miniCover.minX, Theme.playerMargin, p)
-        let openY = rect.minY + lerp(miniCover.minY - bar.minY, coverTop, p)
-        let closingCenter = lerp(miniCover.midY, drag + coverTop + targetSide / 2, dip)
-        let coverY = closing ? closingCenter - side / 2 : openY
+        let coverY = coverPosition(m, closing: closing, side: side, targetSide: targetSide) + coverShift
         let resting = engine.player.isPlaying || engine.playerPanel != .cover
         let shrink = resting ? 0 : 0.14 * p
         let coverSide = max(side * (1 - shrink), 1)
