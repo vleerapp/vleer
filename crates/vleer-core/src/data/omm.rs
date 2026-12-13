@@ -135,6 +135,8 @@ pub(crate) struct AlbumAttributes {
     name: String,
     artwork_url: Option<String>,
     upc: Option<String>,
+    #[serde(default)]
+    genres: Vec<String>,
 }
 
 #[derive(Clone, Deserialize)]
@@ -557,23 +559,47 @@ fn accepts_song(candidate: &SongResource, song: &SongLookup) -> bool {
     }
 }
 
+fn song_albums(candidate: &SongResource) -> &[AlbumResource] {
+    candidate
+        .relationships
+        .as_ref()
+        .and_then(|r| r.albums.as_ref())
+        .map_or(&[], |l| l.data.as_slice())
+}
+
 fn pick_song(candidates: Vec<SongResource>, song: &SongLookup) -> Option<SongResource> {
     let album = song.album.as_deref().map(str::to_lowercase);
-    candidates
+    let known = known_id(&song.album_omm, "album");
+    let in_known = |candidate: &SongResource| {
+        known
+            .as_deref()
+            .is_some_and(|id| song_albums(candidate).iter().any(|a| a.id == id))
+    };
+    let accepted: Vec<SongResource> = candidates
         .into_iter()
         .filter(|candidate| accepts_song(candidate, song))
-        .min_by_key(|candidate| {
-            let album_match = match (&album, &candidate.attributes.album_name) {
-                (Some(local), Some(remote)) => local == &remote.to_lowercase(),
-                _ => false,
-            };
-            let duration_gap = candidate
+        .collect();
+    if known.is_some() && !accepted.iter().any(in_known) {
+        return None;
+    }
+    accepted.into_iter().min_by_key(|candidate| {
+        let album_match = album.as_deref().is_some_and(|local| {
+            candidate
                 .attributes
-                .duration_ms
-                .map(|ms| (ms - song.duration as i64).abs())
-                .unwrap_or(i64::MAX);
-            (!album_match, duration_gap)
-        })
+                .album_name
+                .as_deref()
+                .is_some_and(|remote| remote.to_lowercase() == local)
+                || song_albums(candidate)
+                    .iter()
+                    .any(|a| a.attributes.name.to_lowercase() == local)
+        });
+        let duration_gap = candidate
+            .attributes
+            .duration_ms
+            .map(|ms| (ms - song.duration as i64).abs())
+            .unwrap_or(i64::MAX);
+        (!in_known(candidate), !album_match, duration_gap)
+    })
 }
 
 fn pick_album(candidates: Vec<AlbumResource>, album: &AlbumLookup) -> Option<AlbumResource> {
@@ -1171,10 +1197,18 @@ async fn resolve_song_metadata(
         _ => None,
     };
 
+    let album_genres = related
+        .map(|album| album.attributes.genres.clone())
+        .unwrap_or_default();
     let has_artwork = song_image.is_some() || album_image.is_some();
     let isrc = matched.attributes.isrc.as_deref().and_then(normalize_isrc);
     let omm_id = bare_id(&matched.id).to_string();
     let attributes = matched.attributes;
+    let genres = if attributes.genres.is_empty() {
+        album_genres
+    } else {
+        attributes.genres.clone()
+    };
     let stored = write_with_retry(move || {
         let year = attributes
             .release_date
@@ -1187,7 +1221,7 @@ async fn resolve_song_metadata(
                 omm_id: &omm_id,
                 track_number: attributes.track_number,
                 year,
-                genres: &attributes.genres,
+                genres: &genres,
                 image: stored_image(&song_image),
                 isrc: isrc.as_deref(),
                 upc: upc.as_deref(),

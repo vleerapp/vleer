@@ -17,7 +17,7 @@ anyhow = "1.0.105"
 dirs = "7.0.0"
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
-tokio = { version = "1.54.1", features = ["sync"] }
+tokio = { version = "1.54.2", features = ["sync"] }
 futures = { version = "0.3.34", features = ["thread-pool"] }
 futures-timer = "3.0.4"
 rusqlite = { version = "0.44.0", features = ["bundled", "jiff"] }
@@ -34,7 +34,7 @@ url = "2.5.9"
 rust-embed = { version = "8.14.0", features = ["include-exclude"] }
 lofty = "0.26.0"
 rayon = "1.12.0"
-walkdir = "3.1.0"
+walkdir = "3.1.1"
 notify = "9.0.0"
 notify-debouncer-full = "0.8.0"
 image = "0.25.10"
@@ -46,7 +46,7 @@ ureq = { version = "3.6.0", features = ["json"] }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls", "http2"] }
 uuid = { version = "1.29.3", features = ["serde", "v4"] }
 semver = "1.0.28"
-minisign-verify = "0.3.1"
+minisign-verify = "0.3.2"
 spectrum-analyzer = "2.0.0"
 discord-rich-presence = "1.1.0"
 rand = "0.10.5"
@@ -56,6 +56,7 @@ libc = "0.2.191"
 md5 = "0.8.1"
 ebur128 = "0.1.11"
 serde_json = "1.0.157"
+serde-saphyr = { version = "3.0.0", default-features = false, features = ["deserialize"] }
 keyring = "4.2.0"
 uniffi = "0.33.0"
 
