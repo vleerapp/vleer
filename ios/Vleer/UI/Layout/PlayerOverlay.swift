@@ -13,6 +13,9 @@ struct PlayerOverlay: View {
     @State private var faded = false
     @State private var queueFloat: QueueFloat?
     @State private var dragArmed: Bool?
+    @State private var startP: CGFloat = 0
+    @State private var closeEpoch = 0
+    @State private var probe = SheetProbe()
     @GestureState private var touching = false
 
     private let dragSpring = Animation.spring(response: 0.36, dampingFraction: 1)
@@ -45,8 +48,11 @@ struct PlayerOverlay: View {
                 insets: insets,
                 bar: bar,
                 miniCover: miniCover,
+                startP: startP,
+                probe: probe,
                 queueFloat: $queueFloat,
-                onClose: { shrinkAway(velocity: 0) }
+                onClose: { shrinkAway(velocity: 0) },
+                onTap: reopen
             )
             .simultaneousGesture(sheetDrag(barTop: bar.minY))
             .onChange(of: touching) { _, value in
@@ -56,7 +62,7 @@ struct PlayerOverlay: View {
             }
         }
         .opacity(faded ? 0 : 1)
-        .allowsHitTesting(!closing)
+        .allowsHitTesting(!faded)
         .ignoresSafeArea()
         .onChange(of: engine.playerPanel) { _, panel in
             withAnimation(Theme.ease) {
@@ -138,14 +144,44 @@ struct PlayerOverlay: View {
         fling = max(0, min(10, velocity))
         closing = true
         settled = false
+        closeEpoch += 1
+        let token = closeEpoch
         withAnimation(.linear(duration: SheetSpring.closeDuration), completionCriteria: .logicallyComplete) {
             clock = 0
         } completion: {
-            handOver()
+            guard token == closeEpoch else { return }
+            handOver(token)
         }
     }
 
-    private func handOver() {
+    private func reopen() {
+        guard closing else { return }
+        let from = PlayerSheet.phase(clock: probe.clock, closing: true, startP: 0)
+        closeEpoch += 1
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            if landed {
+                engine.accessoryHidden = true
+            }
+            landed = false
+            faded = false
+            startP = from
+            closing = false
+            settled = false
+            drag = 0
+            clock = 0
+        }
+        DispatchQueue.main.async {
+            withAnimation(.linear(duration: SheetSpring.openDuration), completionCriteria: .logicallyComplete) {
+                clock = 1
+            } completion: {
+                settled = !closing
+            }
+        }
+    }
+
+    private func handOver(_ token: Int) {
         let session = engine.playerSession
         landed = true
         var transaction = Transaction()
@@ -155,12 +191,12 @@ struct PlayerOverlay: View {
         }
         Task {
             try? await Task.sleep(for: .milliseconds(220))
-            guard session == engine.playerSession else { return }
+            guard session == engine.playerSession, token == closeEpoch else { return }
             withAnimation(.easeOut(duration: 0.1)) {
                 faded = true
             }
             try? await Task.sleep(for: .milliseconds(100))
-            guard session == engine.playerSession else { return }
+            guard session == engine.playerSession, token == closeEpoch else { return }
             engine.playerMounted = false
         }
     }
@@ -187,6 +223,10 @@ private struct SheetSpring {
     }
 }
 
+final class SheetProbe {
+    var clock: CGFloat = 0
+}
+
 private struct PlayerSheet: View, Animatable {
     @Environment(Engine.self) private var engine
     var clock: CGFloat
@@ -200,8 +240,11 @@ private struct PlayerSheet: View, Animatable {
     let insets: UIEdgeInsets
     let bar: CGRect
     let miniCover: CGRect
+    let startP: CGFloat
+    let probe: SheetProbe
     @Binding var queueFloat: QueueFloat?
     let onClose: () -> Void
+    let onTap: () -> Void
 
     private let openRadius: CGFloat = 55
 
@@ -209,6 +252,7 @@ private struct PlayerSheet: View, Animatable {
         get { AnimatablePair(clock, panelAmount) }
         set {
             clock = newValue.first
+            probe.clock = newValue.first
             panelAmount = newValue.second
         }
     }
@@ -221,12 +265,19 @@ private struct PlayerSheet: View, Animatable {
         max(0, min(1, (value - from) / (to - from)))
     }
 
-    var body: some View {
+    static func phase(clock: CGFloat, closing: Bool, startP: CGFloat) -> CGFloat {
         let duration = closing ? SheetSpring.closeDuration : SheetSpring.openDuration
         let elapsed = (closing ? 1 - clock : clock) * CGFloat(duration)
         let travel = SheetSpring.size.progress(elapsed)
         let ended = closing ? clock <= 0 : clock >= 1
-        let p = closing ? (ended ? 0 : 1 - travel) : (ended ? 1 : travel)
+        return closing ? (ended ? 0 : 1 - travel) : (ended ? 1 : startP + (1 - startP) * travel)
+    }
+
+    var body: some View {
+        let duration = closing ? SheetSpring.closeDuration : SheetSpring.openDuration
+        let elapsed = (closing ? 1 - clock : clock) * CGFloat(duration)
+        let ended = closing ? clock <= 0 : clock >= 1
+        let p = Self.phase(clock: clock, closing: closing, startP: startP)
         let rise = closing ? (ended ? 0 : 1 - SheetSpring.top.progress(elapsed, velocity: fling)) : p
         let dip = closing ? (ended ? 0 : 1 - SheetSpring.cover.progress(elapsed, velocity: fling)) : p
         let solid = closing ? ramp(p, from: 0.5, to: 0.95) : ramp(p, from: 0.4, to: 0.95)
@@ -285,6 +336,10 @@ private struct PlayerSheet: View, Animatable {
             }
             .frame(width: rect.width, height: rect.height, alignment: .topLeading)
             .clipShape(shape)
+            .contentShape(shape)
+            .onTapGesture {
+                if closing { onTap() }
+            }
             .background {
                 if p < 0.97 && !landed {
                     Color.clear
