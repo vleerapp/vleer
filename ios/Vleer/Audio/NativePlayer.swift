@@ -34,6 +34,9 @@ final class NativePlayer {
     @ObservationIgnored private var seekTarget: Double?
     @ObservationIgnored private var seekInFlight = false
     @ObservationIgnored private var fallback: (song: SongInfo, url: URL, source: PlaybackSource)?
+    @ObservationIgnored private var directUntil = Date.distantPast
+    private static let proxyPatience: Duration = .seconds(5)
+    private static let directMemory: TimeInterval = 300
 
     private struct Prefetched {
         let song: SongInfo
@@ -268,7 +271,8 @@ final class NativePlayer {
             }.value
             guard generation == loadGeneration else { return }
             switch result {
-            case .success(let source):
+            case .success(let loaded):
+                let source = preferred(loaded)
                 guard let url = URL(string: source.url) else {
                     fail("This song has no playable address")
                     return
@@ -282,6 +286,28 @@ final class NativePlayer {
                 }
             }
         }
+    }
+
+    private func preferred(_ source: PlaybackSource) -> PlaybackSource {
+        guard source.isRemote, let direct = source.fallbackUrl, Date() < directUntil else { return source }
+        return PlaybackSource(url: direct, fallbackUrl: nil, lufs: source.lufs, isRemote: true, info: source.info)
+    }
+
+    private func switchToDirect(generation: Int) -> Bool {
+        guard generation == loadGeneration, let retry = fallback, retry.song.id == current?.id else { return false }
+        fallback = nil
+        directUntil = Date().addingTimeInterval(Self.directMemory)
+        discardPrefetch()
+        let resume = position
+        isLoading = true
+        resetSeek()
+        if resume > 1 {
+            seekTarget = resume
+        }
+        let direct = PlaybackSource(url: retry.url.absoluteString, fallbackUrl: nil, lufs: retry.source.lufs, isRemote: true, info: retry.source.info)
+        loadGeneration += 1
+        activate(item: Self.item(retry.url, of: retry.song), song: retry.song, source: direct, generation: loadGeneration, logging: false)
+        return true
     }
 
     private func activate(item: AVPlayerItem, song: SongInfo, source: PlaybackSource, generation: Int, logging: Bool, attached: AudioDSP? = nil) {
@@ -307,6 +333,14 @@ final class NativePlayer {
             player.pause()
         }
 
+        if fallback != nil {
+            Task { @MainActor [weak self, weak item] in
+                try? await Task.sleep(for: Self.proxyPatience)
+                guard let self, let item, generation == self.loadGeneration, item.status != .readyToPlay else { return }
+                _ = self.switchToDirect(generation: generation)
+            }
+        }
+
         if logging {
             core.logEvent(kind: .play, songId: song.id, positionMs: 0)
         }
@@ -329,20 +363,10 @@ final class NativePlayer {
             performSeek()
             prefetchNext(generation: generation)
         case .failed:
-            if let retry = fallback, retry.song.id == current?.id {
-                fallback = nil
-                discardPrefetch()
-                let resume = position
-                isLoading = true
-                resetSeek()
-                if resume > 1 {
-                    seekTarget = resume
-                }
-                let direct = PlaybackSource(url: retry.url.absoluteString, fallbackUrl: nil, lufs: retry.source.lufs, isRemote: true, info: retry.source.info)
-                loadGeneration += 1
-                activate(item: Self.item(retry.url, of: retry.song), song: retry.song, source: direct, generation: loadGeneration, logging: false)
+            if switchToDirect(generation: generation) {
                 return
             }
+            directUntil = .distantPast
             fail(item.error?.localizedDescription ?? "Playback failed")
         default:
             break
@@ -372,8 +396,9 @@ final class NativePlayer {
                 }
                 return (song, source)
             }.value
-            guard generation == loadGeneration, prefetched == nil, let (song, source) = next,
-                  let url = URL(string: source.url) else { return }
+            guard generation == loadGeneration, prefetched == nil, let (song, loaded) = next else { return }
+            let source = preferred(loaded)
+            guard let url = URL(string: source.url) else { return }
             let item = Self.item(url, of: song)
             let dsp = attachDSP(to: item, lufs: source.lufs)
             player.insert(item, after: player.currentItem)
