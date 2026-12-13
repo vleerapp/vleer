@@ -67,8 +67,6 @@ impl Database {
             WITH recent_songs AS (
                 SELECT s.rowid AS rowid, s.id, s.title, s.album_id, s.image_id, s.date_added, s.date
                 FROM songs s
-                ORDER BY s.date_added DESC, s.rowid DESC
-                LIMIT ?1
             ),
             image_groups AS (
                 SELECT
@@ -76,6 +74,7 @@ impl Database {
                     rs.image_id,
                     rs.album_id,
                     MAX(rs.rowid) AS latest_rowid,
+                    MAX(rs.date_added) AS latest_added,
                     COUNT(*) AS song_count,
                     rs.id AS first_song_id
                 FROM recent_songs rs
@@ -94,7 +93,8 @@ impl Database {
             FROM image_groups ig
             JOIN songs s ON ig.first_song_id = s.id
             LEFT JOIN albums al ON ig.album_id = al.id
-            ORDER BY ig.latest_rowid DESC
+            ORDER BY ig.latest_added DESC, ig.latest_rowid DESC
+            LIMIT ?1
             "#,
         )?;
         let rows = stmt
