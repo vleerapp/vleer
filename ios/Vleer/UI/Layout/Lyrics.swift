@@ -110,18 +110,20 @@ private struct SweepRenderer: TextRenderer {
         }
         var base = context
         base.opacity *= dim
+        guard progress > 0, edge > 0 else {
+            base.draw(run)
+            return
+        }
+        let start = CGPoint(x: rect.minX + solid, y: rect.midY)
+        let end = CGPoint(x: rect.minX + edge, y: rect.midY)
+        let band = Path(rect.insetBy(dx: 0, dy: -6))
+        base.clipToLayer { mask in
+            mask.fill(band, with: .linearGradient(Gradient(colors: [.clear, .white]), startPoint: start, endPoint: end))
+        }
         base.draw(run)
-        guard progress > 0, edge > 0 else { return }
         var lit = context
         lit.clipToLayer { mask in
-            mask.fill(
-                Path(rect.insetBy(dx: 0, dy: -6)),
-                with: .linearGradient(
-                    Gradient(colors: [.white, .clear]),
-                    startPoint: CGPoint(x: rect.minX + solid, y: rect.midY),
-                    endPoint: CGPoint(x: rect.minX + edge, y: rect.midY)
-                )
-            )
+            mask.fill(band, with: .linearGradient(Gradient(colors: [.white, .clear]), startPoint: start, endPoint: end))
         }
         lit.draw(run)
     }
