@@ -17,6 +17,7 @@ struct DetailHeader: View {
                     .font(Theme.sectionTitle)
                     .foregroundStyle(Theme.text)
                     .multilineTextAlignment(.center)
+                    .balanced()
                 if let artist, !artist.isEmpty {
                     if artistNames.isEmpty {
                         artistText(artist)
@@ -29,6 +30,7 @@ struct DetailHeader: View {
                         .font(Theme.subtext)
                         .foregroundStyle(Theme.textSecondary)
                         .multilineTextAlignment(.center)
+                        .balanced()
                 }
             }
         }
@@ -42,6 +44,7 @@ extension DetailHeader {
             .font(Theme.sectionTitle)
             .foregroundStyle(Theme.text)
             .multilineTextAlignment(.center)
+            .balanced()
     }
 }
 
