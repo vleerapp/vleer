@@ -43,6 +43,7 @@ rustc-hash = "2.1.4"
 nucleo-matcher = "0.3.1"
 unicode-segmentation = "1.14.0"
 ureq = { version = "3.6.0", features = ["json"] }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls", "http2"] }
 uuid = { version = "1.29.3", features = ["serde", "v4"] }
 semver = "1.0.28"
 minisign-verify = "0.3.1"

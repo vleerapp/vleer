@@ -37,6 +37,7 @@ image = { workspace = true }
 xxhash-rust = { workspace = true }
 nucleo-matcher = { workspace = true }
 ureq = { workspace = true }
+reqwest = { workspace = true }
 uuid = { workspace = true }
 spectrum-analyzer = { workspace = true }
 rand = { workspace = true }
