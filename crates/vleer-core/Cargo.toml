@@ -44,6 +44,7 @@ libc = { workspace = true }
 md5 = { workspace = true }
 ebur128 = { workspace = true }
 serde_json = { workspace = true }
+serde-saphyr = { workspace = true }
 
 [target.'cfg(not(any(target_os = "ios", target_os = "android")))'.dependencies]
 keyring = { workspace = true }

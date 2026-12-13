@@ -15,6 +15,7 @@ const CLOSE_ENOUGH_SECS: u64 = 3;
 const WAY_OFF_SECS: u64 = 10;
 const SYNCED_SCORE: i64 = 200;
 const ALBUM_SCORE: i64 = 15;
+const LYRICSFILE_MAX_BYTES: usize = 1 << 20;
 
 pub struct LrclibQuery<'a> {
     pub title: &'a str,
@@ -41,9 +42,91 @@ struct Track {
     instrumental: Option<bool>,
     plain_lyrics: Option<String>,
     synced_lyrics: Option<String>,
+    lyricsfile: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Lyricsfile {
+    version: Option<String>,
+    metadata: Option<LyricsfileMeta>,
+    lines: Option<Vec<LyricsfileLine>>,
+    plain: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct LyricsfileMeta {
+    instrumental: Option<bool>,
+}
+
+#[derive(Debug, Deserialize)]
+struct LyricsfileLine {
+    text: String,
+    start_ms: u64,
+    end_ms: Option<u64>,
+    words: Option<Vec<LyricsfileWord>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct LyricsfileWord {
+    text: String,
+    start_ms: u64,
+    end_ms: Option<u64>,
+}
+
+fn stamp(ms: u64) -> String {
+    format!("{:02}:{:02}.{:03}", ms / 60_000, ms / 1000 % 60, ms % 1000)
+}
+
+fn flat(text: &str) -> String {
+    text.replace(['\r', '\n'], " ")
+}
+
+fn lyricsfile_to_lrc(lines: &[LyricsfileLine]) -> String {
+    let mut sorted: Vec<&LyricsfileLine> = lines.iter().collect();
+    sorted.sort_by_key(|line| line.start_ms);
+    let mut out = String::new();
+    for line in sorted {
+        out.push_str(&format!("[{}]", stamp(line.start_ms)));
+        match line.words.as_deref().filter(|words| !words.is_empty()) {
+            Some(words) => {
+                for word in words {
+                    out.push_str(&format!("<{}>{}", stamp(word.start_ms), flat(&word.text)));
+                }
+                if let Some(end) = words.last().and_then(|w| w.end_ms).or(line.end_ms) {
+                    out.push_str(&format!("<{}>", stamp(end)));
+                }
+            }
+            None => out.push_str(flat(&line.text).trim()),
+        }
+        out.push('\n');
+    }
+    out
+}
+
+fn parse_lyricsfile(raw: &str) -> Option<Lyricsfile> {
+    if raw.len() > LYRICSFILE_MAX_BYTES {
+        return None;
+    }
+    let file: Lyricsfile = serde_saphyr::from_str(raw).ok()?;
+    (file.version.as_deref() == Some("1.0")).then_some(file)
 }
 
 impl Track {
+    fn adopt_lyricsfile(&mut self) {
+        let Some(file) = self.lyricsfile.as_deref().and_then(parse_lyricsfile) else {
+            return;
+        };
+        if file.metadata.and_then(|m| m.instrumental) == Some(true) {
+            self.instrumental = Some(true);
+        }
+        if let Some(lines) = file.lines.filter(|lines| !lines.is_empty()) {
+            self.synced_lyrics = Some(lyricsfile_to_lrc(&lines));
+        }
+        if file.plain.as_deref().is_some_and(|p| !p.trim().is_empty()) {
+            self.plain_lyrics = file.plain;
+        }
+    }
+
     fn has_lyrics(&self) -> bool {
         non_empty(&self.synced_lyrics).is_some()
             || non_empty(&self.plain_lyrics).is_some()
@@ -134,8 +217,11 @@ impl LrclibClient {
         match request.call() {
             Ok(mut response) => response
                 .body_mut()
-                .read_json()
-                .map(Some)
+                .read_json::<Track>()
+                .map(|mut track| {
+                    track.adopt_lyricsfile();
+                    Some(track)
+                })
                 .map_err(|e| anyhow!("lrclib response parse failed: {e}")),
             Err(ureq::Error::StatusCode(404)) => Ok(None),
             Err(e) => Err(anyhow!("lrclib request failed: {e}")),
@@ -150,12 +236,14 @@ impl LrclibClient {
         for (key, value) in params {
             request = request.query(*key, *value);
         }
-        request
+        let mut tracks: Vec<Track> = request
             .call()
             .map_err(|e| anyhow!("lrclib request failed: {e}"))?
             .body_mut()
             .read_json()
-            .map_err(|e| anyhow!("lrclib response parse failed: {e}"))
+            .map_err(|e| anyhow!("lrclib response parse failed: {e}"))?;
+        tracks.iter_mut().for_each(Track::adopt_lyricsfile);
+        Ok(tracks)
     }
 }
 
@@ -266,7 +354,103 @@ mod tests {
             instrumental: Some(false),
             plain_lyrics: Some("la".into()),
             synced_lyrics: synced.then(|| "[00:01.00] la".into()),
+            lyricsfile: None,
         }
+    }
+
+    const WORD_SYNCED: &str = "version: '1.0'
+metadata:
+  title: 'Example'
+  artist: 'Artist'
+lines:
+  - text: 'Hello world'
+    start_ms: 1200
+    end_ms: 2800
+    words:
+      - text: 'Hello '
+        start_ms: 1200
+        end_ms: 1900
+      - text: 'world'
+        start_ms: 1900
+        end_ms: 2800
+  - text: 'bye'
+    start_ms: 65000
+plain: |
+  Hello world
+  bye
+";
+
+    #[test]
+    fn lyricsfile_becomes_word_synced_lrc() {
+        let mut t = track("Jaded", "Spiritbox", 263.0, false);
+        t.synced_lyrics = None;
+        t.lyricsfile = Some(WORD_SYNCED.into());
+        t.adopt_lyricsfile();
+        assert_eq!(
+            t.synced_lyrics.as_deref(),
+            Some("[00:01.200]<00:01.200>Hello <00:01.900>world<00:02.800>\n[01:05.000]bye\n")
+        );
+        assert_eq!(t.plain_lyrics.as_deref(), Some("Hello world\nbye\n"));
+    }
+
+    #[test]
+    fn lyricsfile_lines_are_sorted() {
+        let file = parse_lyricsfile(
+            "version: '1.0'\nlines:\n  - text: 'second'\n    start_ms: 2000\n  - text: 'first'\n    start_ms: 1000\n",
+        )
+        .unwrap();
+        assert_eq!(
+            lyricsfile_to_lrc(&file.lines.unwrap()),
+            "[00:01.000]first\n[00:02.000]second\n"
+        );
+    }
+
+    #[test]
+    fn generated_lrc_preserves_word_and_end_timing() {
+        let file = parse_lyricsfile(WORD_SYNCED).unwrap();
+        let lines = crate::data::lyrics::parse_lrc(&lyricsfile_to_lrc(&file.lines.unwrap()));
+        assert_eq!(lines[0].at, 1.2);
+        assert_eq!(lines[0].text, "Hello world");
+        assert_eq!(lines[0].words[0].at, 1.2);
+        assert_eq!(lines[0].words[0].text, "Hello ");
+        assert_eq!(lines[0].words[1].at, 1.9);
+        assert_eq!(lines[0].words[1].text, "world");
+        assert_eq!(lines[0].end, Some(2.8));
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.at == 65.0 && line.text == "bye")
+        );
+    }
+
+    #[test]
+    fn malformed_or_unsupported_lyricsfiles_are_ignored() {
+        assert!(parse_lyricsfile("not: [valid YAML").is_none());
+        assert!(parse_lyricsfile("version: '2.0'\nlines: []\n").is_none());
+    }
+
+    #[test]
+    fn oversized_lyricsfiles_are_rejected_before_parsing() {
+        let raw = "x".repeat(LYRICSFILE_MAX_BYTES + 1);
+        assert!(parse_lyricsfile(&raw).is_none());
+    }
+
+    #[test]
+    fn lyricsfile_with_unknown_version_is_ignored() {
+        let mut t = track("Jaded", "Spiritbox", 263.0, true);
+        t.lyricsfile = Some(WORD_SYNCED.replace("'1.0'", "'2.0'"));
+        t.adopt_lyricsfile();
+        assert_eq!(t.synced_lyrics.as_deref(), Some("[00:01.00] la"));
+    }
+
+    #[test]
+    fn lyricsfile_instrumental_flag_is_adopted() {
+        let mut t = track("Jaded", "Spiritbox", 263.0, false);
+        t.lyricsfile = Some(
+            "version: '1.0'\nmetadata:\n  title: a\n  artist: b\n  instrumental: true\n".into(),
+        );
+        t.adopt_lyricsfile();
+        assert_eq!(t.instrumental, Some(true));
     }
 
     fn query(artists: &[String]) -> LrclibQuery<'_> {
