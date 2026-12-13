@@ -326,7 +326,7 @@ impl Database {
         if let Some(upc) = metadata.upc {
             tx.prepare_cached(
                 "UPDATE albums SET upc = ?2
-                 WHERE id = (SELECT album_id FROM songs WHERE id = ?1)",
+                 WHERE id = (SELECT album_id FROM songs WHERE id = ?1) AND NULLIF(upc, '') IS NULL",
             )?
             .execute(params![song_id, upc])?;
         }
@@ -334,7 +334,8 @@ impl Database {
         if let Some(album_omm_id) = metadata.album_omm_id {
             tx.prepare_cached(
                 "UPDATE albums SET omm_id = ?2
-                 WHERE id = (SELECT album_id FROM songs WHERE id = ?1)",
+                 WHERE id = (SELECT album_id FROM songs WHERE id = ?1)
+                   AND NULLIF(omm_id, '') IS NULL",
             )?
             .execute(params![song_id, album_omm_id])?;
         }
@@ -369,7 +370,7 @@ impl Database {
             .map(|g| g.trim())
             .filter(|g| !g.is_empty())
             .collect();
-        if updated > 0 {
+        if updated > 0 && !genres.is_empty() {
             tx.prepare_cached("DELETE FROM songs_genres WHERE song_id = ?1")?
                 .execute(params![song_id])?;
             for name in genres {
