@@ -59,6 +59,7 @@ struct QueuePanel: View {
     @State private var contentHeight: CGFloat = 0
     @State private var position = ScrollPosition()
     @State private var scrollTask: Task<Void, Never>?
+    @State private var hover = 0
 
     private let selection = UISelectionFeedbackGenerator()
     private let buttonsHeight: CGFloat = 44
@@ -213,6 +214,15 @@ struct QueuePanel: View {
         .frame(height: rowHeight)
         .opacity(dragID == item.id ? 0 : 1)
         .menu(.song(item.song, queueIndex: index))
+        .offset(y: shift(index) * pitch)
+        .animation(settling ? nil : .spring(duration: 0.32, bounce: 0.12), value: shift(index))
+    }
+
+    private func shift(_ index: Int) -> CGFloat {
+        guard dragID != nil, !settling else { return 0 }
+        if index > dragOrigin && index <= hover { return -1 }
+        if index >= hover && index < dragOrigin { return 1 }
+        return 0
     }
 
     private var reorder: some Gesture {
@@ -232,6 +242,7 @@ struct QueuePanel: View {
                     guard items.indices.contains(index), contentY - CGFloat(index) * pitch <= rowHeight else { return }
                     dragID = items[index].id
                     dragOrigin = index
+                    hover = index
                     grabOffset = contentY - CGFloat(index) * pitch
                     grabX = start.x - listFrame.minX
                     lifted = false
@@ -257,14 +268,11 @@ struct QueuePanel: View {
     }
 
     private func update() {
-        guard let dragID, let current = items.firstIndex(where: { $0.id == dragID }) else { return }
+        guard let dragID else { return }
         let contentY = fingerY - grabOffset + rowHeight / 2 - listFrame.minY + offset - edge
         let target = max(0, min(items.count - 1, Int((contentY / pitch).rounded(.down))))
-        if target != current {
-            withAnimation(.spring(duration: 0.32, bounce: 0.12)) {
-                let moved = items.remove(at: current)
-                items.insert(moved, at: target)
-            }
+        if target != hover {
+            hover = target
             selection.selectionChanged()
             selection.prepare()
         }
@@ -282,8 +290,10 @@ struct QueuePanel: View {
         scrollTask?.cancel()
         scrollTask = nil
         settling = true
-        let final = items.firstIndex(where: { $0.id == dragID }) ?? dragOrigin
-        if final != dragOrigin {
+        let final = hover
+        if final != dragOrigin, items.indices.contains(dragOrigin) {
+            let moved = items.remove(at: dragOrigin)
+            items.insert(moved, at: final)
             engine.core.moveInQueue(from: UInt32(dragOrigin), to: UInt32(final))
         }
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -311,21 +321,26 @@ struct QueuePanel: View {
     private func startAutoscroll() {
         scrollTask?.cancel()
         scrollTask = Task { @MainActor in
+            var held: CGFloat = 0
+            var velocity: CGFloat = 0
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(16))
                 guard dragID != nil, listFrame.height > 0 else { continue }
-                let zone: CGFloat = 64
+                let zone: CGFloat = 96
                 let topDistance = fingerY - listFrame.minY
                 let bottomDistance = listFrame.maxY - fingerY
-                var speed: CGFloat = 0
+                var depth: CGFloat = 0
                 if topDistance < zone {
-                    speed = -min(1.4, (zone - topDistance) / zone) * 900
+                    depth = -min(2, (zone - topDistance) / zone)
                 } else if bottomDistance < zone {
-                    speed = min(1.4, (zone - bottomDistance) / zone) * 900
+                    depth = min(2, (zone - bottomDistance) / zone)
                 }
-                guard speed != 0 else { continue }
+                held = abs(depth) > 0.5 ? held + 0.016 : 0
+                let target = depth * abs(depth) * 600 * (1 + min(1.5, held / 1.5))
+                velocity += (target - velocity) * 0.128
+                guard abs(velocity) > 1 else { continue }
                 let maxOffset = max(0, contentHeight - listFrame.height)
-                let next = max(0, min(maxOffset, offset + speed * 0.016))
+                let next = max(0, min(maxOffset, offset + velocity * 0.016))
                 if next != offset {
                     position.scrollTo(y: next)
                     offset = next
