@@ -2,13 +2,6 @@ import SwiftUI
 import VleerKit
 
 struct HomeView: View {
-    private static let welcome = """
-                    __
-     _      _____  / /________  ____ ___  ___
-    | | /| / / _ \\/ / ___/ __ \\/ __ `__ \\/ _ \\
-    | |/ |/ /  __/ / /__/ /_/ / / / / / /  __/
-    |__/|__/\\___/_/\\___/\\____/_/ /_/ /_/\\___/
-    """
     @Environment(Engine.self) private var engine
     @State private var played: [RecentInfo] = []
     @State private var added: [RecentInfo] = []
@@ -20,20 +13,14 @@ struct HomeView: View {
                     VStack(spacing: Theme.gapSmall) {
                         RootTitle(title: "Home")
                             .padding(.horizontal, Theme.margin)
-                        Text(Self.welcome)
-                            .font(Theme.subtext)
-                            .foregroundStyle(Theme.accent)
-                            .lineLimit(6)
-                            .minimumScaleFactor(0.3)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                        WelcomeArt()
                             .padding(.horizontal, Theme.margin)
                     }
                     if played.isEmpty && added.isEmpty {
                         EmptyState(
                             icon: "home",
                             title: "Nothing here yet",
-                            message: "Add a server in Settings to fill your library."
+                            message: "Add a music folder or a server in Settings."
                         )
                         .frame(height: 420)
                     }
@@ -44,10 +31,11 @@ struct HomeView: View {
                         shelf("Recently Added", added)
                     }
                 }
-                .padding(.top, Theme.margin)
+                .padding(.top, Theme.gapSmall)
             }
             .screenBackground()
             .rootTitle("Home")
+            .appMenu()
             .routes()
         }
         .task(id: engine.homeVersion + engine.libraryRefresh) {
@@ -99,5 +87,24 @@ struct HomeView: View {
             .buttonStyle(.plain)
             .menu(.song(SongInfo(id: item.id, title: item.title, artist: item.artist ?? "", albumId: nil, album: nil, durationMs: 0, imageId: item.imageId)))
         }
+    }
+}
+
+struct WelcomeArt: View {
+    private static let welcome = """
+                    __
+     _      _____  / /________  ____ ___  ___
+    | | /| / / _ \\/ / ___/ __ \\/ __ `__ \\/ _ \\
+    | |/ |/ /  __/ / /__/ /_/ / / / / / /  __/
+    |__/|__/\\___/_/\\___/\\____/_/ /_/ /_/\\___/
+    """
+    var body: some View {
+        Text(Self.welcome)
+            .font(Theme.subtext)
+            .foregroundStyle(Theme.accent)
+            .lineLimit(6)
+            .minimumScaleFactor(0.3)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 }

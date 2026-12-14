@@ -8,6 +8,7 @@ struct PlaylistsView: View {
     @State private var ranks: [String: Int] = [:]
     @State private var order = SortOrder.stored("playlists")
     @State private var query = ""
+    @State private var loaded = false
 
     private var visible: [PlaylistInfo] {
         let text = query.trimmingCharacters(in: .whitespaces)
@@ -16,50 +17,66 @@ struct PlaylistsView: View {
     }
 
     var body: some View {
-        SearchableScroll(
-            query: $query,
-            prompt: "Search playlists",
-            letters: order.letters(visible),
-            descending: !order.ascending
-        ) {
-            RootTitle(title: "Playlists")
-                .padding(.horizontal, Theme.margin)
-                .padding(.vertical, Theme.gapSmall)
-        } content: {
-            ForEach(Array(order.groups(visible).enumerated()), id: \.offset) { section, group in
-                if let letter = group.letter {
-                    LetterHeader(letter: letter, top: section == 0 ? Theme.gapSmall : Theme.margin + 4)
-                }
-                LazyVGrid(columns: Theme.gridColumns, spacing: Theme.gap) {
-                    ForEach(group.items, id: \.index) { entry in
-                        NavigationLink(value: entry.item) {
-                            MediaCard(imageId: entry.item.imageId, title: entry.item.name, subtitle: "\(entry.item.songCount) songs")
-                        }
-                        .buttonStyle(.plain)
-                        .menu(.playlist(entry.item))
+        NavigationStack(path: engine.pathBinding(.playlists)) {
+            SearchableScroll(
+                query: $query,
+                prompt: "Search playlists",
+                letters: order.letters(visible),
+                descending: !order.ascending
+            ) {
+                RootTitle(title: "Playlists")
+                    .padding(.horizontal, Theme.margin)
+                    .padding(.vertical, Theme.gapSmall)
+            } content: {
+                ForEach(Array(order.groups(visible).enumerated()), id: \.offset) { section, group in
+                    if let letter = group.letter {
+                        LetterHeader(letter: letter, top: section == 0 ? Theme.gapSmall : Theme.margin + 4)
                     }
+                    LazyVGrid(columns: Theme.gridColumns, spacing: Theme.gap) {
+                        ForEach(group.items, id: \.index) { entry in
+                            NavigationLink(value: entry.item) {
+                                MediaCard(imageId: entry.item.imageId, title: entry.item.name, subtitle: "\(entry.item.songCount) songs")
+                            }
+                            .buttonStyle(.plain)
+                            .menu(.playlist(entry.item))
+                        }
+                    }
+                    .padding(.horizontal, Theme.margin)
+                    .padding(.top, Theme.gapSmall)
                 }
-                .padding(.horizontal, Theme.margin)
-                .padding(.top, Theme.gapSmall)
             }
-        }
-        .screenBackground()
-        .pageTitle("Playlists")
-        .sortMenu($order, keys: [.dateAdded, .name], storeKey: "playlists")
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Button {
-                    engine.playlistPrompt = .create(adding: nil)
-                } label: {
-                    DIcon(name: "plus", color: Theme.text)
+            .overlay {
+                if loaded && playlists.isEmpty {
+                    EmptyState(
+                        icon: "playlist",
+                        title: "No playlists yet",
+                        message: "Create one with the plus button."
+                    )
+                    .ignoresSafeArea()
+                    .allowsHitTesting(false)
                 }
-                .accessibilityLabel("Create Playlist")
             }
+            .screenBackground()
+            .rootTitle("Playlists")
+            .appMenu()
+            .sortMenu($order, keys: [.dateAdded, .name], storeKey: "playlists")
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        engine.playlistPrompt = .create(adding: nil)
+                    } label: {
+                        DIcon(name: "plus", color: Theme.text)
+                    }
+                    .accessibilityLabel("Create Playlist")
+                }
+            }
+            .routes()
+            .sortedTask(playlists, order: order, ranks: ranks, into: $shown)
         }
-        .sortedTask(playlists, order: order, ranks: ranks, into: $shown)
         .task(id: engine.libraryRefresh) {
             let core = engine.core
             playlists = (try? await Task.detached { try core.playlists(query: "", offset: 0, limit: 20000) }.value) ?? []
+            loaded = true
             ranks = await engine.addedRanks()
         }
     }

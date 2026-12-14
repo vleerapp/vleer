@@ -4,7 +4,7 @@ import VleerKit
 enum AppTab: Hashable {
     case home
     case library
-    case settings
+    case playlists
     case search
 }
 
@@ -54,10 +54,10 @@ struct RootView: View {
             } label: {
                 tabLabel("Library", "library")
             }
-            Tab(value: AppTab.settings) {
-                SettingsView()
+            Tab(value: AppTab.playlists) {
+                PlaylistsView()
             } label: {
-                tabLabel("Settings", "settings")
+                tabLabel("Playlists", "playlist")
             }
             Tab(value: AppTab.search, role: .search) {
                 SearchView()

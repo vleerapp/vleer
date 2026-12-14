@@ -10,7 +10,7 @@ struct DesktopButton: View {
     let title: String
     var icon: String?
     var variant: DesktopButtonVariant = .standard
-    var height: CGFloat = Theme.buttonLabel
+    var height: CGFloat = Theme.controlLabel
     let action: () -> Void
 
     var body: some View {

@@ -5,7 +5,6 @@ enum LibrarySection: String, CaseIterable, Identifiable, Hashable {
     case songs = "Songs"
     case albums = "Albums"
     case artists = "Artists"
-    case playlists = "Playlists"
     case genres = "Genres"
 
     var id: String { rawValue }
@@ -15,7 +14,6 @@ enum LibrarySection: String, CaseIterable, Identifiable, Hashable {
         case .songs: "songs"
         case .albums: "album"
         case .artists: "artist"
-        case .playlists: "playlist"
         case .genres: "genres"
         }
     }
@@ -26,7 +24,6 @@ enum LibrarySection: String, CaseIterable, Identifiable, Hashable {
         case .songs: SongsView()
         case .albums: AlbumsView()
         case .artists: ArtistsView()
-        case .playlists: PlaylistsView()
         case .genres: GenresView()
         }
     }
@@ -35,6 +32,7 @@ enum LibrarySection: String, CaseIterable, Identifiable, Hashable {
 struct LibraryView: View {
     @Environment(Engine.self) private var engine
     @State private var recent: [LibraryEntryInfo] = []
+    @State private var empty = false
 
     var body: some View {
         NavigationStack(path: engine.pathBinding(.library)) {
@@ -68,10 +66,22 @@ struct LibraryView: View {
                     }
                 }
                 .padding(.horizontal, Theme.margin)
-                .padding(.top, Theme.margin)
+                .padding(.top, Theme.gapSmall)
+            }
+            .overlay {
+                if empty {
+                    EmptyState(
+                        icon: "library",
+                        title: "Nothing here yet",
+                        message: "Add a music folder or a server in Settings."
+                    )
+                    .ignoresSafeArea()
+                    .allowsHitTesting(false)
+                }
             }
             .screenBackground()
             .rootTitle("Library")
+            .appMenu()
             .routes()
         }
         .task(id: engine.libraryRefresh) {
@@ -79,6 +89,8 @@ struct LibraryView: View {
             let entries = (try? await Task.detached { try core.libraryRecent(limit: 200) }.value) ?? []
             let shown: Set<String> = ["Album", "Playlist"]
             recent = entries.filter { shown.contains($0.kind) }.prefix(60).map { $0 }
+            let added = (try? await Task.detached { try core.recentlyAdded(limit: 1) }.value) ?? []
+            empty = recent.isEmpty && added.isEmpty
         }
     }
 

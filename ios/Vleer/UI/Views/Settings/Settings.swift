@@ -2,6 +2,7 @@ import SwiftUI
 import VleerKit
 
 enum SettingsRoute: Hashable {
+    case root
     case general
     case appearance
     case playback
@@ -17,58 +18,41 @@ struct SettingsView: View {
     @Environment(Engine.self) private var engine
     var body: some View {
         let servers = engine.servers
-        return NavigationStack(path: engine.pathBinding(.settings)) {
-            SettingsPage(title: "Settings", root: true) {
-                VStack(spacing: 0) {
-                    StatusList()
-
-                    SettingsGroup {
-                        link(.general, icon: "library", title: "General")
-                        SettingsDivider()
-                        link(.appearance, icon: "note", title: "Appearance")
-                    }
-                }
+        return SettingsPage(title: "Settings") {
+            VStack(spacing: 0) {
+                StatusList()
 
                 SettingsGroup {
-                    link(.playback, icon: "play", title: "Playback")
+                    link(.general, icon: "library", title: "General")
                     SettingsDivider()
-                    link(.equalizer, icon: "settings", title: "Equalizer", subtitle: "Parametric, 10 bands")
-                }
-
-                SettingsGroup {
-                    link(
-                        .servers,
-                        icon: "remote",
-                        title: "OpenSubsonic",
-                        subtitle: servers.isEmpty ? "None connected" : "\(servers.count) connected"
-                    )
-                }
-
-                SettingsGroup {
-                    link(.privacy, icon: "check", title: "Privacy")
-                    SettingsDivider()
-                    link(.integrations, icon: "link", title: "Integrations")
-                }
-
-                SettingsGroup {
-                    link(.about, icon: "properties", title: "About")
+                    link(.appearance, icon: "note", title: "Appearance")
                 }
             }
-            .navigationDestination(for: SettingsRoute.self) { route in
-                switch route {
-                case .general: GeneralView()
-                case .appearance: AppearanceView()
-                case .playback: PlaybackView()
-                case .equalizer: EqualizerView()
-                case .servers: ServersView()
-                case .privacy: PrivacyView()
-                case .integrations: IntegrationsView()
-                case .about: AboutView()
-                case .missing(let folder): MissingSongsView(folder: folder)
-                }
+
+            SettingsGroup {
+                link(.playback, icon: "play", title: "Playback")
+                SettingsDivider()
+                link(.equalizer, icon: "settings", title: "Equalizer", subtitle: "Parametric, 10 bands")
             }
-            .navigationDestination(for: ServerInfo.self) { ServerDetailView(server: $0) }
-            .routes()
+
+            SettingsGroup {
+                link(
+                    .servers,
+                    icon: "remote",
+                    title: "OpenSubsonic",
+                    subtitle: servers.isEmpty ? "None connected" : "\(servers.count) connected"
+                )
+            }
+
+            SettingsGroup {
+                link(.privacy, icon: "check", title: "Privacy")
+                SettingsDivider()
+                link(.integrations, icon: "link", title: "Integrations")
+            }
+
+            SettingsGroup {
+                link(.about, icon: "properties", title: "About")
+            }
         }
         .task(id: engine.serversVersion) {
             await engine.refreshServers()

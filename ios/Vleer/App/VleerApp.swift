@@ -15,7 +15,13 @@ struct VleerApp: App {
         WindowGroup {
             switch launch {
             case .ready(let engine):
-                RootView()
+                Group {
+                    if engine.needsSetup {
+                        SetupView()
+                    } else {
+                        RootView()
+                    }
+                }
                     .environment(engine)
                     .preferredColorScheme(.dark)
                     .tint(Theme.accent)

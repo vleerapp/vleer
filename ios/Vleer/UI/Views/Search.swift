@@ -39,11 +39,12 @@ struct SearchView: View {
                     }
                 }
             }
-            .padding(.top, TitleMetrics.safeTop + Theme.margin)
+            .padding(.top, TitleMetrics.safeTop + Theme.gapSmall)
             .ignoresSafeArea(.container, edges: .top)
             .animation(.timingCurve(0.22, 1, 0.36, 1, duration: 0.3), value: searching)
             .screenBackground()
             .rootBar("Search")
+            .appMenu()
             .scrollEdgeEffectHidden(true, for: .top)
             .toolbar(searching && (engine.paths[.search]?.isEmpty ?? true) ? .hidden : .visible, for: .navigationBar)
             .onChange(of: engine.searchFocusRequest) { _, _ in

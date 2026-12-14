@@ -51,6 +51,7 @@ final class Engine {
     var miniBarFrame = CGRect.zero
     var miniCoverFrame = CGRect.zero
     var miniInline = false
+    private(set) var needsSetup = false
     var selectedTab = AppTab.home
     var paths: [AppTab: NavigationPath] = [:]
 
@@ -76,6 +77,9 @@ final class Engine {
         AudioSession.observeInterruptions(player: player)
         Self.excludeFromBackup(directories.data.appendingPathComponent("downloads", isDirectory: true))
         folders.restore(core: core)
+        needsSetup = !UserDefaults.standard.bool(forKey: "setup.done")
+            && ((try? core.servers()) ?? []).isEmpty
+            && ((try? core.recentlyAdded(limit: 1)) ?? []).isEmpty
         core.rescan()
         BackgroundDownloads.shared.register(core: core)
         trackDownloads()
@@ -85,6 +89,11 @@ final class Engine {
             await refreshServers()
             await refreshDownloadUsage()
         }
+    }
+
+    func finishSetup() {
+        UserDefaults.standard.set(true, forKey: "setup.done")
+        needsSetup = false
     }
 
     func refreshServers() async {
