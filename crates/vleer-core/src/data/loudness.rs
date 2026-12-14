@@ -87,6 +87,22 @@ pub fn measure_when_streamed(
     });
 }
 
+pub fn measure_remote(
+    db: Database,
+    song: Cuid,
+    setting: crate::data::config::QualitySetting,
+    notifier: Option<crate::events::BackgroundUiNotifier>,
+) {
+    std::thread::spawn(move || {
+        crate::data::jobs::lower_thread_priority();
+        let Ok(mut reader) = crate::data::streaming::open_remote(&db, &song, &setting) else {
+            return;
+        };
+        measure_when_streamed(&reader, db, song, notifier);
+        let _ = std::io::copy(&mut reader, &mut std::io::sink());
+    });
+}
+
 pub fn measure_downloaded(
     db: Database,
     song: Cuid,

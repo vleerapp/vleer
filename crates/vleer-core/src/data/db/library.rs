@@ -1,11 +1,65 @@
 use super::{Database, collect_mapped};
 use crate::data::models::{
-    Cuid, Event, EventType, PinnedItem, RecentItem, RecentItemRow, Toggleable,
+    Cuid, Event, EventType, LibraryEntry, PinnedItem, RecentItem, RecentItemRow, Toggleable,
 };
 use anyhow::Result;
 use rusqlite::params;
 
 impl Database {
+    pub fn get_library_recent(&self, limit: i64) -> Result<Vec<LibraryEntry>> {
+        let conn = self.conn.lock();
+        let mut stmt = conn.prepare_cached(
+            r#"
+            SELECT kind, id, title, subtitle, image_id, added FROM (
+                SELECT 'Album' AS kind, al.id AS id, al.title AS title,
+                    (SELECT GROUP_CONCAT(name, ', ') FROM (
+                        SELECT ar.name FROM albums_artists aa JOIN artists ar ON aa.artist_id = ar.id
+                        WHERE aa.album_id = al.id ORDER BY aa.position)) AS subtitle,
+                    al.image_id AS image_id,
+                    (SELECT MAX(s.date_added) FROM songs s WHERE s.album_id = al.id) AS added,
+                    0 AS rank
+                FROM albums al
+                UNION ALL
+                SELECT 'Playlist', p.id, p.name, NULL, p.image_id, p.date_created, 1
+                FROM playlists p
+                UNION ALL
+                SELECT 'Artist', ar.id, ar.name, NULL, ar.image_id,
+                    (SELECT MAX(s.date_added) FROM songs s
+                     JOIN songs_artists sa ON sa.song_id = s.id WHERE sa.artist_id = ar.id), 2
+                FROM artists ar
+                UNION ALL
+                SELECT 'Genre', g.id, g.name, NULL, g.image_id,
+                    (SELECT MAX(s.date_added) FROM songs s
+                     JOIN songs_genres sg ON sg.song_id = s.id WHERE sg.genre_id = g.id), 3
+                FROM genres g
+                UNION ALL
+                SELECT 'Song', s.id, s.title,
+                    (SELECT GROUP_CONCAT(name, ', ') FROM (
+                        SELECT ar.name FROM songs_artists sa JOIN artists ar ON sa.artist_id = ar.id
+                        WHERE sa.song_id = s.id ORDER BY sa.position)),
+                    s.image_id, s.date_added, 4
+                FROM songs s
+            )
+            WHERE added IS NOT NULL
+            ORDER BY added DESC, rank ASC
+            LIMIT ?1
+            "#,
+        )?;
+        let rows = stmt
+            .query_map(params![limit], |row| {
+                Ok(LibraryEntry {
+                    kind: row.get(0)?,
+                    id: row.get(1)?,
+                    title: row.get(2)?,
+                    subtitle: row.get(3)?,
+                    image_id: row.get(4)?,
+                    added: row.get(5)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
     pub fn get_recently_added(&self, limit: i64) -> Result<Vec<RecentItem>> {
         let conn = self.conn.lock();
         let mut stmt = conn.prepare_cached(
@@ -13,8 +67,6 @@ impl Database {
             WITH recent_songs AS (
                 SELECT s.rowid AS rowid, s.id, s.title, s.album_id, s.image_id, s.date_added, s.date
                 FROM songs s
-                ORDER BY s.date_added DESC, s.rowid DESC
-                LIMIT ?1
             ),
             image_groups AS (
                 SELECT
@@ -22,6 +74,7 @@ impl Database {
                     rs.image_id,
                     rs.album_id,
                     MAX(rs.rowid) AS latest_rowid,
+                    MAX(rs.date_added) AS latest_added,
                     COUNT(*) AS song_count,
                     rs.id AS first_song_id
                 FROM recent_songs rs
@@ -40,7 +93,8 @@ impl Database {
             FROM image_groups ig
             JOIN songs s ON ig.first_song_id = s.id
             LEFT JOIN albums al ON ig.album_id = al.id
-            ORDER BY ig.latest_rowid DESC
+            ORDER BY ig.latest_added DESC, ig.latest_rowid DESC
+            LIMIT ?1
             "#,
         )?;
         let rows = stmt

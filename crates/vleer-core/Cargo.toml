@@ -37,6 +37,7 @@ image = { workspace = true }
 xxhash-rust = { workspace = true }
 nucleo-matcher = { workspace = true }
 ureq = { workspace = true }
+reqwest = { workspace = true }
 uuid = { workspace = true }
 spectrum-analyzer = { workspace = true }
 rand = { workspace = true }
@@ -48,6 +49,9 @@ serde-saphyr = { workspace = true }
 
 [target.'cfg(not(any(target_os = "ios", target_os = "android")))'.dependencies]
 keyring = { workspace = true }
+
+[target.'cfg(any(target_os = "ios", target_os = "android"))'.dependencies]
+rust-embed = { workspace = true, features = ["debug-embed"] }
 
 [target."cfg(unix)".dependencies]
 libc = "0.2.191"

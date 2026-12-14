@@ -63,6 +63,10 @@ impl StatusReporter {
         }
     }
 
+    pub fn get(&self, key: &str) -> Option<StatusEntry> {
+        self.entries.read().get(key).cloned()
+    }
+
     pub fn entries(&self) -> Vec<StatusEntry> {
         self.entries.read().values().cloned().collect()
     }

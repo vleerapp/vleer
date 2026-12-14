@@ -95,6 +95,15 @@ impl Database {
         fetch_songs_by_ids(&conn, &page_ids)
     }
 
+    pub fn get_song_dates(&self) -> Result<Vec<(Cuid, String)>> {
+        let conn = self.conn.lock();
+        let mut stmt = conn.prepare_cached("SELECT id, date FROM songs WHERE date IS NOT NULL")?;
+        let rows = stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
     pub fn get_songs_by_ids(&self, ids: &[Cuid]) -> Result<Vec<Song>> {
         if ids.is_empty() {
             return Ok(Vec::new());

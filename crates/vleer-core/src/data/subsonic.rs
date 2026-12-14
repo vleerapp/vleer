@@ -1,13 +1,9 @@
 use crate::data::models::RemoteSong;
 use anyhow::{Result, anyhow, bail};
-use parking_lot::Mutex;
+use reqwest::blocking::{Client as Http, Response};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
-use std::net::{SocketAddr, TcpStream};
-use std::time::{Duration, Instant};
-use ureq::Agent;
-use ureq::unversioned::resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver};
-use ureq::unversioned::transport::{DefaultConnector, NextTimeout};
+use std::time::Duration;
 
 const API_VERSION: &str = "1.16.1";
 const CLIENT_NAME: &str = "vleer";
@@ -75,6 +71,7 @@ pub struct StreamResponse {
     pub start: u64,
     pub total: u64,
     pub ranged: bool,
+    pub content_type: String,
     pub reader: Box<dyn std::io::Read + Send>,
 }
 
@@ -143,8 +140,8 @@ impl ServerInfo {
 
 #[derive(Clone)]
 pub struct Client {
-    agent: Agent,
-    stream_agent: Agent,
+    agent: Http,
+    stream_agent: Http,
     base: String,
     auth: AuthKind,
     username: String,
@@ -378,83 +375,56 @@ fn collect_album_artists(albums: &[Value], into: &mut HashMap<String, String>) {
     }
 }
 
-const IPV6_PROBE: Duration = Duration::from_millis(250);
-const PROBE_MEMORY: Duration = Duration::from_secs(60);
-
-#[derive(Debug, Default)]
-struct Probes(Mutex<HashMap<SocketAddr, (bool, Instant)>>);
-
-impl Probes {
-    fn reachable(&self, addr: &SocketAddr, probe: impl Fn(&SocketAddr) -> bool) -> bool {
-        let known = self.0.lock().get(addr).copied();
-        if let Some((works, at)) = known
-            && at.elapsed() < PROBE_MEMORY
-        {
-            return works;
-        }
-        let works = probe(addr);
-        self.0.lock().insert(*addr, (works, Instant::now()));
-        works
+fn transport_error(error: &reqwest::Error, what: &str) -> anyhow::Error {
+    if error.is_timeout() {
+        return anyhow!("{what} timed out");
     }
+    if error.is_connect() {
+        let mut source: Option<&(dyn std::error::Error + 'static)> =
+            std::error::Error::source(error);
+        while let Some(inner) = source {
+            if inner.to_string().contains("dns error") {
+                return anyhow!("server not found");
+            }
+            source = inner.source();
+        }
+        return anyhow!("could not reach the server: connection failed");
+    }
+    if error.is_body() || error.is_decode() {
+        return anyhow!("{what} was interrupted");
+    }
+    anyhow!("{what} request failed")
 }
 
-#[derive(Debug, Default)]
-struct PreferIpv6(DefaultResolver, Probes);
-
-fn connection_order(
-    found: &[SocketAddr],
-    reachable: impl Fn(&SocketAddr) -> bool,
-) -> Vec<SocketAddr> {
-    let (v6, v4): (Vec<SocketAddr>, Vec<SocketAddr>) = found.iter().partition(|a| a.is_ipv6());
-    let v6_first = v4.is_empty() || v6.first().is_some_and(reachable);
-    if v6_first {
-        [v6, v4].concat()
+fn checked(response: Response, what: &str) -> Result<Response> {
+    let status = response.status();
+    if status.is_success() {
+        Ok(response)
     } else {
-        [v4, v6].concat()
+        Err(anyhow!("{what} failed with http {}", status.as_u16()))
     }
-}
-
-impl Resolver for PreferIpv6 {
-    fn resolve(
-        &self,
-        uri: &ureq::http::Uri,
-        config: &ureq::config::Config,
-        timeout: NextTimeout,
-    ) -> Result<ResolvedSocketAddrs, ureq::Error> {
-        let found = self.0.resolve(uri, config, timeout)?;
-        let mut sorted = self.empty();
-        for addr in connection_order(&found, |addr| {
-            self.1.reachable(addr, |addr| {
-                TcpStream::connect_timeout(addr, IPV6_PROBE).is_ok()
-            })
-        }) {
-            sorted.push(addr);
-        }
-        Ok(sorted)
-    }
-}
-
-fn agent_with(config: ureq::config::Config) -> Agent {
-    Agent::with_parts(config, DefaultConnector::default(), PreferIpv6::default())
 }
 
 impl Client {
-    fn agent() -> Agent {
-        agent_with(
-            Agent::config_builder()
-                .timeout_connect(Some(Duration::from_secs(5)))
-                .timeout_global(Some(Duration::from_secs(120)))
-                .build(),
-        )
+    fn agent() -> Http {
+        Http::builder()
+            .user_agent(CLIENT_NAME)
+            .connect_timeout(Duration::from_secs(5))
+            .timeout(Duration::from_secs(120))
+            .pool_idle_timeout(Duration::from_secs(20))
+            .build()
+            .expect("http client")
     }
 
-    fn stream_agent() -> Agent {
-        agent_with(
-            Agent::config_builder()
-                .timeout_connect(Some(Duration::from_secs(5)))
-                .timeout_recv_body(Some(Duration::from_secs(30)))
-                .build(),
-        )
+    fn stream_agent() -> Http {
+        Http::builder()
+            .user_agent(CLIENT_NAME)
+            .connect_timeout(Duration::from_secs(5))
+            .timeout(Duration::from_secs(600))
+            .tcp_keepalive(Duration::from_secs(15))
+            .pool_idle_timeout(Duration::from_secs(20))
+            .build()
+            .expect("http client")
     }
 
     pub fn new(
@@ -550,32 +520,29 @@ impl Client {
         params: &[(&str, &str)],
         authenticate: bool,
     ) -> Result<Value> {
-        let mut request = self
+        use std::io::Read;
+        let mut query: Vec<(String, String)> = vec![
+            ("v".into(), API_VERSION.into()),
+            ("c".into(), CLIENT_NAME.into()),
+            ("f".into(), "json".into()),
+        ];
+        if authenticate {
+            query.extend(self.credentials().into_iter().map(|(k, v)| (k.into(), v)));
+        }
+        query.extend(params.iter().map(|(k, v)| ((*k).into(), (*v).into())));
+        let response = self
             .agent
             .get(format!("{}/rest/{endpoint}.view", self.base))
-            .query("v", API_VERSION)
-            .query("c", CLIENT_NAME)
-            .query("f", "json");
-        if authenticate {
-            for (key, value) in self.credentials() {
-                request = request.query(key, value);
-            }
-        }
-        for (key, value) in params {
-            request = request.query(*key, *value);
-        }
-        let mut response = request.call().map_err(|e| match e {
-            ureq::Error::StatusCode(status) => anyhow!("{endpoint} failed with http {status}"),
-            ureq::Error::Timeout(_) => anyhow!("{endpoint} timed out"),
-            ureq::Error::HostNotFound => anyhow!("server not found"),
-            ureq::Error::Io(io) => anyhow!("could not reach the server: {}", io.kind()),
-            _ => anyhow!("{endpoint} request failed"),
-        })?;
-        let mut body: Value = response
-            .body_mut()
-            .with_config()
-            .limit(MAX_RESPONSE_BYTES)
-            .read_json()
+            .query(&query)
+            .send()
+            .map_err(|e| transport_error(&e, endpoint))?;
+        let response = checked(response, endpoint)?;
+        let mut raw = Vec::new();
+        response
+            .take(MAX_RESPONSE_BYTES)
+            .read_to_end(&mut raw)
+            .map_err(|_| anyhow!("{endpoint} was interrupted"))?;
+        let mut body: Value = serde_json::from_slice(&raw)
             .map_err(|_| anyhow!("{endpoint} did not return subsonic json"))?;
         let Some(reply) = body.get_mut("subsonic-response").map(Value::take) else {
             bail!("{endpoint} did not return subsonic json");
@@ -645,31 +612,33 @@ impl Client {
         transcode: Option<(&str, u32)>,
     ) -> Result<StreamResponse> {
         use std::io::Read;
+        let mut query: Vec<(String, String)> = vec![
+            ("v".into(), API_VERSION.into()),
+            ("c".into(), CLIENT_NAME.into()),
+        ];
+        query.extend(self.credentials().into_iter().map(|(k, v)| (k.into(), v)));
+        query.push(("id".into(), id.into()));
+        match transcode {
+            Some((format, bitrate)) => {
+                query.push(("format".into(), format.into()));
+                query.push(("maxBitRate".into(), bitrate.to_string()));
+            }
+            None => query.push(("format".into(), "raw".into())),
+        }
         let mut request = self
             .stream_agent
             .get(format!("{}/rest/stream.view", self.base))
-            .query("v", API_VERSION)
-            .query("c", CLIENT_NAME);
-        for (key, value) in self.credentials() {
-            request = request.query(key, value);
-        }
-        request = request.query("id", id);
-        request = match transcode {
-            Some((format, bitrate)) => request
-                .query("format", format)
-                .query("maxBitRate", bitrate.to_string()),
-            None => request.query("format", "raw"),
-        };
+            .query(&query);
         if let Some((start, end)) = range {
-            request = request.header("Range", format!("bytes={start}-{end}"));
+            let value = if end == u64::MAX {
+                format!("bytes={start}-")
+            } else {
+                format!("bytes={start}-{end}")
+            };
+            request = request.header("Range", value);
         }
-        let response = request.call().map_err(|e| match e {
-            ureq::Error::StatusCode(status) => anyhow!("stream failed with http {status}"),
-            ureq::Error::Timeout(_) => anyhow!("stream timed out"),
-            ureq::Error::HostNotFound => anyhow!("server not found"),
-            ureq::Error::Io(io) => anyhow!("could not reach the server: {}", io.kind()),
-            _ => anyhow!("stream request failed"),
-        })?;
+        let response = request.send().map_err(|e| transport_error(&e, "stream"))?;
+        let response = checked(response, "stream")?;
         let partial = response.status().as_u16() == 206;
         let content_range = response
             .headers()
@@ -693,7 +662,8 @@ impl Client {
                 start,
                 total,
                 ranged: true,
-                reader: Box::new(response.into_body().into_reader()),
+                content_type: content_type.clone(),
+                reader: Box::new(response),
             });
         }
         let total = response
@@ -705,30 +675,29 @@ impl Client {
             start: 0,
             total: total.unwrap_or(0),
             ranged: false,
-            reader: Box::new(response.into_body().into_reader().take(MAX_STREAM_BYTES)),
+            content_type,
+            reader: Box::new(response.take(MAX_STREAM_BYTES)),
         })
     }
 
     pub fn cover_art(&self, id: &str, size: u32) -> Result<Vec<u8>> {
         use std::io::Read;
-        let size = size.to_string();
-        let mut request = self
+        let mut query: Vec<(String, String)> = vec![
+            ("v".into(), API_VERSION.into()),
+            ("c".into(), CLIENT_NAME.into()),
+        ];
+        query.extend(self.credentials().into_iter().map(|(k, v)| (k.into(), v)));
+        query.push(("id".into(), id.into()));
+        query.push(("size".into(), size.to_string()));
+        let response = self
             .agent
             .get(format!("{}/rest/getCoverArt.view", self.base))
-            .query("v", API_VERSION)
-            .query("c", CLIENT_NAME);
-        for (key, value) in self.credentials() {
-            request = request.query(key, value);
-        }
-        let mut response = request
-            .query("id", id)
-            .query("size", size)
-            .call()
+            .query(&query)
+            .send()
             .map_err(|_| anyhow!("getCoverArt failed"))?;
+        let response = checked(response, "getCoverArt")?;
         let mut bytes = Vec::new();
         response
-            .body_mut()
-            .as_reader()
             .take(MAX_COVER_BYTES)
             .read_to_end(&mut bytes)
             .map_err(|_| anyhow!("getCoverArt was interrupted"))?;
@@ -1160,30 +1129,6 @@ pub mod mock {
 mod tests {
     use super::mock::{MockServer, failed, ok, param};
     use super::*;
-
-    #[test]
-    fn ipv6_is_probed_once_and_then_remembered() {
-        let probes = Probes::default();
-        let v6: SocketAddr = "[2001:db8::1]:443".parse().unwrap();
-        let calls = std::cell::Cell::new(0);
-        let probe = |_: &SocketAddr| {
-            calls.set(calls.get() + 1);
-            false
-        };
-
-        assert!(!probes.reachable(&v6, probe));
-        assert!(!probes.reachable(&v6, probe));
-        assert_eq!(calls.get(), 1);
-    }
-
-    #[test]
-    fn ipv6_goes_first_only_when_it_actually_connects() {
-        let v4: SocketAddr = "192.0.2.1:443".parse().unwrap();
-        let v6: SocketAddr = "[2001:db8::1]:443".parse().unwrap();
-        assert_eq!(connection_order(&[v4, v6], |_| true), [v6, v4]);
-        assert_eq!(connection_order(&[v6, v4], |_| false), [v4, v6]);
-        assert_eq!(connection_order(&[v6], |_| false), [v6]);
-    }
 
     fn classic(endpoint: &str, query: &str) -> String {
         match endpoint {

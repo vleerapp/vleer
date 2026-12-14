@@ -1,0 +1,8 @@
+*.xcodeproj
+VleerKit/Frameworks/
+VleerKit/Sources/VleerKit/vleer_ffi.swift
+VleerKit/.build/
+build/
+xcuserdata/
+Vleer/Icons.xcassets/
+Vleer/Fonts/

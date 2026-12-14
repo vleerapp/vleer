@@ -1,4 +1,5 @@
 pub mod controls;
+pub mod decoded;
 pub mod equalizer;
 pub mod gain;
 pub mod playback;

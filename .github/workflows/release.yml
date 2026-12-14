@@ -293,9 +293,23 @@ jobs:
           tar -czf "target/dist/bundles/${NAME}.tar.gz" -C "$ROOT" "$NAME"
           rm -rf "$ROOT"
 
-      - name: Install minisign (macOS)
-        if: runner.os == 'macOS'
+      - name: Install minisign (macOS arm64)
+        if: runner.os == 'macOS' && matrix.arch == 'aarch64'
         run: brew install minisign
+
+      - name: Install minisign (macOS x86_64)
+        if: runner.os == 'macOS' && matrix.arch == 'x86_64'
+        run: |
+          set -euo pipefail
+          brew install libsodium pkgconf
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/minisign.tar.gz" https://github.com/jedisct1/minisign/releases/download/0.12/minisign-0.12.tar.gz
+          echo "677e3dd52f559992c72be932d958587b5f731a1a295bcee37be878ed3f585926  $RUNNER_TEMP/minisign.tar.gz" | shasum -a 256 -c -
+          mkdir "$RUNNER_TEMP/minisign-src"
+          tar xzf "$RUNNER_TEMP/minisign.tar.gz" -C "$RUNNER_TEMP/minisign-src"
+          cmake -S "$RUNNER_TEMP/minisign-src" -B "$RUNNER_TEMP/minisign-build" -DCMAKE_BUILD_TYPE=Release
+          cmake --build "$RUNNER_TEMP/minisign-build"
+          sudo install -m 755 "$RUNNER_TEMP/minisign-build/minisign" /usr/local/bin/minisign
+          minisign -v
 
       - name: Install minisign (Windows)
         if: runner.os == 'Windows'
