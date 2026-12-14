@@ -5,7 +5,7 @@
 
 A fast, native, open-source music player that keeps your music library clean.
 
-<a href="https://docs.vleer.app">Docs</a> · <a href="https://discord.gg/8qUzCBydmC">Discord</a> · <a href="https://vleer.app/stats">Stats</a> 
+<a href="https://docs.vleer.app">Docs</a> · <a href="https://discord.gg/8qUzCBydmC">Discord</a> · <a href="https://vleer.app/stats">Stats</a>
 
 </div>
 <br>
@@ -127,6 +127,65 @@ brew install vleerapp/vleer/vleer-nightly  # nightly
 | ARM64 | [Download](https://api.vleer.app/download/v1?os=linux&arch=aarch64) | [Download](https://api.vleer.app/download/v1?os=linux&arch=aarch64&nightly=true) |
 
 AppImages do not self-update.
+
+<h3>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./assets/readme/android_dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="./assets/readme/android_light.svg">
+    <img src="./assets/readme/android_light.svg" width="24px" align="top" alt="">
+  </picture>
+  <span>Android</span>
+</h3>
+
+|           | Stable                                              | Nightly                                             |
+| --------- | --------------------------------------------------- | --------------------------------------------------- |
+| Universal | [Download](https://cdn.vleer.app/release/Vleer.apk) | [Download](https://cdn.vleer.app/nightly/Vleer.apk) |
+
+Stable and nightly are separate apps and install side by side.
+
+**Obtainium**
+
+Select **Add App** and enter the URL in [Obtainium](https://github.com/ImranR98/Obtainium). For nightly, also set **Override source** to **F-Droid Third-Party Repo**.
+
+```sh
+https://github.com/vleerapp/vleer                                   # stable
+https://cdn.vleer.app/fdroid/repo?appId=app.vleerapp.vleer.nightly  # nightly
+```
+
+**F-Droid**
+
+In [F-Droid](https://f-droid.org), open **Settings**, then **Repositories**, and add this repository. It provides both **Vleer** and **Vleer Nightly**.
+
+```sh
+https://cdn.vleer.app/fdroid/repo  # stable and nightly
+```
+
+<h3>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./assets/readme/apple_dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="./assets/readme/apple_light.svg">
+    <img src="./assets/readme/apple_light.svg" width="24px" align="top" alt="">
+  </picture>
+  <span>iOS</span>
+</h3>
+
+|        | Stable                                              | Nightly                                             |
+| ------ | --------------------------------------------------- | --------------------------------------------------- |
+| iPhone | [Download](https://cdn.vleer.app/release/Vleer.ipa) | [Download](https://cdn.vleer.app/nightly/Vleer.ipa) |
+
+> [!IMPORTANT]
+> The IPA is unsigned. Install it with a sideloading tool such as [AltStore](https://altstore.io), [SideStore](https://sidestore.io) or [Feather](https://github.com/khcrysalis/Feather). Feather needs an Apple developer certificate.
+
+Stable and nightly are separate apps and install side by side.
+
+**AltStore source**
+
+Add a source to get updates in AltStore, SideStore or Feather.
+
+```sh
+https://cdn.vleer.app/release/altstore.json  # stable
+https://cdn.vleer.app/nightly/altstore.json  # nightly
+```
 
 ## Verifying downloads
 
