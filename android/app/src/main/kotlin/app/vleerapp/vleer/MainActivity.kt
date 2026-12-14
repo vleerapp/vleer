@@ -23,6 +23,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
@@ -32,6 +35,7 @@ import androidx.media3.session.SessionToken
 import app.vleerapp.vleer.core.Engine
 import app.vleerapp.vleer.playback.PlaybackService
 import app.vleerapp.vleer.ui.Root
+import app.vleerapp.vleer.ui.Setup
 import app.vleerapp.vleer.ui.Type
 import app.vleerapp.vleer.ui.VIcon
 import app.vleerapp.vleer.ui.Vleer
@@ -61,8 +65,16 @@ class MainActivity : ComponentActivity() {
                 if (failure != null) {
                     StartupFailure(failure)
                 } else {
-                    Root()
-                    DownloadPermission()
+                    var setup by rememberSaveable { mutableStateOf(Engine.needsSetup) }
+                    if (setup) {
+                        Setup {
+                            Engine.finishSetup()
+                            setup = false
+                        }
+                    } else {
+                        Root()
+                        DownloadPermission()
+                    }
                 }
             }
         }

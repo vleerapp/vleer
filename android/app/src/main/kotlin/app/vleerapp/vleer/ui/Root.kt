@@ -44,6 +44,7 @@ import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavController
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavGraphBuilder
+import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
@@ -56,7 +57,7 @@ private data class Tab(val route: String, val title: String, val icon: Int)
 private val tabs = listOf(
     Tab("home", "Home", R.drawable.ic_home),
     Tab("library", "Library", R.drawable.ic_library),
-    Tab("settings", "Settings", R.drawable.ic_settings),
+    Tab("playlists", "Playlists", R.drawable.ic_playlist),
     Tab("search", "Search", R.drawable.ic_search),
 )
 
@@ -102,7 +103,7 @@ private fun AnimatedContentTransitionScope<NavBackStackEntry>.swipeOut(edge: Int
     else -> slideOutHorizontally(follow) { if (edge == BackEventCompat.EDGE_RIGHT) -it else it }
 }
 
-private fun NavGraphBuilder.page(route: String, content: @Composable (NavBackStackEntry) -> Unit) = composable(
+fun NavGraphBuilder.page(route: String, content: @Composable (NavBackStackEntry) -> Unit) = composable(
     route,
     enterTransition = {
         if (modal(route)) slideInVertically(push) { it } else slideInHorizontally(push) { it }
@@ -113,6 +114,21 @@ private fun NavGraphBuilder.page(route: String, content: @Composable (NavBackSta
         if (modal(route)) slideOutVertically(push) { it } else slideOutHorizontally(push) { it }
     },
 ) { content(it) }
+
+@Composable
+fun PageHost(navigation: NavHostController, start: String, builder: NavGraphBuilder.() -> Unit) = NavHost(
+    navigation,
+    startDestination = start,
+    Modifier.fillMaxSize(),
+    enterTransition = { fadeIn(tween(150)) },
+    exitTransition = { leave() },
+    popEnterTransition = { comeBack() },
+    popExitTransition = { fadeOut(tween(150)) },
+    predictivePopEnterTransition = { swipeIn(it) },
+    predictivePopExitTransition = { swipeOut(it) },
+    sizeTransform = null,
+    builder = builder,
+)
 
 @Composable
 fun Root() {
@@ -137,25 +153,14 @@ fun Root() {
         LocalBottomInset provides with(density) { chrome.toDp() },
     ) {
         Box(Modifier.fillMaxSize().background(Vleer.background)) {
-            NavHost(
-                navigation,
-                startDestination = "home",
-                Modifier.fillMaxSize(),
-                enterTransition = { fadeIn(tween(150)) },
-                exitTransition = { leave() },
-                popEnterTransition = { comeBack() },
-                popExitTransition = { fadeOut(tween(150)) },
-                predictivePopEnterTransition = { swipeIn(it) },
-                predictivePopExitTransition = { swipeOut(it) },
-                sizeTransform = null,
-            ) {
+            PageHost(navigation, "home") {
                 tabs.forEach { tab ->
                     navigation(startDestination = "${tab.route}/root", route = tab.route) {
                         composable("${tab.route}/root") {
                             when (tab.route) {
                                 "home" -> Home()
                                 "library" -> Library()
-                                "settings" -> Settings()
+                                "playlists" -> Playlists()
                                 else -> Search(searchRequest)
                             }
                         }
@@ -166,9 +171,11 @@ fun Root() {
                 page("artist/{id}/{name}") { Artist(it.text("id"), it.text("name")) }
                 page("playlist/{id}") { Playlist(it.text("id")) }
                 page("genre/{id}/{name}") { Genre(it.text("id"), it.text("name")) }
+                page("settings") { Settings() }
                 page("settings/{page}") { SettingsDetail(it.text("page")) }
                 page("server/{id}") { ServerDetail(it.text("id")) }
                 page("serverForm") { ServerForm(null) }
+                page("addServer") { ServerForm(null) }
                 page("serverEdit/{id}") { ServerForm(it.text("id")) }
                 page("missing/{folder}") { Missing(it.text("folder")) }
             }

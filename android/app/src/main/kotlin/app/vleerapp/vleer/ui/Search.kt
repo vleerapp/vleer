@@ -86,7 +86,7 @@ fun Search(request: Int) {
     LaunchedEffect(state.isScrollInProgress) {
         if (state.isScrollInProgress) manager.clearFocus()
     }
-    Screen("Search", root = true) { padding ->
+    Screen("Search", root = true, actions = { if (!searching) AppMenu() }) { padding ->
         Column(Modifier.fillMaxSize().padding(top = padding.calculateTopPadding())) {
             AnimatedVisibility(
                 !searching,

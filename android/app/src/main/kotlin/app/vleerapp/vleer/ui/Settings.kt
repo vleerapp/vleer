@@ -98,7 +98,7 @@ private fun errorText(error: Throwable) =
     (error as? VleerException.Failed)?.message ?: error.message ?: "Something went wrong"
 
 @Composable
-private fun Page(title: String, root: Boolean = false, content: @Composable ColumnScope.() -> Unit) {
+fun Page(title: String, root: Boolean = false, content: @Composable ColumnScope.() -> Unit) {
     val scroll = rememberScrollState()
     val threshold = with(LocalDensity.current) { 40.dp.toPx() }
     val scrolled by remember { derivedStateOf { scroll.value > threshold } }
@@ -120,7 +120,7 @@ private fun Group(content: @Composable ColumnScope.() -> Unit) {
 }
 
 @Composable
-private fun Section(title: String, content: @Composable ColumnScope.() -> Unit) {
+fun Section(title: String, content: @Composable ColumnScope.() -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(Vleer.gapSmall)) {
         SectionTitle(title)
         Group(content)
@@ -128,7 +128,7 @@ private fun Section(title: String, content: @Composable ColumnScope.() -> Unit) 
 }
 
 @Composable
-private fun Divider() {
+fun Divider() {
     Box(Modifier.fillMaxWidth().height(1.dp).separator(Vleer.gap + 24.dp + Vleer.gap))
 }
 
@@ -142,12 +142,12 @@ private fun RatioBar(ratio: Float) {
 }
 
 @Composable
-private fun Note(text: String, color: Color = Vleer.textSecondary) {
+fun Note(text: String, color: Color = Vleer.textSecondary) {
     Text(text, color = color, style = Type.subtext)
 }
 
 @Composable
-private fun LinkRow(
+fun LinkRow(
     icon: Int,
     title: String,
     subtitle: String? = null,
@@ -353,7 +353,7 @@ fun StatusList(modifier: Modifier = Modifier) {
 fun Settings() {
     val navigation = LocalNavigation.current
     val servers = Store.watch { Store.servers() }.map { it.first }
-    Page("Settings", root = true) {
+    Page("Settings") {
         StatusList()
         Group {
             LinkRow(R.drawable.ic_library, "General") { navigation.open("settings", "general") }
@@ -406,21 +406,17 @@ private val mediaPermissions = if (Build.VERSION.SDK_INT >= 33) {
 }
 
 @Composable
-private fun General() {
-    val navigation = LocalNavigation.current
+fun rememberFolderPicker(onProblem: (String?) -> Unit): (String?) -> Unit {
     val context = LocalContext.current
     var replacing by rememberSaveable { mutableStateOf<String?>(null) }
-    var problem by remember { mutableStateOf<String?>(null) }
-    val folders = Store.live("folders", 1000, emptyList()) { scanFolders() }
-
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         val id = DocumentsContract.getTreeDocumentId(uri)
         if (!id.startsWith("primary:")) {
-            problem = "Only folders on internal storage can be scanned"
+            onProblem("Only folders on internal storage can be scanned")
             return@rememberLauncherForActivityResult
         }
-        problem = null
+        onProblem(null)
         val path = File(Environment.getExternalStorageDirectory(), id.removePrefix("primary:")).path.trimEnd('/')
         val old = replacing
         replacing = null
@@ -435,15 +431,24 @@ private fun General() {
         Store.reload("folders")
     }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { results ->
-        if (results.values.all { it }) picker.launch(null) else problem = "Allow access to your music to scan folders"
+        if (results.values.all { it }) picker.launch(null) else onProblem("Allow access to your music to scan folders")
     }
-    fun choose(replace: String?) {
+    return { replace ->
         replacing = replace
         val granted = mediaPermissions.all {
             context.checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED
         }
         if (granted) picker.launch(null) else permission.launch(mediaPermissions)
     }
+}
+
+@Composable
+private fun General() {
+    val navigation = LocalNavigation.current
+    var problem by remember { mutableStateOf<String?>(null) }
+    val folders = Store.live("folders", 1000, emptyList()) { scanFolders() }
+
+    val choose = rememberFolderPicker { problem = it }
 
     Page("General") {
         Section("Library") {
@@ -847,19 +852,22 @@ private fun ServerFields(id: String?, initialName: String, initialUrl: String, i
 
 @Composable
 private fun Privacy() {
+    Page("Privacy") { TelemetrySection() }
+}
+
+@Composable
+fun TelemetrySection() {
     val uri = LocalUriHandler.current
     var chosen by remember { mutableStateOf<Boolean?>(null) }
     val stored = Store.read("telemetry", false) { telemetryEnabled() }
-    Page("Privacy") {
-        Section("Telemetry") {
-            ToggleRow("Share usage statistics", "Sends only OS, app version and song count", chosen ?: stored) {
-                chosen = it
-                Engine.perform { setTelemetryEnabled(it) }
-            }
-            Divider()
-            ControlRow("View public dashboard", "See exactly what is shared") {
-                Pill("Open") { uri.openUri("https://vleer.app/stats") }
-            }
+    Section("Telemetry") {
+        ToggleRow("Share usage statistics", "Sends only OS, app version and song count", chosen ?: stored) {
+            chosen = it
+            Engine.perform { setTelemetryEnabled(it) }
+        }
+        Divider()
+        ControlRow("View public dashboard", "See exactly what is shared") {
+            Pill("Open") { uri.openUri("https://vleer.app/stats") }
         }
     }
 }

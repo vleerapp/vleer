@@ -556,6 +556,13 @@ fun Screen(
                 )
             }
         }
+        if (root) {
+            Row(
+                Modifier.align(Alignment.TopEnd).padding(top = status + Vleer.margin - 5.dp, end = Vleer.margin),
+                horizontalArrangement = Arrangement.spacedBy(Vleer.gapSmall),
+                content = actions,
+            )
+        }
         overlay(padding)
     }
 }

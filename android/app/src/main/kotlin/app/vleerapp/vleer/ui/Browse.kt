@@ -344,6 +344,7 @@ private fun <T : Any> SortedScreen(
     actions: @Composable () -> Unit = {},
     bar: (@Composable (List<T>, Modifier) -> Unit)? = null,
     empty: (@Composable () -> Unit)? = null,
+    root: Boolean = false,
     content: @Composable (index: Int, item: T, all: List<T>) -> Unit,
 ) {
     var search by rememberSaveable { mutableStateOf("") }
@@ -408,11 +409,14 @@ private fun <T : Any> SortedScreen(
     Screen(
         title,
         scrolled,
+        root,
         actions = {
             actions()
             SortButton(sort)
+            if (root) AppMenu()
         },
         overlay = { padding ->
+            if (root && bare) Box(Modifier.align(Alignment.Center)) { empty?.invoke() }
             if (letters.isNotEmpty() && search.isEmpty()) {
                 LetterSidebar(letters.keys, !sort.order.ascending, Modifier.align(Alignment.CenterEnd)) { target ->
                     letters[target]?.let { scope.launch { state.scrollToItem(it) } }
@@ -449,7 +453,7 @@ private fun <T : Any> SortedScreen(
                     }
                 }
             }
-            if (bare) full { empty?.invoke() }
+            if (bare && !root) full { empty?.invoke() }
             if (bar != null && !bare) {
                 full { bar(visible, Modifier.padding(horizontal = inset).padding(top = Vleer.gapSmall, bottom = if (grid) 0.dp else 12.dp)) }
             }
@@ -557,7 +561,7 @@ private fun Artists() {
 }
 
 @Composable
-private fun Playlists() {
+fun Playlists() {
     val navigation = LocalNavigation.current
     val playlists = Store.watch { Store.playlists() }
     val sort = rememberSort("playlists", SortKey.ADDED, SortKey.NAME)
@@ -568,6 +572,8 @@ private fun Playlists() {
         sort,
         { playlist: PlaylistInfo -> Fields(playlist.id, playlist.name) },
         grid = true,
+        root = true,
+        empty = { EmptyState(R.drawable.ic_playlist, "No playlists yet", "Create one with the plus button.") },
         actions = {
             CircleButton(R.drawable.ic_plus, width = 44.dp, modifier = Modifier.size(44.dp)) {
                 Ui.prompt = Prompt.Create(null)
@@ -611,14 +617,13 @@ fun Section(name: String) {
         "Songs" -> Songs()
         "Albums" -> Albums()
         "Artists" -> Artists()
-        "Playlists" -> Playlists()
         else -> Genres()
     }
 }
 
 @Composable
-private fun Welcome() {
-    BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = Vleer.margin)) {
+fun Welcome(modifier: Modifier = Modifier.padding(horizontal = Vleer.margin)) {
+    BoxWithConstraints(Modifier.fillMaxWidth().then(modifier)) {
         val size = with(LocalDensity.current) { min(maxWidth / 27.5f, 13.dp).toSp() }
         Text(
             welcome,
@@ -643,7 +648,21 @@ fun Home() {
     val added = Store.watch { Store.added() }
     val state = rememberLazyListState()
 
-    Screen("Home", root = true) { padding ->
+    Screen(
+        "Home",
+        root = true,
+        actions = { AppMenu() },
+        overlay = {
+            if (played.isEmpty() && added.isEmpty()) {
+                EmptyState(
+                    R.drawable.ic_home,
+                    "Nothing here yet",
+                    "Add a music folder or a server in Settings.",
+                    Modifier.align(Alignment.Center),
+                )
+            }
+        },
+    ) { padding ->
         LazyColumn(
             Modifier.fillMaxSize(),
             state,
@@ -655,9 +674,6 @@ fun Home() {
                     PageTitle("Home", Modifier.padding(horizontal = Vleer.margin))
                     Welcome()
                 }
-            }
-            if (played.isEmpty() && added.isEmpty()) {
-                item { EmptyState(R.drawable.ic_home, "Nothing here yet", "Add a server in Settings to fill your library.") }
             }
             listOf("Recently Played" to played, "Recently Added" to added).forEach { (title, items) ->
                 if (items.isEmpty()) return@forEach
@@ -700,7 +716,6 @@ private val sections = listOf(
     Destination("Songs", R.drawable.ic_songs),
     Destination("Albums", R.drawable.ic_album),
     Destination("Artists", R.drawable.ic_artist),
-    Destination("Playlists", R.drawable.ic_playlist),
     Destination("Genres", R.drawable.ic_genres),
 )
 
@@ -709,8 +724,23 @@ fun Library() {
     val navigation = LocalNavigation.current
     val recent = Store.watch { Store.recent() }
     val state = rememberLazyGridState()
+    val added = Store.watch { Store.added() }
 
-    Screen("Library", root = true) { padding ->
+    Screen(
+        "Library",
+        root = true,
+        actions = { AppMenu() },
+        overlay = {
+            if (recent.isEmpty() && added.isEmpty()) {
+                EmptyState(
+                    R.drawable.ic_library,
+                    "Nothing here yet",
+                    "Add a music folder or a server in Settings.",
+                    Modifier.align(Alignment.Center),
+                )
+            }
+        },
+    ) { padding ->
         LazyVerticalGrid(
             GridCells.Adaptive(150.dp),
             Modifier.fillMaxSize(),

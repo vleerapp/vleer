@@ -43,6 +43,9 @@ object Engine : CoreListener {
     var failure: String? = null
         private set
 
+    var needsSetup = false
+        private set
+
     private lateinit var context: Context
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var tracker: Job? = null
@@ -62,9 +65,17 @@ object Engine : CoreListener {
         )
         appearance.value = core.appearance()
         loadEqualizer()
+        needsSetup = !preferences.getBoolean("setup", false) &&
+            core.servers().isEmpty() &&
+            core.recentlyAdded(1L).isEmpty()
         Store.start()
         player = VleerPlayer(context)
         refresh()
+    }
+
+    fun finishSetup() {
+        preferences.edit().putBoolean("setup", true).apply()
+        needsSetup = false
     }
 
     fun refresh() {
