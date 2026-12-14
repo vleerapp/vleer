@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt">
+    <background>
+        <aapt:attr name="android:drawable">
+            <shape>
+                <gradient
+                    android:angle="315"
+                    android:startColor="#FF000000"
+                    android:centerColor="#FF12002E"
+                    android:endColor="#FF7A00B8" />
+            </shape>
+        </aapt:attr>
+    </background>
+    <foreground>
+        <aapt:attr name="android:drawable">
+            <vector
+                android:width="108dp"
+                android:height="108dp"
+                android:viewportWidth="108"
+                android:viewportHeight="108">
+                <path android:pathData="M40.5,36h9v27h9v9h-9v-9h-9zM58.5,36h9v27h-9z">
+                    <aapt:attr name="android:fillColor">
+                        <gradient
+                            android:startX="40.5"
+                            android:startY="36"
+                            android:endX="67.5"
+                            android:endY="72"
+                            android:startColor="#FFDD88FF"
+                            android:endColor="#FFB4A0F0" />
+                    </aapt:attr>
+                </path>
+            </vector>
+        </aapt:attr>
+    </foreground>
+</adaptive-icon>

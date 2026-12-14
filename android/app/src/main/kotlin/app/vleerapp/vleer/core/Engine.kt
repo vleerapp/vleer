@@ -1,0 +1,195 @@
+package app.vleerapp.vleer.core
+
+import android.content.Context
+import android.content.SharedPreferences
+import android.graphics.BitmapFactory
+import android.util.LruCache
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import app.vleerapp.vleer.playback.Bands
+import app.vleerapp.vleer.playback.DownloadService
+import app.vleerapp.vleer.playback.Equalizer
+import app.vleerapp.vleer.playback.VleerPlayer
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import uniffi.vleer_ffi.AppearanceInfo
+import uniffi.vleer_ffi.CoreEvent
+import uniffi.vleer_ffi.CoreListener
+import uniffi.vleer_ffi.DownloadActivity
+import uniffi.vleer_ffi.VleerCore
+import java.io.File
+
+object Engine : CoreListener {
+    lateinit var core: VleerCore
+        private set
+    lateinit var player: VleerPlayer
+        private set
+    lateinit var preferences: SharedPreferences
+        private set
+
+    val library = MutableStateFlow(0)
+    val covers = MutableStateFlow(0)
+    val activity = MutableStateFlow(DownloadActivity(emptyList(), null, 0f))
+    val appearance = MutableStateFlow(AppearanceInfo(true, true, true, false, 1024u))
+
+    var failure: String? = null
+        private set
+
+    private lateinit var context: Context
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var tracker: Job? = null
+
+    fun start(context: Context) {
+        this.context = context
+        runCatching { open() }.onFailure { failure = it.message ?: it.toString() }
+    }
+
+    private fun open() {
+        preferences = context.getSharedPreferences("vleer", Context.MODE_PRIVATE)
+        core = VleerCore(
+            File(context.filesDir, "data").path,
+            File(context.filesDir, "config").path,
+            context.cacheDir.path,
+            this,
+        )
+        appearance.value = core.appearance()
+        loadEqualizer()
+        Store.start()
+        player = VleerPlayer(context)
+        refresh()
+    }
+
+    fun refresh() {
+        if (failure != null) return
+        perform {
+            resumeDownloads()
+            rescan()
+        }
+        trackDownloads()
+    }
+
+    fun loadEqualizer() {
+        val info = core.equalizer()
+        Equalizer.bands = Bands(info.enabled, info.frequencies, info.gains, info.qValues)
+    }
+
+    fun perform(block: VleerCore.() -> Unit) {
+        scope.launch {
+            runCatching { core.block() }
+            Store.invalidate()
+        }
+    }
+
+    fun setAppearance(value: AppearanceInfo) {
+        appearance.value = value
+        perform { setAppearance(value) }
+    }
+
+    @Synchronized
+    fun trackDownloads() {
+        if (tracker?.isActive == true) return
+        tracker = scope.launch {
+            var idle = 0
+            while (idle < 4) {
+                val next = runCatching { core.downloadActivity() }.getOrNull() ?: break
+                if (next.pending.toSet() != activity.value.pending.toSet()) Store.invalidate()
+                val started = activity.value.pending.isEmpty() && next.pending.isNotEmpty()
+                activity.value = next
+                if (started) DownloadService.start(context)
+                idle = if (next.pending.isEmpty()) idle + 1 else 0
+                delay(250)
+            }
+        }
+    }
+
+    override fun onEvent(event: CoreEvent) {
+        when (event) {
+            CoreEvent.LIBRARY_CHANGED -> {
+                library.update { it + 1 }
+                Store.invalidate()
+                if (::player.isInitialized) player.libraryChanged()
+            }
+
+            CoreEvent.DOWNLOADS_CHANGED -> {
+                Store.invalidate()
+                trackDownloads()
+            }
+
+            CoreEvent.HOME_CHANGED -> Store.reload("played", "added")
+            CoreEvent.COVERS_CHANGED -> {
+                Covers.expire()
+                covers.update { it + 1 }
+                Store.invalidate()
+            }
+
+            CoreEvent.SERVERS_CHANGED -> Store.reload("servers", "usage")
+            CoreEvent.QUEUE_CHANGED -> {
+                Store.reload("queue")
+                if (::player.isInitialized) scope.launch(Dispatchers.Main) { player.queueChanged() }
+            }
+            CoreEvent.LOUDNESS_CHANGED -> if (::player.isInitialized) player.normalizationChanged()
+        }
+    }
+}
+
+object Covers {
+    private class Picture(val image: ImageBitmap, val generation: Int)
+
+    private const val THUMB = 400
+    private const val FULL = 1280
+
+    private val budget = (Runtime.getRuntime().maxMemory() / 4).toInt()
+    private val thumbs = cache(budget)
+    private val large = cache(budget / 4)
+
+    @Volatile
+    private var generation = 0
+
+    private fun cache(size: Int) = object : LruCache<String, Picture>(size) {
+        override fun sizeOf(key: String, value: Picture) = value.image.asAndroidBitmap().allocationByteCount
+    }
+
+    fun cached(id: String, large: Boolean): ImageBitmap? =
+        (if (large) this.large.get(id) ?: thumbs.get(id) else thumbs.get(id))?.image
+
+    fun expire() {
+        generation++
+    }
+
+    fun full() = thumbs.size() > thumbs.maxSize() * 9 / 10
+
+    suspend fun load(id: String, large: Boolean): ImageBitmap? {
+        val cache = if (large) this.large else thumbs
+        val wanted = generation
+        cache.get(id)?.let { if (it.generation == wanted) return it.image }
+        return withContext(Dispatchers.IO) {
+            runCatching { decode(id, if (large) FULL else THUMB) }.getOrNull()
+                ?.also { cache.put(id, Picture(it, wanted)) }
+        }
+    }
+
+    private fun decode(id: String, limit: Int): ImageBitmap? {
+        val data = Engine.core.image(id) ?: return null
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(data, 0, data.size, bounds)
+        val longest = maxOf(bounds.outWidth, bounds.outHeight)
+        val options = BitmapFactory.Options().apply {
+            inSampleSize = Integer.highestOneBit(maxOf(1, longest / limit))
+            val sampled = longest / inSampleSize
+            if (sampled > limit) {
+                inScaled = true
+                inDensity = sampled
+                inTargetDensity = limit
+            }
+        }
+        return BitmapFactory.decodeByteArray(data, 0, data.size, options)?.asImageBitmap()
+    }
+}
