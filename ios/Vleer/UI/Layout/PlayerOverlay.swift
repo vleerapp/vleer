@@ -331,8 +331,12 @@ private struct PlayerSheet: View, Animatable {
         return result
     }
 
+    private var bigSide: CGFloat {
+        engine.playerCoverSide > 0 ? engine.playerCoverSide : size.width - Theme.playerMargin * 2
+    }
+
     private func coverTop(_ insets: UIEdgeInsets) -> CGFloat {
-        insets.top + Theme.gapSmall + 24 + Theme.playerMargin
+        insets.top + Theme.gapSmall + 24 + Theme.gap
     }
 
     private func coverPosition(_ metrics: SheetMetrics, closing: Bool, side: CGFloat, targetSide: CGFloat) -> CGFloat {
@@ -350,8 +354,7 @@ private struct PlayerSheet: View, Animatable {
         }
         var m = Self.metrics(clock: clock, closing: closing, startP: startP, fling: fling, lift: resume == nil ? nil : lift)
         guard !closing, let resume else { return (m, 0) }
-        let big = size.width - Theme.playerMargin * 2
-        let targetSide = lerp(big, Theme.rowArt, panelAmount)
+        let targetSide = lerp(bigSide, Theme.rowArt, panelAmount)
         m = adjusted(m, resume: resume)
         let weight = startP < 1 ? max(0, min(1, (1 - m.p) / (1 - startP))) : 0
         let start = adjusted(Self.metrics(clock: 0, closing: false, startP: startP, fling: 0, lift: 0), resume: resume)
@@ -363,7 +366,7 @@ private struct PlayerSheet: View, Animatable {
 
     var body: some View {
         let (m, coverShift) = resolved()
-        let big = size.width - Theme.playerMargin * 2
+        let big = bigSide
         let targetSide = lerp(big, Theme.rowArt, panelAmount)
         let p = m.p
         let rise = m.rise
@@ -387,7 +390,8 @@ private struct PlayerSheet: View, Animatable {
             style: p < 0.15 ? .circular : .continuous
         )
         let side = lerp(miniCover.width, targetSide, p)
-        let coverX = lerp(miniCover.minX, Theme.playerMargin, p)
+        let targetX = lerp((size.width - big) / 2, Theme.playerMargin, panelAmount)
+        let coverX = lerp(miniCover.minX, targetX, p)
         let coverY = coverPosition(m, closing: closing, side: side, targetSide: targetSide) + coverShift
         let resting = engine.player.isPlaying || engine.playerPanel != .cover
         let shrink = resting ? 0 : 0.14 * p
@@ -409,12 +413,6 @@ private struct PlayerSheet: View, Animatable {
                     .coordinateSpace(name: "sheet")
                     .opacity(content)
                     .allowsHitTesting(settled)
-                if let queueFloat {
-                    FloatingQueueRow(
-                        floating: queueFloat,
-                        bounds: CGRect(x: 0, y: insets.top, width: size.width, height: size.height - insets.top - insets.bottom)
-                    )
-                }
             }
             .frame(width: rect.width, height: rect.height, alignment: .topLeading)
             .clipShape(shape)
@@ -442,6 +440,14 @@ private struct PlayerSheet: View, Animatable {
                 .offset(x: coverX + inset, y: coverY + inset)
                 .animation(.bouncy(duration: 0.55, extraBounce: 0.25), value: engine.player.isPlaying)
                 .allowsHitTesting(false)
+
+            if let queueFloat {
+                FloatingQueueRow(
+                    floating: queueFloat,
+                    bounds: CGRect(x: 0, y: insets.top, width: size.width, height: size.height - insets.top - insets.bottom)
+                )
+                .offset(x: rect.minX, y: rect.minY)
+            }
         }
     }
 }

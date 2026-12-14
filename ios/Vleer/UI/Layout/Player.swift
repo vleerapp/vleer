@@ -1,20 +1,27 @@
 import SwiftUI
 import VleerKit
 
+private let titleGap: CGFloat = 24
+
 struct PlayerView: View, Equatable {
     @Environment(Engine.self) private var engine
     @Binding var queueFloat: QueueFloat?
     let onClose: () -> Void
     @State private var coverSide: CGFloat = 0
-    @State private var topHeight: CGFloat?
+    @State private var stageHeight: CGFloat = 0
     @State private var rowHeight: CGFloat = 52
 
     nonisolated static func == (lhs: PlayerView, rhs: PlayerView) -> Bool {
         true
     }
 
+    private var fittedSide: CGFloat {
+        guard stageHeight > 0 else { return coverSide }
+        return max(min(coverSide, stageHeight - rowHeight - titleGap), 0)
+    }
+
     private var panelOverhang: CGFloat {
-        engine.player.failure == nil ? Theme.playerMargin : 0
+        engine.player.failure == nil ? titleGap : 0
     }
 
     private var queueMode: Bool {
@@ -23,22 +30,14 @@ struct PlayerView: View, Equatable {
 
     var body: some View {
         let player = engine.player
-        VStack(alignment: .leading, spacing: 0) {
+        PlayerColumn(rowHeight: rowHeight) {
             grabber
                 .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { coverSide = $0 }
 
             ZStack(alignment: .topLeading) {
-                VStack(alignment: .leading, spacing: 0) {
-                    Color.clear
-                        .frame(height: coverSide)
-                        .frame(maxWidth: .infinity)
-                    Color.clear
-                        .frame(height: rowHeight)
-                        .padding(.top, Theme.playerMargin)
-                }
-                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
-                    topHeight = height
-                }
+                Color.clear
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { stageHeight = $0 }
+                    .onChange(of: fittedSide) { _, side in engine.playerCoverSide = side }
 
                 panel(.queue) {
                     QueuePanel(floating: $queueFloat)
@@ -54,39 +53,30 @@ struct PlayerView: View, Equatable {
 
                 movingRow
             }
-            .frame(height: topHeight, alignment: .top)
             .mask(Rectangle().padding(.bottom, -panelOverhang).padding(.horizontal, -Theme.playerMargin))
-            .padding(.top, Theme.playerMargin)
 
-            if let failure = player.failure {
-                Text(failure)
-                    .font(Theme.subtext)
-                    .foregroundStyle(Theme.warning)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.top, Theme.gapSmall)
+            VStack(alignment: .leading, spacing: Theme.gapSmall) {
+                if let failure = player.failure {
+                    Text(failure)
+                        .font(Theme.subtext)
+                        .foregroundStyle(Theme.warning)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+
+                PlayerProgress()
+                    .allowsHitTesting(player.current != nil)
+
+                AudioInfoLine(info: player.audioInfo)
             }
-
-            PlayerProgress()
-                .padding(.top, Theme.playerMargin)
-                .allowsHitTesting(player.current != nil)
-
-            AudioInfoLine(info: player.audioInfo)
-                .padding(.top, Theme.gapSmall)
-
-            Spacer(minLength: Theme.gapSmall)
 
             controls
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, -12)
                 .allowsHitTesting(player.current != nil)
 
-            Spacer(minLength: Theme.gapSmall)
-
             volume
                 .padding(.vertical, -6)
-
-            Spacer(minLength: Theme.gapSmall)
 
             HStack(spacing: 0) {
                 panelButton(.lyrics, icon: "lyrics", label: "Lyrics")
@@ -150,7 +140,7 @@ struct PlayerView: View, Equatable {
     }
 
     private var movingRow: some View {
-        let big = coverSide + Theme.playerMargin
+        let big = stageHeight > 0 ? stageHeight - rowHeight : coverSide + titleGap
         let shift = Theme.rowArt + Theme.gap
         return HStack(alignment: .center, spacing: Theme.gap) {
             titleMenu(title: Theme.sectionTitle, subtitle: Theme.body)
@@ -288,6 +278,32 @@ struct PlayerView: View, Equatable {
                 .contentShape(Rectangle())
         }
         .buttonStyle(SheetButtonStyle())
+    }
+}
+
+private struct PlayerColumn: Layout {
+    let rowHeight: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        proposal.replacingUnspecifiedDimensions()
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let natural = ProposedViewSize(width: bounds.width, height: nil)
+        let heights = subviews.indices.map { $0 == 1 ? bounds.width + titleGap + rowHeight : subviews[$0].sizeThatFits(natural).height }
+        let free = bounds.height - heights.reduce(0, +) - Theme.gap - titleGap
+        let count = CGFloat(subviews.count - 3)
+        let gap = max(free / count, Theme.gapSmall)
+        let deficit = max(Theme.gapSmall * count - free, 0)
+        var y = bounds.minY
+        for index in subviews.indices {
+            let height = index == 1 ? max(heights[index] - deficit, rowHeight) : heights[index]
+            subviews[index].place(
+                at: CGPoint(x: bounds.minX, y: y),
+                proposal: ProposedViewSize(width: bounds.width, height: height)
+            )
+            y += height + (index == 0 ? Theme.gap : index == 1 ? titleGap : gap)
+        }
     }
 }
 

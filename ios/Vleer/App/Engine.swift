@@ -44,6 +44,7 @@ final class Engine {
     var accessoryHidden = false
     var playerPanel = PlayerPanel.cover
     var sheetDragging = false
+    var playerCoverSide: CGFloat = 0
     @ObservationIgnored var panelFrame = CGRect.zero
     @ObservationIgnored var queueAtTop = true
     @ObservationIgnored var lyricsAtTop = true
