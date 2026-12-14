@@ -8,9 +8,24 @@ use std::time::Duration;
 use tracing::debug;
 
 const CHUNK_FRAMES: usize = 2048;
-const CAPACITY_SECS: f64 = 20.0;
 const START_SECS: f64 = 0.25;
-const REBUFFER_SECS: f64 = 3.0;
+
+#[derive(Clone, Copy)]
+pub struct Buffering {
+    capacity_secs: f64,
+    rebuffer_secs: f64,
+}
+
+impl Buffering {
+    pub const LOCAL: Self = Self {
+        capacity_secs: 4.0,
+        rebuffer_secs: 1.0,
+    };
+    pub const REMOTE: Self = Self {
+        capacity_secs: 20.0,
+        rebuffer_secs: 3.0,
+    };
+}
 
 #[derive(Default)]
 struct State {
@@ -47,6 +62,7 @@ pub struct ReadAhead {
     duration: Option<Duration>,
     silence: Silence,
     waiting_for: usize,
+    rebuffer: usize,
     padding: usize,
     frame_offset: usize,
 }
@@ -87,7 +103,10 @@ fn fill<S: Source>(shared: &Shared, mut source: S, chunk: usize, capacity: usize
 }
 
 impl ReadAhead {
-    pub fn new<S: Source + Send + 'static>(source: S) -> std::io::Result<Self> {
+    pub fn new<S: Source + Send + 'static>(
+        source: S,
+        buffering: Buffering,
+    ) -> std::io::Result<Self> {
         let channels = source.channels();
         let sample_rate = source.sample_rate();
         let duration = source.total_duration();
@@ -95,7 +114,7 @@ impl ReadAhead {
         let per_second = sample_rate.get() as f64 * width as f64;
         let samples_for = |seconds: f64| (seconds * per_second) as usize;
         let chunk = CHUNK_FRAMES * width;
-        let capacity = samples_for(CAPACITY_SECS);
+        let capacity = samples_for(buffering.capacity_secs);
         let shared = Arc::new(Shared::default());
         let worker = shared.clone();
         std::thread::Builder::new()
@@ -112,6 +131,7 @@ impl ReadAhead {
                 per_second,
             },
             waiting_for: samples_for(START_SECS),
+            rebuffer: samples_for(buffering.rebuffer_secs),
             padding: 0,
             frame_offset: 0,
         })
@@ -159,7 +179,7 @@ impl Iterator for ReadAhead {
         drop(state);
         self.shared.changed.notify_all();
         if self.waiting_for == 0 {
-            self.waiting_for = (REBUFFER_SECS * self.silence.per_second) as usize;
+            self.waiting_for = self.rebuffer;
             debug!("playback ran out of audio, buffering");
         }
         self.padding = self.channels.get() as usize - 1;
@@ -216,11 +236,14 @@ mod tests {
     use std::num::NonZero;
 
     fn source(samples: Vec<Sample>) -> ReadAhead {
-        ReadAhead::new(SamplesBuffer::new(
-            NonZero::new(2).unwrap(),
-            NonZero::new(1000).unwrap(),
-            samples,
-        ))
+        ReadAhead::new(
+            SamplesBuffer::new(
+                NonZero::new(2).unwrap(),
+                NonZero::new(1000).unwrap(),
+                samples,
+            ),
+            Buffering::LOCAL,
+        )
         .unwrap()
     }
 
