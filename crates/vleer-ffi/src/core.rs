@@ -77,12 +77,16 @@ impl VleerCore {
         cache_dir: String,
         listener: Arc<dyn CoreListener>,
     ) -> Result<Arc<Self>> {
+        #[cfg(target_os = "android")]
+        let writer = paranoid_android::AndroidLogMakeWriter::new("vleer".to_owned());
+        #[cfg(not(target_os = "android"))]
+        let writer = std::io::stderr;
         let _ = tracing_subscriber::fmt()
             .with_env_filter(tracing_subscriber::EnvFilter::new(
                 "vleer_core=debug,vleer_ffi=debug",
             ))
             .with_ansi(false)
-            .with_writer(std::io::stderr)
+            .with_writer(writer)
             .try_init();
         let (data_dir, config_dir, cache_dir) = (
             PathBuf::from(data_dir),
