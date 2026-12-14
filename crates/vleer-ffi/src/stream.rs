@@ -36,6 +36,13 @@ impl AudioStream {
         out
     }
 
+    pub fn read_bytes(&self, max_samples: u32) -> Vec<u8> {
+        self.read(max_samples)
+            .iter()
+            .flat_map(|sample| sample.to_le_bytes())
+            .collect()
+    }
+
     pub fn seek(&self, seconds: f64) -> bool {
         self.inner
             .lock()
