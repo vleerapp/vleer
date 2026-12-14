@@ -1,7 +1,7 @@
 use super::equalizer::{Equalizer, EqualizerSource};
 use super::gain::{GainControl, GainSource};
 use super::queue::Queue;
-use super::read_ahead::{ReadAhead, Silence};
+use super::read_ahead::{Buffering, ReadAhead, Silence};
 use crate::data::config::{Config, EqualizerSettings};
 use crate::data::db::Database;
 use crate::data::models::{Cuid, EventType};
@@ -589,23 +589,22 @@ impl State {
         visualizer_state: VisualizerState,
         existing_mixer: Option<ExistingMixer>,
     ) -> Result<PreparedPlayback> {
-        let mut silence = None;
-        let (source, path): (Box<dyn Source + Send>, String) = match input {
+        let (decoder, path, buffering) = match input {
             PlaybackInput::File(path) => (
-                Box::new(
-                    crate::data::metadata::open_decoder(&path)
-                        .with_context(|| format!("Failed to decode audio file: {:?}", path))?,
-                ),
+                crate::data::metadata::open_decoder(&path)
+                    .with_context(|| format!("Failed to decode audio file: {:?}", path))?,
                 path,
+                Buffering::LOCAL,
             ),
-            PlaybackInput::Remote(reader, label) => {
-                let decoder = crate::data::metadata::open_remote_decoder(reader)
-                    .context("Failed to decode the streamed audio")?;
-                let buffered = ReadAhead::new(decoder).context("could not buffer the stream")?;
-                silence = Some(buffered.silence());
-                (Box::new(buffered), label)
-            }
+            PlaybackInput::Remote(reader, label) => (
+                crate::data::metadata::open_remote_decoder(reader)
+                    .context("Failed to decode the streamed audio")?,
+                label,
+                Buffering::REMOTE,
+            ),
         };
+        let source = ReadAhead::new(decoder, buffering).context("could not buffer the audio")?;
+        let silence = Some(source.silence());
         let sample_rate = source.sample_rate();
         let channels = source.channels();
 
