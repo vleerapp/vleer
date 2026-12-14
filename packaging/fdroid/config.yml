@@ -1,0 +1,10 @@
+repo_url: https://cdn.vleer.app/fdroid/repo
+repo_name: Vleer
+repo_description: Stable Vleer builds, straight from the developers.
+repo_icon: icon.png
+archive_older: 0
+repo_keyalias: fdroid
+keystore: keystore.p12
+keystorepass: {env: ANDROID_KEYSTORE_PASSWORD}
+keypass: {env: ANDROID_KEY_PASSWORD}
+keydname: CN=Vleer F-Droid

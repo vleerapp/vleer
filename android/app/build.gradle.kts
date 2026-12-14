@@ -3,6 +3,9 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+val keystore: String? = System.getenv("ANDROID_KEYSTORE_PATH")
+val nightly = providers.gradleProperty("vleer.channel").orNull == "nightly"
+
 android {
     namespace = "app.vleerapp.vleer"
     compileSdk {
@@ -11,17 +14,30 @@ android {
 
     defaultConfig {
         applicationId = "app.vleerapp.vleer"
+        if (nightly) applicationIdSuffix = ".nightly"
+        manifestPlaceholders["appName"] = if (nightly) "Vleer Nightly" else "Vleer"
         minSdk = 28
         targetSdk = 37
-        versionCode = 1
-        versionName = "0.3.0"
+        versionCode = providers.gradleProperty("vleer.versionCode").orNull?.toInt() ?: 1
+        versionName = providers.gradleProperty("vleer.versionName").orNull ?: "0.3.0"
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
+    }
+
+    signingConfigs {
+        if (keystore != null) {
+            create("release") {
+                storeFile = file(keystore)
+                storePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("ANDROID_KEY_ALIAS")
+                keyPassword = System.getenv("ANDROID_KEY_PASSWORD")
+            }
+        }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName(if (keystore != null) "release" else "debug")
         }
     }
 

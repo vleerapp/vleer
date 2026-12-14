@@ -32,7 +32,7 @@ targets:
     info:
       path: Vleer/Info.plist
       properties:
-        CFBundleDisplayName: Vleer
+        CFBundleDisplayName: $(VLEER_APP_NAME)
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UILaunchScreen:
@@ -56,13 +56,15 @@ targets:
           NSAllowsLocalNetworking: true
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: app.vleerapp.vleer
+        VLEER_APP_NAME: Vleer
+        VLEER_ID_SUFFIX: ""
+        PRODUCT_BUNDLE_IDENTIFIER: app.vleerapp.vleer$(VLEER_ID_SUFFIX)
         TARGETED_DEVICE_FAMILY: "1"
         SUPPORTED_PLATFORMS: "iphoneos iphonesimulator"
         SUPPORTS_MACCATALYST: NO
         SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
         SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD: NO
-        INFOPLIST_KEY_CFBundleDisplayName: Vleer
+        INFOPLIST_KEY_CFBundleDisplayName: $(VLEER_APP_NAME)
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.music

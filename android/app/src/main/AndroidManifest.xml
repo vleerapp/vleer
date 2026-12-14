@@ -18,7 +18,7 @@
         android:enableOnBackInvokedCallback="true"
         android:requestLegacyExternalStorage="true"
         android:icon="@drawable/ic_launcher"
-        android:label="Vleer"
+        android:label="${appName}"
         android:theme="@style/Theme.Vleer">
 
         <activity

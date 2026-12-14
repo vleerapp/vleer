@@ -1,0 +1,14 @@
+Categories:
+  - Multimedia
+License: AGPL-3.0-only
+AuthorName: Vleer
+Name: Vleer
+Summary: A fast, open-source music player
+Description: |-
+  Vleer plays your local music folders and your OpenSubsonic servers, and keeps
+  your music library clean.
+WebSite: https://vleer.app
+SourceCode: https://github.com/vleerapp/vleer
+IssueTracker: https://github.com/vleerapp/vleer/issues
+Changelog: https://github.com/vleerapp/vleer/releases
+CurrentVersionCode: 2147483647

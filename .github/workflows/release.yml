@@ -388,8 +388,230 @@ jobs:
           path: target/dist/bundles/Vleer-*
           if-no-files-found: error
 
+  build-ios:
+    needs: version
+    runs-on: xcode-27
+
+    env:
+      S3_ENDPOINT: ${{ secrets.S3_ENDPOINT }}
+      S3_ACCESS_KEY_ID: ${{ secrets.S3_ACCESS_KEY_ID }}
+      S3_SECRET_ACCESS_KEY: ${{ secrets.S3_SECRET_ACCESS_KEY }}
+      LASTFM_API_KEY: ${{ secrets.LASTFM_API_KEY }}
+      LASTFM_API_SECRET: ${{ secrets.LASTFM_API_SECRET }}
+
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: refs/tags/${{ env.TAG }}
+
+      - name: Stamp release version into Cargo.toml
+        run: |
+          set -euo pipefail
+          sed -i '' 's/^version = ".*"$/version = "${{ needs.version.outputs.full }}"/' Cargo.toml
+          grep -n '^version = ' Cargo.toml
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.0
+          targets: aarch64-apple-ios, aarch64-apple-ios-sim
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ios-${{ runner.os }}
+
+      - name: Install tools
+        run: brew install xcodegen minisign
+
+      - name: Build XCFramework
+        run: ios/scripts/build-xcframework.sh release
+
+      - name: Generate Xcode project
+        working-directory: ios
+        run: xcodegen generate
+
+      - name: Build app without signing
+        run: |
+          set -euo pipefail
+          xcodebuild build \
+            -project ios/Vleer.xcodeproj \
+            -scheme Vleer \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath ios/build \
+            MARKETING_VERSION="${{ needs.version.outputs.pkg }}" \
+            CURRENT_PROJECT_VERSION="${{ github.run_number }}" \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Package unsigned IPA
+        id: package
+        run: |
+          set -euo pipefail
+          NAME="Vleer-${{ needs.version.outputs.full }}-aarch64.ipa"
+          mkdir -p "$RUNNER_TEMP/ipa/Payload" dist
+          ditto ios/build/Build/Products/Release-iphoneos/Vleer.app "$RUNNER_TEMP/ipa/Payload/Vleer.app"
+          (cd "$RUNNER_TEMP/ipa" && zip -qry "$GITHUB_WORKSPACE/dist/$NAME" Payload)
+          unzip -tq "dist/$NAME"
+          echo "name=$NAME" >> $GITHUB_OUTPUT
+
+      - name: Sign IPA with minisign
+        env:
+          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+        run: |
+          set -euo pipefail
+          printf '%s\n' "$MINISIGN_SECRET_KEY" > minisign.key
+          minisign -SHWm "dist/${{ steps.package.outputs.name }}" -s minisign.key
+          rm -f minisign.key
+
+      - name: Upload to S3
+        if: ${{ !contains(needs.version.outputs.full, '-') }}
+        run: |
+          set -euo pipefail
+          for f in dist/*; do
+            name=$(basename "$f")
+            echo "uploading $name"
+            curl --silent --show-error --fail-with-body \
+              --aws-sigv4 "aws:amz:${S3_REGION}:s3" \
+              --user "${S3_ACCESS_KEY_ID}:${S3_SECRET_ACCESS_KEY}" \
+              --upload-file "$f" \
+              "${S3_ENDPOINT}/release/${name}"
+          done
+          curl --silent --show-error --fail-with-body \
+            --aws-sigv4 "aws:amz:${S3_REGION}:s3" \
+            --user "${S3_ACCESS_KEY_ID}:${S3_SECRET_ACCESS_KEY}" \
+            --upload-file dist/Vleer-*-aarch64.ipa \
+            "${S3_ENDPOINT}/release/Vleer.ipa"
+
+      - name: Upload release files
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-ios
+          path: dist/Vleer-*
+          if-no-files-found: error
+
+  build-android:
+    needs: version
+    runs-on: ubuntu-24.04
+
+    env:
+      S3_ENDPOINT: ${{ secrets.S3_ENDPOINT }}
+      S3_ACCESS_KEY_ID: ${{ secrets.S3_ACCESS_KEY_ID }}
+      S3_SECRET_ACCESS_KEY: ${{ secrets.S3_SECRET_ACCESS_KEY }}
+      LASTFM_API_KEY: ${{ secrets.LASTFM_API_KEY }}
+      LASTFM_API_SECRET: ${{ secrets.LASTFM_API_SECRET }}
+      NDK_VERSION: 29.0.14206865
+
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: refs/tags/${{ env.TAG }}
+
+      - name: Stamp release version into Cargo.toml
+        run: |
+          set -euo pipefail
+          sed -i 's/^version = ".*"$/version = "${{ needs.version.outputs.full }}"/' Cargo.toml
+          grep -n '^version = ' Cargo.toml
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: gradle
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.0
+          targets: aarch64-linux-android, x86_64-linux-android
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: android-${{ runner.os }}
+
+      - name: Install cargo-ndk
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk@4.1.2
+          fallback: cargo-install
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libasound2-dev libpipewire-0.3-dev libclang-dev libxkbcommon-x11-dev minisign
+
+      - name: Install NDK
+        run: |
+          set -euo pipefail
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK_VERSION"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> $GITHUB_ENV
+
+      - name: Build core
+        run: android/scripts/build-core.sh
+
+      - name: Load release keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          if [ -z "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "::warning::ANDROID_KEYSTORE_BASE64 is not set, signing with a throwaway debug key. This APK cannot update an installed one."
+            exit 0
+          fi
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.keystore"
+          echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/release.keystore" >> $GITHUB_ENV
+
+      - name: Build APK
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          android/gradlew -p android :app:assembleRelease \
+            -Pvleer.versionCode="$(date -u +%y%m%d%H)" \
+            -Pvleer.versionName="${{ needs.version.outputs.full }}"
+
+      - name: Sign APK with minisign
+        id: package
+        env:
+          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+        run: |
+          set -euo pipefail
+          NAME="Vleer-${{ needs.version.outputs.full }}-universal.apk"
+          mkdir -p dist
+          cp android/app/build/outputs/apk/release/app-release.apk "dist/$NAME"
+          printf '%s\n' "$MINISIGN_SECRET_KEY" > minisign.key
+          minisign -SHWm "dist/$NAME" -s minisign.key
+          rm -f minisign.key
+          echo "name=$NAME" >> $GITHUB_OUTPUT
+
+      - name: Upload to S3
+        if: ${{ !contains(needs.version.outputs.full, '-') }}
+        run: |
+          set -euo pipefail
+          for f in dist/*; do
+            name=$(basename "$f")
+            echo "uploading $name"
+            curl --silent --show-error --fail-with-body \
+              --aws-sigv4 "aws:amz:${S3_REGION}:s3" \
+              --user "${S3_ACCESS_KEY_ID}:${S3_SECRET_ACCESS_KEY}" \
+              --upload-file "$f" \
+              "${S3_ENDPOINT}/release/${name}"
+          done
+          curl --silent --show-error --fail-with-body \
+            --aws-sigv4 "aws:amz:${S3_REGION}:s3" \
+            --user "${S3_ACCESS_KEY_ID}:${S3_SECRET_ACCESS_KEY}" \
+            --upload-file dist/Vleer-*-universal.apk \
+            "${S3_ENDPOINT}/release/Vleer.apk"
+
+      - name: Upload release files
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-android
+          path: dist/Vleer-*
+          if-no-files-found: error
+
   release:
-    needs: [version, build]
+    needs: [version, build, build-ios, build-android]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -401,6 +623,13 @@ jobs:
           head: ${{ env.TAG }}
           base: ${{ github.event.inputs.base }}
           step-summary: "true"
+
+      - name: Checkout scripts
+        uses: actions/checkout@v5
+        with:
+          ref: refs/tags/${{ env.TAG }}
+          sparse-checkout: scripts
+          path: src
 
       - name: Download release files
         uses: actions/download-artifact@v7
@@ -428,6 +657,70 @@ jobs:
             gh release create "$TAG" --verify-tag --title "$TAG" --notes "$NOTES" "${flags[@]}"
           fi
           gh release upload "$TAG" release/* --clobber
+
+      - name: Publish AltStore source
+        if: ${{ !contains(needs.version.outputs.full, '-') }}
+        env:
+          NOTES: ${{ steps.changelog.outputs.markdown }}
+          VERSION: ${{ needs.version.outputs.pkg }}
+          BUILD: ${{ github.run_number }}
+          S3_ENDPOINT: ${{ secrets.S3_ENDPOINT }}
+          S3_ACCESS_KEY_ID: ${{ secrets.S3_ACCESS_KEY_ID }}
+          S3_SECRET_ACCESS_KEY: ${{ secrets.S3_SECRET_ACCESS_KEY }}
+        run: |
+          set -euo pipefail
+          export FILE="Vleer-${{ needs.version.outputs.full }}-aarch64.ipa"
+          export SIZE=$(stat -c%s "release/$FILE")
+          src/scripts/altstore-source.sh release > altstore.json
+          curl --silent --show-error --fail-with-body \
+            --aws-sigv4 "aws:amz:${S3_REGION}:s3" \
+            --user "${S3_ACCESS_KEY_ID}:${S3_SECRET_ACCESS_KEY}" \
+            -H "Content-Type: application/json" \
+            --upload-file altstore.json \
+            "${S3_ENDPOINT}/release/altstore.json"
+
+  fdroid:
+    needs: [version, build-android, release]
+    if: ${{ !contains(needs.version.outputs.full, '-') }}
+    runs-on: ubuntu-24.04
+    concurrency:
+      group: fdroid
+      cancel-in-progress: false
+    env:
+      S3_ENDPOINT: ${{ secrets.S3_ENDPOINT }}
+      S3_ACCESS_KEY_ID: ${{ secrets.S3_ACCESS_KEY_ID }}
+      S3_SECRET_ACCESS_KEY: ${{ secrets.S3_SECRET_ACCESS_KEY }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: refs/tags/${{ env.TAG }}
+          sparse-checkout: |
+            assets/images
+            packaging
+            scripts
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Install fdroidserver
+        run: pipx install fdroidserver==2.4.6
+
+      - name: Publish F-Droid repository
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "ANDROID_KEYSTORE_BASE64 is not set, cannot sign the F-Droid index"
+            exit 1
+          fi
+          export ANDROID_KEYSTORE_PATH="$RUNNER_TEMP/release.keystore"
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$ANDROID_KEYSTORE_PATH"
+          scripts/publish-fdroid.sh
 
   aur:
     needs: [version, build, release]
