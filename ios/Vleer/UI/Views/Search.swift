@@ -20,16 +20,16 @@ struct SearchView: View {
                 LibrarySearchField(text: $query, prompt: "Songs, albums, artists", reveal: 1, focus: $searchFocused)
                     .padding(.horizontal, Theme.margin)
                     .padding(.bottom, Theme.gapSmall)
-                List {
-                    ForEach(hits) { hit in
-                        row(for: hit)
+                ZStack {
+                    List {
+                        ForEach(hits) { hit in
+                            row(for: hit)
+                        }
                     }
-                }
-                .listStyle(.plain)
-                .scrollContentBackground(.hidden)
-                .scrollDismissesKeyboard(.immediately)
-                .environment(\.defaultMinListRowHeight, 0)
-                .overlay {
+                    .listStyle(.plain)
+                    .scrollContentBackground(.hidden)
+                    .scrollDismissesKeyboard(.immediately)
+                    .environment(\.defaultMinListRowHeight, 0)
                     if hits.isEmpty {
                         EmptyState(
                             icon: "search",

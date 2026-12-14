@@ -358,7 +358,7 @@ private struct SyncedLyrics: View {
             }
             .buttonStyle(SheetButtonStyle())
             .blur(radius: blur)
-            .animation(.smooth(duration: quick ? 0.2 : 0.4), value: [opacity, blur, sung ? 1 : 0])
+            .animation(.smooth(duration: quick ? 0.2 : sung ? 0.6 : 0.4), value: [opacity, blur, sung ? 1 : 0])
         }
     }
 

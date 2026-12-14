@@ -69,7 +69,7 @@ struct SongCollectionView<Header: View>: View {
                     SectionTitle(title: "Songs")
                 }
             }
-            .barRow(bottom: 12)
+            .barRow(bottom: Theme.gap)
 
             ForEach(Array(displayed.enumerated()), id: \.offset) { index, song in
                 SongRow(song: song, queue: displayed, index: index, playlistId: playlistId, topSeparator: true)
