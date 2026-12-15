@@ -11,10 +11,6 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.asPaddingValues
-import androidx.compose.foundation.layout.ime
-import androidx.compose.ui.unit.max
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
@@ -103,24 +99,22 @@ fun Search(request: Int) {
                 focus,
             ) { focused = it }
             Box(Modifier.fillMaxSize()) {
-            if (hits.isEmpty()) {
-                val keyboard = WindowInsets.ime.asPaddingValues().calculateBottomPadding()
-                Box(
-                    Modifier.fillMaxSize().padding(bottom = max(keyboard, padding.calculateBottomPadding())),
-                    Alignment.Center,
-                ) {
-                    EmptyState(
-                        R.drawable.ic_search,
-                        if (text.isEmpty()) "Search your library" else "No results",
-                        if (text.isEmpty()) null else "Nothing matches \"$text\".",
-                    )
-                }
-            }
             LazyColumn(
                 Modifier.fillMaxSize(),
                 state,
                 contentPadding = PaddingValues(bottom = padding.calculateBottomPadding()),
             ) {
+                if (hits.isEmpty()) {
+                    item {
+                        EmptyBlock {
+                            EmptyState(
+                                R.drawable.ic_search,
+                                if (text.isEmpty()) "Search your library" else "No results",
+                                if (text.isEmpty()) null else "Nothing matches \"$text\".",
+                            )
+                        }
+                    }
+                }
                 items(hits, key = { it.kind + it.id }) { hit ->
                     val song = hit.kind == "Song"
                     NavigationRow(

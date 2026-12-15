@@ -66,6 +66,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -443,16 +444,34 @@ fun SectionTitle(title: String, modifier: Modifier = Modifier) {
     Text(title, modifier.fillMaxWidth(), color = Vleer.text, style = Type.sectionTitle)
 }
 
+val LocalRootActions = staticCompositionLocalOf<(@Composable RowScope.() -> Unit)?> { null }
+
 @Composable
 fun PageTitle(title: String, modifier: Modifier = Modifier) {
-    Text(
-        title,
-        modifier.fillMaxWidth(),
-        color = Vleer.text,
-        style = Type.pageTitle,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-    )
+    val actions = LocalRootActions.current
+    val text = @Composable { m: Modifier ->
+        Text(
+            title,
+            m,
+            color = Vleer.text,
+            style = Type.pageTitle,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+    if (actions == null) {
+        text(modifier.fillMaxWidth())
+    } else {
+        Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            text(Modifier.weight(1f))
+            Row(horizontalArrangement = Arrangement.spacedBy(Vleer.gapSmall), content = actions)
+        }
+    }
+}
+
+@Composable
+fun EmptyBlock(content: @Composable () -> Unit) {
+    Box(Modifier.fillMaxWidth().height(420.dp), Alignment.Center) { content() }
 }
 
 @Composable
@@ -517,7 +536,7 @@ fun Screen(
     }
     val shown by animateFloatAsState(if (scrolled && ready) 1f else 0f, tween(300, easing = Ease), label = "title")
     Box(Modifier.fillMaxSize().background(Vleer.background)) {
-        content(padding)
+        CompositionLocalProvider(LocalRootActions provides if (root) actions else null) { content(padding) }
         Box(
             Modifier.fillMaxWidth().height(status + if (root) 16.dp else bar).background(
                 Brush.verticalGradient(
@@ -555,13 +574,6 @@ fun Screen(
                     content = actions,
                 )
             }
-        }
-        if (root) {
-            Row(
-                Modifier.align(Alignment.TopEnd).padding(top = status + Vleer.margin - 5.dp, end = Vleer.margin),
-                horizontalArrangement = Arrangement.spacedBy(Vleer.gapSmall),
-                content = actions,
-            )
         }
         overlay(padding)
     }

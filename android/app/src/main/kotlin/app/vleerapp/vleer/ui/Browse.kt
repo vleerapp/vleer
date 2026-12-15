@@ -416,7 +416,6 @@ private fun <T : Any> SortedScreen(
             if (root) AppMenu()
         },
         overlay = { padding ->
-            if (root && bare) Box(Modifier.align(Alignment.Center)) { empty?.invoke() }
             if (letters.isNotEmpty() && search.isEmpty()) {
                 LetterSidebar(letters.keys, !sort.order.ascending, Modifier.align(Alignment.CenterEnd)) { target ->
                     letters[target]?.let { scope.launch { state.scrollToItem(it) } }
@@ -453,7 +452,7 @@ private fun <T : Any> SortedScreen(
                     }
                 }
             }
-            if (bare && !root) full { empty?.invoke() }
+            if (bare) full { EmptyBlock { empty?.invoke() } }
             if (bar != null && !bare) {
                 full { bar(visible, Modifier.padding(horizontal = inset).padding(top = Vleer.gapSmall, bottom = if (grid) 0.dp else 12.dp)) }
             }
@@ -652,16 +651,6 @@ fun Home() {
         "Home",
         root = true,
         actions = { AppMenu() },
-        overlay = {
-            if (played.isEmpty() && added.isEmpty()) {
-                EmptyState(
-                    R.drawable.ic_home,
-                    "Nothing here yet",
-                    "Add a music folder or a server in Settings.",
-                    Modifier.align(Alignment.Center),
-                )
-            }
-        },
     ) { padding ->
         LazyColumn(
             Modifier.fillMaxSize(),
@@ -673,6 +662,13 @@ fun Home() {
                 Column(verticalArrangement = Arrangement.spacedBy(Vleer.gapSmall)) {
                     PageTitle("Home", Modifier.padding(horizontal = Vleer.margin))
                     Welcome()
+                }
+            }
+            if (played.isEmpty() && added.isEmpty()) {
+                item {
+                    EmptyBlock {
+                        EmptyState(R.drawable.ic_home, "Nothing here yet", "Add a music folder or a server in Settings.")
+                    }
                 }
             }
             listOf("Recently Played" to played, "Recently Added" to added).forEach { (title, items) ->
@@ -730,16 +726,6 @@ fun Library() {
         "Library",
         root = true,
         actions = { AppMenu() },
-        overlay = {
-            if (recent.isEmpty() && added.isEmpty()) {
-                EmptyState(
-                    R.drawable.ic_library,
-                    "Nothing here yet",
-                    "Add a music folder or a server in Settings.",
-                    Modifier.align(Alignment.Center),
-                )
-            }
-        },
     ) { padding ->
         LazyVerticalGrid(
             GridCells.Adaptive(150.dp),
@@ -765,6 +751,13 @@ fun Library() {
                             icon = section.icon,
                             onClick = { navigation.open("section", section.title) },
                         )
+                    }
+                }
+            }
+            if (recent.isEmpty() && added.isEmpty()) {
+                item(span = { GridItemSpan(maxLineSpan) }) {
+                    EmptyBlock {
+                        EmptyState(R.drawable.ic_library, "Nothing here yet", "Add a music folder or a server in Settings.")
                     }
                 }
             }
