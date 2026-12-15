@@ -87,4 +87,13 @@ struct PlaylistsView: View {
             ranks = await engine.addedRanks()
         }
     }
+
+    private var createButton: some View {
+        Button {
+            engine.playlistPrompt = .create(adding: nil)
+        } label: {
+            DIcon(name: "plus", color: Theme.text)
+        }
+        .accessibilityLabel("Create Playlist")
+    }
 }
