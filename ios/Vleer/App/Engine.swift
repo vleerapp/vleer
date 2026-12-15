@@ -54,6 +54,7 @@ final class Engine {
     private(set) var needsSetup = false
     var selectedTab = AppTab.home
     var paths: [AppTab: NavigationPath] = [:]
+    var barItemsShown: Set<AppTab> = []
 
     private let relay = EventRelay()
     @ObservationIgnored private var rankCache: (version: Int, ranks: [String: Int])?

@@ -18,6 +18,10 @@ enum TitleMetrics {
     static var barBottom: CGFloat {
         safeTop + 44
     }
+
+    static let barItem: CGFloat = 44
+    static let barTrailing: CGFloat = 16
+    static let searchSlot: CGFloat = 64
 }
 
 private struct PageTitleModifier: ViewModifier {
@@ -56,22 +60,68 @@ extension View {
     }
 }
 
-struct RootTitle: View {
+struct RootBar<Content: View>: View {
+    @Environment(Engine.self) private var engine
+    let tab: AppTab
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        let hidden = engine.barItemsShown.contains(tab)
+        GlassEffectContainer(spacing: 0) {
+            HStack(spacing: 12) {
+                content()
+            }
+        }
+        .padding(.trailing, TitleMetrics.barTrailing - Theme.margin)
+        .opacity(hidden ? 0 : 1)
+        .allowsHitTesting(!hidden)
+    }
+}
+
+struct RootBarGroup<Content: View>: View {
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        HStack(spacing: 16) {
+            content()
+                .frame(width: 38, height: 36)
+                .contentShape(Rectangle())
+        }
+        .padding(4)
+        .glassEffect(.regular.interactive(), in: .capsule)
+    }
+}
+
+extension RootTitle where Trailing == EmptyView {
+    init(title: String) {
+        self.init(title: title) { EmptyView() }
+    }
+}
+
+struct RootTitle<Trailing: View>: View {
     @Environment(TitleState.self) private var titleState: TitleState?
     let title: String
+    @ViewBuilder var trailing: () -> Trailing
 
     var body: some View {
         let threshold = TitleMetrics.barBottom
-        return Text(title)
-            .font(Theme.pageTitle)
-            .foregroundStyle(Theme.text)
-            .lineLimit(1)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .onGeometryChange(for: Bool.self) { proxy in
-                proxy.frame(in: .global).maxY < threshold
-            } action: { scrolledOut in
-                titleState?.scrolledOut = scrolledOut
-            }
+        return HStack(spacing: Theme.gapSmall) {
+            Text(title)
+                .font(Theme.pageTitle)
+                .foregroundStyle(Theme.text)
+                .lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .onGeometryChange(for: Bool.self) { proxy in
+                    proxy.frame(in: .global).maxY < threshold
+                } action: { scrolledOut in
+                    titleState?.scrolledOut = scrolledOut
+                }
+            trailing()
+        }
+    }
+
+    var barRow: some View {
+        frame(height: TitleMetrics.barItem)
     }
 
     var listRow: some View {

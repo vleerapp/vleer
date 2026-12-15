@@ -39,7 +39,10 @@ struct LibraryView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: Theme.gap) {
                     VStack(spacing: 0) {
-                        RootTitle(title: "Library")
+                        RootTitle(title: "Library") {
+                            RootBar(tab: .library) { AccountButton() }
+                        }
+                        .barRow
                             .padding(.bottom, Theme.gapSmall)
                         StatusList()
                         ForEach(LibrarySection.allCases) { section in
@@ -80,7 +83,7 @@ struct LibraryView: View {
                 }
             }
             .screenBackground()
-            .rootTitle("Library")
+            .tabRoot("Library", tab: .library)
             .appMenu()
             .routes()
         }

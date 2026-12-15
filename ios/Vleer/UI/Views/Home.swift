@@ -11,7 +11,10 @@ struct HomeView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: Theme.section) {
                     VStack(spacing: Theme.gapSmall) {
-                        RootTitle(title: "Home")
+                        RootTitle(title: "Home") {
+                            RootBar(tab: .home) { AccountButton() }
+                        }
+                        .barRow
                             .padding(.horizontal, Theme.margin)
                         WelcomeArt()
                             .padding(.horizontal, Theme.margin)
@@ -34,7 +37,7 @@ struct HomeView: View {
                 .padding(.top, Theme.gapSmall)
             }
             .screenBackground()
-            .rootTitle("Home")
+            .tabRoot("Home", tab: .home)
             .appMenu()
             .routes()
         }

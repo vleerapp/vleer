@@ -24,9 +24,18 @@ struct PlaylistsView: View {
                 letters: order.letters(visible),
                 descending: !order.ascending
             ) {
-                RootTitle(title: "Playlists")
+                RootTitle(title: "Playlists") {
+                    RootBar(tab: .playlists) {
+                        RootBarGroup {
+                            SortMenuButton(order: $order, keys: [.dateAdded, .name], storeKey: "playlists")
+                            createButton
+                        }
+                        AccountButton()
+                    }
+                }
+                .barRow
                     .padding(.horizontal, Theme.margin)
-                    .padding(.vertical, Theme.gapSmall)
+                    .padding(.bottom, Theme.gapSmall)
             } content: {
                 ForEach(Array(order.groups(visible).enumerated()), id: \.offset) { section, group in
                     if let letter = group.letter {
@@ -57,17 +66,15 @@ struct PlaylistsView: View {
                 }
             }
             .screenBackground()
-            .rootTitle("Playlists")
-            .appMenu()
-            .sortMenu($order, keys: [.dateAdded, .name], storeKey: "playlists")
+            .tabRoot("Playlists", tab: .playlists, rest: TitleMetrics.searchSlot)
             .toolbar {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    SortMenuButton(order: $order, keys: [.dateAdded, .name], storeKey: "playlists")
+                    createButton
+                }
+                ToolbarSpacer(.fixed, placement: .topBarTrailing)
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        engine.playlistPrompt = .create(adding: nil)
-                    } label: {
-                        DIcon(name: "plus", color: Theme.text)
-                    }
-                    .accessibilityLabel("Create Playlist")
+                    AppMenu()
                 }
             }
             .routes()

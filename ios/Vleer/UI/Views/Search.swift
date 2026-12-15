@@ -12,10 +12,13 @@ struct SearchView: View {
         NavigationStack(path: engine.pathBinding(.search)) {
             VStack(spacing: 0) {
                 if !searching {
-                    RootTitle(title: "Search")
+                    RootTitle(title: "Search") {
+                        RootBar(tab: .search) { AccountButton() }
+                    }
+                    .barRow
                         .padding(.horizontal, Theme.margin)
-                        .padding(.bottom, Theme.gap)
-                        .transition(.move(edge: .top).combined(with: .opacity))
+                    .padding(.bottom, Theme.gap)
+                    .transition(.move(edge: .top).combined(with: .opacity))
                 }
                 LibrarySearchField(text: $query, prompt: "Songs, albums, artists", reveal: 1, focus: $searchFocused)
                     .padding(.horizontal, Theme.margin)
@@ -39,14 +42,13 @@ struct SearchView: View {
                     }
                 }
             }
-            .padding(.top, TitleMetrics.safeTop + Theme.gapSmall)
+            .padding(.top, TitleMetrics.safeTop)
             .ignoresSafeArea(.container, edges: .top)
             .animation(.timingCurve(0.22, 1, 0.36, 1, duration: 0.3), value: searching)
             .screenBackground()
-            .rootBar("Search")
-            .appMenu()
+            .tabRoot("Search", tab: .search, follows: false)
+            .appMenu(hidden: searching)
             .scrollEdgeEffectHidden(true, for: .top)
-            .toolbar(searching && (engine.paths[.search]?.isEmpty ?? true) ? .hidden : .visible, for: .navigationBar)
             .onChange(of: engine.searchFocusRequest) { _, _ in
                 searchFocused = true
             }
