@@ -23,24 +23,25 @@ struct SearchView: View {
                 LibrarySearchField(text: $query, prompt: "Songs, albums, artists", reveal: 1, focus: $searchFocused)
                     .padding(.horizontal, Theme.margin)
                     .padding(.bottom, Theme.gapSmall)
-                ZStack {
-                    List {
-                        ForEach(hits) { hit in
-                            row(for: hit)
-                        }
-                    }
-                    .listStyle(.plain)
-                    .scrollContentBackground(.hidden)
-                    .scrollDismissesKeyboard(.immediately)
-                    .environment(\.defaultMinListRowHeight, 0)
+                List {
                     if hits.isEmpty {
                         EmptyState(
                             icon: "search",
                             title: query.isEmpty ? "Search your library" : "No results",
                             message: query.isEmpty ? nil : "Nothing matches \"\(query)\"."
                         )
+                        .frame(height: 420)
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
+                    }
+                    ForEach(hits) { hit in
+                        row(for: hit)
                     }
                 }
+                .listStyle(.plain)
+                .scrollContentBackground(.hidden)
+                .scrollDismissesKeyboard(.immediately)
+                .environment(\.defaultMinListRowHeight, 0)
             }
             .padding(.top, TitleMetrics.safeTop)
             .ignoresSafeArea(.container, edges: .top)

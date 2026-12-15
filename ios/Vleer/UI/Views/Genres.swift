@@ -4,6 +4,7 @@ import VleerKit
 struct GenresView: View {
     @Environment(Engine.self) private var engine
     @State private var genres: [GenreInfo] = []
+    @State private var loaded = false
     @State private var shown: [GenreInfo] = []
     @State private var ranks: [String: Int] = [:]
     @State private var order = SortOrder.stored("genres")
@@ -20,7 +21,10 @@ struct GenresView: View {
             query: $query,
             prompt: "Search genres",
             letters: order.letters(visible),
-            descending: !order.ascending
+            descending: !order.ascending,
+            placeholder: loaded && genres.isEmpty
+                ? AnyView(EmptyState(icon: "genres", title: "No genres yet", message: "Add a music folder or a server in Settings."))
+                : nil
         ) {
             RootTitle(title: "Genres")
                 .padding(.horizontal, Theme.margin)
@@ -57,6 +61,7 @@ struct GenresView: View {
         .task(id: engine.libraryRefresh) {
             let core = engine.core
             genres = (try? await Task.detached { try core.genres(query: "") }.value) ?? []
+            loaded = true
             ranks = await engine.addedRanks()
         }
     }

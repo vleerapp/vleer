@@ -22,7 +22,10 @@ struct PlaylistsView: View {
                 query: $query,
                 prompt: "Search playlists",
                 letters: order.letters(visible),
-                descending: !order.ascending
+                descending: !order.ascending,
+                placeholder: loaded && playlists.isEmpty
+                    ? AnyView(EmptyState(icon: "playlist", title: "No playlists yet", message: "Create one with the plus button."))
+                    : nil
             ) {
                 RootTitle(title: "Playlists") {
                     RootBar(tab: .playlists) {
@@ -52,17 +55,6 @@ struct PlaylistsView: View {
                     }
                     .padding(.horizontal, Theme.margin)
                     .padding(.top, Theme.gapSmall)
-                }
-            }
-            .overlay {
-                if loaded && playlists.isEmpty {
-                    EmptyState(
-                        icon: "playlist",
-                        title: "No playlists yet",
-                        message: "Create one with the plus button."
-                    )
-                    .ignoresSafeArea()
-                    .allowsHitTesting(false)
                 }
             }
             .screenBackground()

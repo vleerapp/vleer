@@ -4,6 +4,7 @@ import VleerKit
 struct AlbumsView: View {
     @Environment(Engine.self) private var engine
     @State private var albums: [AlbumInfo] = []
+    @State private var loaded = false
     @State private var shown: [AlbumInfo] = []
     @State private var ranks: [String: Int] = [:]
     @State private var order = SortOrder.stored("albums")
@@ -22,7 +23,10 @@ struct AlbumsView: View {
             query: $query,
             prompt: "Search albums",
             letters: order.letters(visible),
-            descending: !order.ascending
+            descending: !order.ascending,
+            placeholder: loaded && albums.isEmpty
+                ? AnyView(EmptyState(icon: "album", title: "No albums yet", message: "Add a music folder or a server in Settings."))
+                : nil
         ) {
             RootTitle(title: "Albums")
                 .padding(.horizontal, Theme.margin)
@@ -58,6 +62,7 @@ struct AlbumsView: View {
         .task(id: engine.libraryRefresh) {
             let core = engine.core
             albums = (try? await Task.detached { try core.albums(query: "", offset: 0, limit: 20000) }.value) ?? []
+            loaded = true
             ranks = await engine.addedRanks()
         }
     }

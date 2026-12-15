@@ -57,6 +57,14 @@ struct LibraryView: View {
                         }
                     }
 
+                    if empty {
+                        EmptyState(
+                            icon: "library",
+                            title: "Nothing here yet",
+                            message: "Add a music folder or a server in Settings."
+                        )
+                    }
+
                     if !recent.isEmpty {
                         VStack(alignment: .leading, spacing: Theme.gap) {
                             SectionTitle(title: "Recently Added")
@@ -69,19 +77,9 @@ struct LibraryView: View {
                     }
                 }
                 .padding(.horizontal, Theme.margin)
-                .padding(.top, Theme.gapSmall)
+                .fillsViewport(empty)
             }
-            .overlay {
-                if empty {
-                    EmptyState(
-                        icon: "library",
-                        title: "Nothing here yet",
-                        message: "Add a music folder or a server in Settings."
-                    )
-                    .ignoresSafeArea()
-                    .allowsHitTesting(false)
-                }
-            }
+            .scrollIndicators(empty ? .hidden : .automatic)
             .screenBackground()
             .tabRoot("Library", tab: .library)
             .appMenu()

@@ -24,16 +24,17 @@ struct SongsView: View {
             query: $query,
             prompt: "Search songs",
             letters: order.letters(rows),
-            descending: !order.ascending
+            descending: !order.ascending,
+            placeholder: songs.isEmpty
+                ? AnyView(EmptyState(icon: "songs", title: "No songs yet", message: "Add a server in Settings."))
+                : nil
         ) {
             RootTitle(title: "Songs")
                 .padding(.horizontal, Theme.margin)
                 .padding(.vertical, Theme.gapSmall)
         } content: {
 
-            if songs.isEmpty {
-                EmptyState(icon: "songs", title: "No songs yet", message: "Add a server in Settings.")
-            } else {
+            if !songs.isEmpty {
                 LibraryPlayShuffleBar(
                     onPlay: { engine.play(rows, startingAt: 0) },
                     onShuffle: { engine.shuffle(rows) }

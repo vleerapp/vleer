@@ -60,6 +60,17 @@ extension View {
     }
 }
 
+extension View {
+    @ViewBuilder
+    func fillsViewport(_ fill: Bool) -> some View {
+        if fill {
+            containerRelativeFrame(.vertical, alignment: .top)
+        } else {
+            self
+        }
+    }
+}
+
 struct RootBar<Content: View>: View {
     @Environment(Engine.self) private var engine
     let tab: AppTab

@@ -25,7 +25,6 @@ struct HomeView: View {
                             title: "Nothing here yet",
                             message: "Add a music folder or a server in Settings."
                         )
-                        .frame(height: 420)
                     }
                     if !played.isEmpty {
                         shelf("Recently Played", played)
@@ -34,8 +33,9 @@ struct HomeView: View {
                         shelf("Recently Added", added)
                     }
                 }
-                .padding(.top, Theme.gapSmall)
+                .fillsViewport(played.isEmpty && added.isEmpty)
             }
+            .scrollIndicators(played.isEmpty && added.isEmpty ? .hidden : .automatic)
             .screenBackground()
             .tabRoot("Home", tab: .home)
             .appMenu()

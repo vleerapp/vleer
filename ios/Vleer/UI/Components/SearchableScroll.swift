@@ -72,17 +72,18 @@ struct SearchableScroll<Header: View, Content: View>: View {
     let prompt: String
     var letters: [LetterEntry] = []
     var descending = false
+    var placeholder: AnyView?
     @ViewBuilder let header: () -> Header
     @ViewBuilder let content: () -> Content
 
     @State private var position = ScrollPosition()
-    @State private var offset: CGFloat = 64
+    @State private var offset = TitleMetrics.searchSlot
     @State private var insetTop: CGFloat = 0
     @State private var headerHeight: CGFloat = 0
     @State private var containerHeight: CGFloat = 0
     @State private var contentHeight: CGFloat = 0
     @State private var didStart = false
-    private let slot: CGFloat = 64
+    private let slot = TitleMetrics.searchSlot
 
     private func start() {
         guard !didStart, headerHeight > 0, containerHeight > 0, contentHeight >= containerHeight + slot - 1 else { return }
@@ -103,22 +104,31 @@ struct SearchableScroll<Header: View, Content: View>: View {
         let reveal = 1 - s / slot
         return ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(spacing: 0) {
-                    LibrarySearchField(text: $query, prompt: prompt, reveal: reveal)
-                        .padding(.horizontal, Theme.margin)
-                        .frame(height: slot)
-                        .offset(y: headerHeight + s / 2 + min(0, offset - 0) * 0)
-                        .zIndex(1)
-                    header()
-                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { headerHeight = $0 }
-                        .offset(y: max(-slot, min(0, offset - slot)))
-                    content()
+                if let placeholder {
+                    VStack(spacing: 0) {
+                        header()
+                        placeholder
+                            .frame(maxHeight: .infinity)
+                    }
+                    .fillsViewport(true)
+                } else {
+                    LazyVStack(spacing: 0) {
+                        LibrarySearchField(text: $query, prompt: prompt, reveal: reveal)
+                            .padding(.horizontal, Theme.margin)
+                            .frame(height: slot)
+                            .offset(y: headerHeight + s / 2 + min(0, offset - 0) * 0)
+                            .zIndex(1)
+                        header()
+                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { headerHeight = $0 }
+                            .offset(y: max(-slot, min(0, offset - slot)))
+                        content()
+                    }
+                    .frame(minHeight: containerHeight + slot + headerHeight, alignment: .top)
                 }
-                .frame(minHeight: containerHeight + slot + headerHeight, alignment: .top)
             }
             .scrollPosition($position)
-            .scrollIndicators(letters.isEmpty || !query.isEmpty ? .automatic : .hidden)
-            .scrollEdgeEffectHidden(offset <= slot + 1, for: .top)
+            .scrollIndicators(placeholder != nil || (!letters.isEmpty && query.isEmpty) ? .hidden : .automatic)
+            .modifier(EdgeFade(rest: slot))
             .scrollTargetBehavior(SearchSnap(height: slot, inset: 0))
             .overlay(alignment: .trailing) {
                 if !letters.isEmpty && query.isEmpty {
