@@ -26,7 +26,13 @@ struct ArtistsView: View {
                 .padding(.horizontal, Theme.margin)
                 .padding(.vertical, Theme.gapSmall)
         } content: {
-
+            LibraryPlayShuffleBar(
+                onPlay: { engine.playLibrary(shuffled: false) },
+                onShuffle: { engine.playLibrary(shuffled: true) }
+            )
+            .padding(.horizontal, Theme.margin)
+            .padding(.top, Theme.gapSmall)
+            .padding(.bottom, Theme.gap)
             ForEach(Array(order.groups(visible).enumerated()), id: \.offset) { section, group in
                 if let letter = group.letter {
                     LetterHeader(letter: letter, top: section == 0 ? Theme.gapSmall : Theme.margin + 4)
