@@ -4,6 +4,8 @@ plugins {
 }
 
 val keystore: String? = System.getenv("ANDROID_KEYSTORE_PATH")
+val workspaceVersion: String = rootProject.projectDir.parentFile.resolve("Cargo.toml").readLines()
+    .firstNotNullOf { Regex("""^version = "(.*)"$""").find(it)?.groupValues?.get(1) }
 val nightly = providers.gradleProperty("vleer.channel").orNull == "nightly"
 
 android {
@@ -19,7 +21,7 @@ android {
         minSdk = 28
         targetSdk = 37
         versionCode = providers.gradleProperty("vleer.versionCode").orNull?.toInt() ?: 1
-        versionName = providers.gradleProperty("vleer.versionName").orNull ?: "0.3.0"
+        versionName = providers.gradleProperty("vleer.versionName").orNull ?: workspaceVersion
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
     }
 
