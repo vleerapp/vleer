@@ -169,7 +169,7 @@ fn decode_bytes(
 }
 
 fn image_err(e: ImageError) -> ImageCacheError {
-    ImageCacheError::Image(Arc::new(e))
+    ImageCacheError::Other(Arc::new(anyhow::Error::new(e)))
 }
 
 fn parse_image_request(path: &str) -> Option<(ImageRequest, Option<u32>)> {

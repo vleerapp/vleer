@@ -398,11 +398,11 @@ impl Render for MainWindow {
         *text_styles = TextStyleRefinement {
             color: Some(Hsla::from(variables.text)),
             font_family: Some(SharedString::new("Feature Mono")),
-            font_features: Some(FontFeatures(std::sync::Arc::new(vec![
-                ("liga".into(), 0),
-                ("calt".into(), 0),
-                ("clig".into(), 0),
-            ]))),
+            font_features: Some(FontFeatures::new([
+                (FontFeatureTag::expect_valid(*b"liga"), 0),
+                (FontFeatureTag::CALT, 0),
+                (FontFeatureTag::expect_valid(*b"clig"), 0),
+            ])),
             font_size: Some(AbsoluteLength::Pixels(px(14.0))),
             line_height: Some(DefiniteLength::Absolute(AbsoluteLength::Pixels(px(14.0)))),
             ..Default::default()
