@@ -428,7 +428,7 @@ jobs:
 
       - name: Generate Xcode project
         working-directory: ios
-        run: xcodegen generate
+        run: scripts/generate.sh
 
       - name: Build app without signing
         run: |
