@@ -310,8 +310,18 @@ impl Database {
             .prepare_cached(
                 "UPDATE songs SET
                     omm_id = ?2,
-                    track_number = COALESCE(?3, track_number),
-                    date = COALESCE(?4, date),
+                    track_number = CASE
+                        WHEN NULLIF(track_number, 0) IS NOT NULL THEN track_number
+                        WHEN ?3 IS NULL THEN track_number
+                        WHEN EXISTS (
+                            SELECT 1 FROM songs o
+                            WHERE o.album_id = songs.album_id AND o.id <> songs.id
+                              AND o.track_number = ?3
+                              AND COALESCE(o.disc_number, 1) = COALESCE(songs.disc_number, 1)
+                        ) THEN track_number
+                        ELSE ?3
+                    END,
+                    date = COALESCE(NULLIF(date, ''), ?4),
                     isrc = COALESCE(?5, isrc)
                  WHERE id = ?1",
             )?

@@ -299,7 +299,54 @@ fn normalize(value: &str) -> String {
         .collect()
 }
 
-fn similar(a: &str, b: &str) -> bool {
+const DECORATIONS: [&str; 16] = [
+    "deluxe",
+    "edition",
+    "remaster",
+    "remastered",
+    "soundtrack",
+    "motion",
+    "picture",
+    "feat",
+    "ft",
+    "featuring",
+    "single",
+    "ep",
+    "bonus",
+    "expanded",
+    "anniversary",
+    "from",
+];
+
+fn is_decoration(text: &str) -> bool {
+    text.split(|c: char| !c.is_alphanumeric())
+        .any(|token| DECORATIONS.contains(&token.to_lowercase().as_str()))
+}
+
+fn strip_decorations(title: &str) -> &str {
+    let mut rest = title.trim();
+    loop {
+        let cut = match rest.chars().last() {
+            Some(close @ (')' | ']')) => {
+                let open = if close == ')' { '(' } else { '[' };
+                rest.rfind(open)
+                    .filter(|&i| i > 0 && is_decoration(&rest[i + 1..rest.len() - 1]))
+            }
+            _ => [" - ", " \u{2013} ", " \u{2014} "]
+                .iter()
+                .filter_map(|dash| rest.rfind(dash).map(|i| (i, dash.len())))
+                .max_by_key(|(i, _)| *i)
+                .filter(|(i, len)| is_decoration(&rest[i + len..]))
+                .map(|(i, _)| i),
+        };
+        match cut {
+            Some(i) => rest = rest[..i].trim_end(),
+            None => return rest,
+        }
+    }
+}
+
+fn same_title(a: &str, b: &str) -> bool {
     let (na, nb) = (normalize(a), normalize(b));
     if na.is_empty() || nb.is_empty() {
         return false;
@@ -307,24 +354,24 @@ fn similar(a: &str, b: &str) -> bool {
     if na == nb {
         return true;
     }
-    let (short, long) = if na.len() <= nb.len() {
-        (&na, &nb)
-    } else {
-        (&nb, &na)
-    };
-    if short.len() >= 5 && long.contains(short.as_str()) {
-        return true;
-    }
-    let tokens = |s: &str| -> HashSet<String> {
-        s.split(|c: char| !c.is_alphanumeric())
-            .filter(|t| !t.is_empty())
-            .map(str::to_lowercase)
-            .collect()
-    };
-    let (ta, tb) = (tokens(a), tokens(b));
-    let inter = ta.intersection(&tb).count() as f64;
-    let union = ta.union(&tb).count() as f64;
-    union > 0.0 && inter / union >= 0.75
+    let (ca, cb) = (
+        normalize(strip_decorations(a)),
+        normalize(strip_decorations(b)),
+    );
+    !ca.is_empty() && ca == cb
+}
+
+fn credits(value: &str) -> Vec<String> {
+    std::iter::once(value)
+        .chain(value.split([',', ';', '&', '/']))
+        .map(normalize)
+        .filter(|name| !name.is_empty())
+        .collect()
+}
+
+fn same_artist(a: &str, b: &str) -> bool {
+    let theirs = credits(b);
+    credits(a).iter().any(|name| theirs.contains(name))
 }
 
 fn valid_id(id: &str) -> bool {
@@ -480,13 +527,13 @@ fn identify_album_scoped(
             album_id: None,
         };
         let found = identify_album(album, scope, cancel)?
-            .filter(|matched| similar(&matched.attributes.name, &album.title));
+            .filter(|matched| same_title(&matched.attributes.name, &album.title));
         if found.is_some() {
             return Ok(found);
         }
     }
     Ok(identify_album(album, Scope::default(), cancel)?
-        .filter(|matched| similar(&matched.attributes.name, &album.title)))
+        .filter(|matched| same_title(&matched.attributes.name, &album.title)))
 }
 
 fn identify_artist(name: &str, cancel: &AtomicBool) -> Result<Option<ArtistResource>> {
@@ -550,7 +597,7 @@ fn albums_by_upc(
 const MAX_DURATION_GAP_MS: i64 = 10_000;
 
 fn accepts_song(candidate: &SongResource, song: &SongLookup) -> bool {
-    if !similar(&candidate.attributes.name, &song.title) {
+    if !same_title(&candidate.attributes.name, &song.title) {
         return false;
     }
     match candidate.attributes.duration_ms {
@@ -606,7 +653,7 @@ fn pick_album(candidates: Vec<AlbumResource>, album: &AlbumLookup) -> Option<Alb
     let title = album.title.trim().to_lowercase();
     candidates
         .into_iter()
-        .filter(|candidate| similar(&candidate.attributes.name, &album.title))
+        .filter(|candidate| same_title(&candidate.attributes.name, &album.title))
         .min_by_key(|candidate| candidate.attributes.name.to_lowercase() != title)
 }
 
@@ -616,16 +663,22 @@ fn related_album<'a>(
     known_album: Option<&str>,
 ) -> Option<&'a AlbumResource> {
     let albums = &song.relationships.as_ref()?.albums.as_ref()?.data;
+    let local = local_album.map(str::trim).filter(|a| !a.is_empty());
     known_album
         .and_then(|id| albums.iter().find(|album| album.id == id))
         .or_else(|| {
-            local_album.map(str::to_lowercase).and_then(|local| {
+            local.and_then(|local| {
                 albums
                     .iter()
-                    .find(|album| album.attributes.name.to_lowercase() == local)
+                    .find(|album| album.attributes.name.eq_ignore_ascii_case(local))
+                    .or_else(|| {
+                        albums
+                            .iter()
+                            .find(|album| same_title(&album.attributes.name, local))
+                    })
             })
         })
-        .or_else(|| (albums.len() == 1).then(|| &albums[0]))
+        .or_else(|| (local.is_none() && albums.len() == 1).then(|| &albums[0]))
 }
 
 fn sized_artwork_url(artwork_url: &str) -> String {
@@ -1085,7 +1138,7 @@ async fn resolve_artist_metadata(pass: &Pass, artist_id: Cuid, name: String) -> 
 
     let identified = blocking(move || {
         identify_artist(&trimmed, &cancel)
-            .map(|found| found.filter(|artist| similar(&artist.attributes.name, &trimmed)))
+            .map(|found| found.filter(|artist| same_artist(&artist.attributes.name, &trimmed)))
     })
     .await
     .map_err(|_| anyhow!("artist lookup cancelled"))??;
@@ -1180,6 +1233,18 @@ async fn resolve_song_metadata(
     };
 
     let related = related_album(&matched, local_album.as_deref(), scoped_album.as_deref());
+    let local_name = local_album
+        .as_deref()
+        .map(str::trim)
+        .filter(|a| !a.is_empty());
+    let off_album = related.is_none()
+        && local_name.is_some_and(|local| {
+            !matched
+                .attributes
+                .album_name
+                .as_deref()
+                .is_some_and(|name| same_title(name, local))
+        });
     let upc = related
         .and_then(|album| album.attributes.upc.as_deref())
         .and_then(normalize_upc);
@@ -1219,8 +1284,8 @@ async fn resolve_song_metadata(
             &song_id,
             &SongBackfill {
                 omm_id: &omm_id,
-                track_number: attributes.track_number,
-                year,
+                track_number: attributes.track_number.filter(|_| !off_album),
+                year: year.filter(|_| !off_album),
                 genres: &genres,
                 image: stored_image(&song_image),
                 isrc: isrc.as_deref(),
@@ -1492,6 +1557,53 @@ mod tests {
     use super::*;
 
     #[test]
+    fn titles_match_exactly_apart_from_edition_decoration() {
+        let ost = "Dune: Part Three (Original Motion Picture Soundtrack)";
+        assert!(!same_title(
+            "Dune: Part Two (Original Motion Picture Soundtrack)",
+            ost
+        ));
+        assert!(!same_title(
+            "Desert Chant (from \"Dune: Part Three\") - Single",
+            ost
+        ));
+        assert!(!same_title("Vol. 1", "Vol. 2"));
+        assert!(!same_title("Song - Part 2", "Song"));
+        assert!(same_title("Dune: Part Three", ost));
+        assert!(same_title("Album", "Album (Deluxe Edition)"));
+        assert!(same_title(
+            "Desert Chant (from \"Dune: Part Three\") - Single",
+            "Desert Chant"
+        ));
+    }
+
+    #[test]
+    fn artists_match_on_any_credit() {
+        assert!(same_artist("Hans Zimmer", "Timothée Chalamet, Hans Zimmer"));
+        assert!(!same_artist("Hans Zimmer", "Hans Zimmerman"));
+    }
+
+    #[test]
+    fn single_release_is_not_taken_for_a_different_local_album() {
+        let body = r#"{"data":[{"id":"omm:song:1","type":"song",
+            "attributes":{"name":"Desert Chant","albumName":"Desert Chant - Single","artistNames":["Hans Zimmer"]},
+            "relationships":{"albums":{"data":[{"id":"omm:album:9","type":"album",
+                "attributes":{"name":"Desert Chant - Single","trackCount":1}}]}}}]}"#;
+        let many: Many = serde_json::from_str(body).unwrap();
+        let song = many.data[0].clone().into_song().unwrap();
+        assert!(
+            related_album(
+                &song,
+                Some("Dune: Part Three (Original Motion Picture Soundtrack)"),
+                None
+            )
+            .is_none()
+        );
+        assert!(related_album(&song, None, None).is_some());
+        assert!(related_album(&song, Some("Desert Chant - Single"), None).is_some());
+    }
+
+    #[test]
     fn parses_a_song_with_nested_albums() {
         let body = r#"{"data":[{"id":"omm:song:1234567890","type":"song",
             "attributes":{"name":"Song","albumName":"Album","artistNames":["Artist"],"isrc":"USRC17607839",
@@ -1633,8 +1745,8 @@ mod tests {
         );
         assert!(known_id(&Some(String::new()), "album").is_none());
         assert_eq!(bare_id("omm:artist:1005712044"), "1005712044");
-        assert!(similar("Hello (Remastered)", "hello remastered"));
-        assert!(!similar("Hello", "Goodbye"));
+        assert!(same_title("Hello (Remastered)", "hello remastered"));
+        assert!(!same_title("Hello", "Goodbye"));
     }
 
     #[test]
