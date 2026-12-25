@@ -129,7 +129,11 @@ impl HomeView {
         }
         cx.stop_propagation();
 
-        let dy: f32 = event.delta.pixel_delta(window.line_height()).y.into();
+        let dy: f32 = event
+            .delta
+            .pixel_delta(window.line_height(), window.viewport_size())
+            .y
+            .into();
         let direction = if event.delta.precise() {
             self.wheel_accum += dy;
             if self.wheel_accum <= -WHEEL_PAGE_PIXELS {

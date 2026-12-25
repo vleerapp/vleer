@@ -226,7 +226,9 @@ pub fn modifier_wheel_horizontal(
         }
         cx.stop_propagation();
 
-        let delta = event.delta.pixel_delta(window.line_height());
+        let delta = event
+            .delta
+            .pixel_delta(window.line_height(), window.viewport_size());
         let offset = scroll.offset();
         scroll.set_offset(clamp_offset(
             point(offset.x + delta.x + delta.y, offset.y),
