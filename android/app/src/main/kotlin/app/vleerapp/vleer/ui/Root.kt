@@ -18,7 +18,11 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.tappableElement
+import androidx.compose.foundation.layout.windowInsetsBottomHeight
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
@@ -180,7 +184,10 @@ fun Root() {
                 page("missing/{folder}") { Missing(it.text("folder")) }
             }
             Box(Modifier.align(Alignment.BottomCenter)) {
-                Box(Modifier.matchParentSize().background(bottomFade()))
+                Column(Modifier.matchParentSize()) {
+                    Box(Modifier.fillMaxWidth().weight(1f).background(bottomFade()))
+                    Box(Modifier.fillMaxWidth().windowInsetsBottomHeight(WindowInsets.tappableElement).background(Vleer.background))
+                }
                 Column(Modifier.onSizeChanged { chrome = it.height }) {
                     MiniPlayer(
                         Modifier.graphicsLayer { alpha = if (sheet.value) 0f else 1f },
