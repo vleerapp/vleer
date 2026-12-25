@@ -29,11 +29,9 @@ A fast, native, open-source music player that keeps your music library clean.
 
 ## Roadmap
 
-Not final, and nothing here is shipped yet.
-
 - [x] OpenSubsonic
-- [ ] Soulseek integration
 - [ ] Apple Music integration
+- [ ] Soulseek integration
 - [ ] Recommendations based on your listening habits
 
 ## Installation
