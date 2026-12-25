@@ -1,5 +1,5 @@
 use super::{Database, collect_mapped};
-use crate::data::models::{AlbumListItem, Artist, ArtistListItem, Cuid};
+use crate::models::{AlbumListItem, Artist, ArtistListItem, Cuid};
 use anyhow::Result;
 use rusqlite::{OptionalExtension, ToSql, params};
 use std::collections::HashMap;
@@ -152,9 +152,9 @@ pub(super) fn fetch_artists_by_ids(
 #[cfg(test)]
 mod tests {
 
-    use crate::data::db::test_util::*;
-    use crate::data::db::{ArtistMetadata, BatchTrack, ScanCache};
-    use crate::data::models::Cuid;
+    use crate::db::test_util::*;
+    use crate::db::{ArtistMetadata, BatchTrack, ScanCache};
+    use crate::models::Cuid;
     use rusqlite::params;
 
     #[test]

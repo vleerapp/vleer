@@ -1,8 +1,6 @@
+pub use vleer_audio::{equalizer, gain, read_ahead, visualizer};
+
 pub mod controls;
 pub mod decoded;
-pub mod equalizer;
-pub mod gain;
 pub mod playback;
 pub mod queue;
-pub mod read_ahead;
-pub mod visualizer;

@@ -2,7 +2,7 @@ use super::SONG_PATH_COLUMN;
 use super::scan::ARTIST_MERGE_SQL;
 use super::songs::existing_local_path;
 use super::{Database, placeholders};
-use crate::data::models::Cuid;
+use crate::models::Cuid;
 use anyhow::Result;
 use rusqlite::{OptionalExtension, params, params_from_iter};
 
@@ -588,8 +588,8 @@ pub(super) fn insert_artist_alias(
 #[cfg(test)]
 mod tests {
 
-    use crate::data::db::test_util::*;
-    use crate::data::db::{ArtistMetadata, BatchTrack, ScanCache, SongBackfill};
+    use crate::db::test_util::*;
+    use crate::db::{ArtistMetadata, BatchTrack, ScanCache, SongBackfill};
 
     use rusqlite::params;
 

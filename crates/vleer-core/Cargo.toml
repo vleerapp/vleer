@@ -10,9 +10,11 @@ license.workspace = true
 
 [features]
 default = []
-gpui = ["dep:gpui"]
+gpui = ["dep:gpui", "vleer-db/gpui"]
 
 [dependencies]
+vleer-audio = { path = "../vleer-audio" }
+vleer-db = { path = "../vleer-db" }
 gpui = { workspace = true, optional = true }
 anyhow = { workspace = true }
 dirs = { workspace = true }

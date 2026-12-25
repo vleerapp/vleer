@@ -1,5 +1,5 @@
 use super::Database;
-use crate::data::{
+use crate::{
     models::{Cuid, SearchResultRow},
     search::{
         AlbumSearchEntry, ArtistSearchEntry, PlaylistSearchEntry, SearchIndex, SongSearchEntry,

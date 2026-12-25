@@ -1,6 +1,6 @@
 use super::scan::{artist_id_cached, genre_id_cached, merge_songs, upsert_album_cached};
 use super::{Database, ScanCache};
-use crate::data::models::{
+use crate::models::{
     Cuid, Origin, PendingDownload, RemoteChoice, RemoteSong, ScrobbleRoute, Server, ServerEntry,
     ServerRemoval, SourceState, SyncStats,
 };
@@ -2034,9 +2034,9 @@ impl Database {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::data::db::BatchTrack;
-    use crate::data::db::test_util::*;
-    use crate::data::models::{EventType, Song};
+    use crate::db::BatchTrack;
+    use crate::db::test_util::*;
+    use crate::models::{EventType, Song};
 
     fn remote(id: &str, title: &str, artist: &str, album: &str) -> RemoteSong {
         RemoteSong {

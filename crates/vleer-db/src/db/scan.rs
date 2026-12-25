@@ -1,5 +1,5 @@
 use super::Database;
-use crate::data::{
+use crate::{
     ids::fold_key,
     models::{AudioFormat, Cuid},
 };
@@ -857,9 +857,9 @@ pub(super) fn apply_majority_spellings(
 #[cfg(test)]
 mod tests {
 
-    use crate::data::db::test_util::*;
-    use crate::data::db::{BatchTrack, ScanCache};
-    use crate::data::models::{AudioFormat, Cuid, EventType, Song};
+    use crate::db::test_util::*;
+    use crate::db::{BatchTrack, ScanCache};
+    use crate::models::{AudioFormat, Cuid, EventType, Song};
 
     #[test]
     fn differently_cased_names_merge_into_the_majority_spelling() {

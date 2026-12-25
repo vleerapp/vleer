@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use parking_lot::RwLock;
 
-use crate::data::config::EqualizerSettings;
+use serde::{Deserialize, Serialize, Serializer};
 
 pub const Q_DEFAULT: f32 = 1.461;
 pub const Q_MIN: f32 = 0.2;
@@ -22,6 +22,38 @@ pub struct Band {
     pub fc: f32,
     pub q: f32,
     pub gain_db: f32,
+}
+
+fn round_hundredths(value: f32) -> f64 {
+    let rounded = (value * 100.0).round() / 100.0 + 0.0;
+    format!("{rounded}").parse().unwrap_or(f64::from(value))
+}
+
+fn serialize_rounded<S: Serializer>(values: &[f32], serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.collect_seq(values.iter().map(|v| round_hundredths(*v)))
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EqualizerSettings {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub frequencies: Vec<i32>,
+    #[serde(default, serialize_with = "serialize_rounded")]
+    pub gains: Vec<f32>,
+    #[serde(default)]
+    pub q_values: Vec<f32>,
+}
+
+impl Default for EqualizerSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            frequencies: vec![32, 64, 125, 250, 500, 1000, 2000, 4000, 8000, 16000],
+            gains: vec![0.0; 10],
+            q_values: vec![Q_DEFAULT; 10],
+        }
+    }
 }
 
 #[derive(Clone, Copy)]

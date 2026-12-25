@@ -1,5 +1,5 @@
 use super::{Database, SONG_PATH_COLUMN, collect_mapped};
-use crate::data::models::{Cuid, LibraryFile, Song, SongListItem, SongSort, StoredLyrics};
+use crate::models::{Cuid, LibraryFile, Song, SongListItem, SongSort, StoredLyrics};
 use anyhow::Result;
 use rusqlite::{OptionalExtension, ToSql, params};
 use std::collections::{HashMap, HashSet};
@@ -21,7 +21,6 @@ impl Database {
         Ok(row)
     }
 
-    #[cfg(test)]
     pub fn get_song_by_path(&self, file_path: &str) -> Result<Option<Song>> {
         let conn = self.conn.lock();
         let mut stmt = conn.prepare_cached(&format!(
@@ -525,9 +524,9 @@ pub(super) fn song_order(sort: SongSort, ascending: bool) -> &'static str {
 #[cfg(test)]
 mod tests {
 
-    use crate::data::db::test_util::*;
-    use crate::data::db::{BatchTrack, ScanCache};
-    use crate::data::models::{Cuid, SongSort};
+    use crate::db::test_util::*;
+    use crate::db::{BatchTrack, ScanCache};
+    use crate::models::{Cuid, SongSort};
 
     #[test]
     fn default_song_order_breaks_same_second_ties_by_insertion_order() {

@@ -1,11 +1,12 @@
 use crate::data::models::ServerEntry;
+pub use crate::media::equalizer::EqualizerSettings;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use serde::{Deserialize, Serialize, Serializer};
+use serde::{Deserialize, Serialize};
 use tracing::{debug, info, warn};
 
 type SaveJob = (PathBuf, String);
@@ -30,38 +31,6 @@ fn save_worker() -> &'static std::sync::mpsc::Sender<SaveJob> {
             .expect("failed to spawn config save thread");
         tx
     })
-}
-
-fn round_hundredths(value: f32) -> f64 {
-    let rounded = (value * 100.0).round() / 100.0 + 0.0;
-    format!("{rounded}").parse().unwrap_or(f64::from(value))
-}
-
-fn serialize_rounded<S: Serializer>(values: &[f32], serializer: S) -> Result<S::Ok, S::Error> {
-    serializer.collect_seq(values.iter().map(|v| round_hundredths(*v)))
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct EqualizerSettings {
-    #[serde(default)]
-    pub enabled: bool,
-    #[serde(default)]
-    pub frequencies: Vec<i32>,
-    #[serde(default, serialize_with = "serialize_rounded")]
-    pub gains: Vec<f32>,
-    #[serde(default)]
-    pub q_values: Vec<f32>,
-}
-
-impl Default for EqualizerSettings {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            frequencies: vec![32, 64, 125, 250, 500, 1000, 2000, 4000, 8000, 16000],
-            gains: vec![0.0; 10],
-            q_values: vec![crate::media::equalizer::Q_DEFAULT; 10],
-        }
-    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

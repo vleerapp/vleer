@@ -1,5 +1,5 @@
 use super::{Database, collect_mapped};
-use crate::data::models::{
+use crate::models::{
     Cuid, Event, EventType, LibraryEntry, PinnedItem, RecentItem, RecentItemRow, Toggleable,
 };
 use anyhow::Result;
@@ -224,9 +224,9 @@ impl Database {
 #[cfg(test)]
 mod tests {
 
-    use crate::data::db::test_util::*;
-    use crate::data::db::{BatchTrack, ScanCache};
-    use crate::data::models::RecentItem;
+    use crate::db::test_util::*;
+    use crate::db::{BatchTrack, ScanCache};
+    use crate::models::RecentItem;
 
     #[test]
     fn recently_added_albums_come_first_by_default() {
@@ -334,7 +334,7 @@ mod tests {
         )
         .unwrap();
         let song = song_id_for(&db, "/music/1.flac");
-        db.insert_event(crate::data::models::EventType::Play, &song, None, None, 0.0)
+        db.insert_event(crate::models::EventType::Play, &song, None, None, 0.0)
             .unwrap();
         db.conn.lock().execute("DELETE FROM songs", []).unwrap();
 

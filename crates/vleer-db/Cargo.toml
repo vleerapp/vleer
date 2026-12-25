@@ -1,0 +1,28 @@
+[package]
+name = "vleer-db"
+description = "Database, models and search for Vleer."
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+homepage.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[features]
+default = []
+gpui = ["dep:gpui"]
+
+[dependencies]
+gpui = { workspace = true, optional = true }
+anyhow = { workspace = true }
+tracing = { workspace = true }
+rusqlite = { workspace = true }
+parking_lot = { workspace = true }
+serde = { workspace = true }
+cuid2 = { workspace = true }
+rust-embed = { workspace = true }
+xxhash-rust = { workspace = true }
+nucleo-matcher = { workspace = true }
+
+[target.'cfg(any(target_os = "ios", target_os = "android"))'.dependencies]
+rust-embed = { workspace = true, features = ["debug-embed"] }

@@ -1,5 +1,5 @@
 use super::{Database, SONG_PATH_COLUMN, collect_mapped};
-use crate::data::models::{Album, AlbumListItem, Cuid, Song};
+use crate::models::{Album, AlbumListItem, Cuid, Song};
 use anyhow::Result;
 use rusqlite::{OptionalExtension, ToSql, params};
 use std::collections::HashMap;
@@ -150,9 +150,9 @@ pub(super) fn fetch_albums_by_ids(
 #[cfg(test)]
 mod tests {
 
-    use crate::data::db::test_util::*;
-    use crate::data::db::{BatchTrack, ScanCache};
-    use crate::data::models::{Album, Cuid};
+    use crate::db::test_util::*;
+    use crate::db::{BatchTrack, ScanCache};
+    use crate::models::{Album, Cuid};
 
     #[test]
     fn retitling_an_album_drops_the_old_row_and_keeps_its_state() {

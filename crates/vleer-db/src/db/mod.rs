@@ -1,4 +1,4 @@
-use crate::data::search::SearchIndex;
+use crate::search::SearchIndex;
 use anyhow::Result;
 use parking_lot::Mutex;
 use rusqlite::{Connection, TransactionBehavior};
@@ -141,8 +141,8 @@ impl Database {
 
 #[cfg(test)]
 mod test_util {
-    use crate::data::db::{BatchTrack, Database};
-    use crate::data::models::Cuid;
+    use crate::db::{BatchTrack, Database};
+    use crate::models::Cuid;
 
     pub(super) fn temp_db() -> (Database, std::path::PathBuf) {
         let path = std::path::PathBuf::from(format!("/tmp/vleer_bench_{}.db", std::process::id()));
@@ -225,9 +225,9 @@ mod test_util {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::data::db::test_util::*;
-    use crate::data::db::{BatchTrack, ScanCache};
-    use crate::data::models::{Cuid, SongSort};
+    use crate::db::test_util::*;
+    use crate::db::{BatchTrack, ScanCache};
+    use crate::models::{Cuid, SongSort};
 
     use std::time::Instant;
 

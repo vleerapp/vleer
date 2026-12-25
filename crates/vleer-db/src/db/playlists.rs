@@ -1,5 +1,5 @@
 use super::{Database, SONG_PATH_COLUMN, collect_mapped};
-use crate::data::models::{Cuid, Playlist, PlaylistListItem, PlaylistTrack};
+use crate::models::{Cuid, Playlist, PlaylistListItem, PlaylistTrack};
 use anyhow::Result;
 use rusqlite::{OptionalExtension, ToSql, params};
 use std::collections::HashMap;

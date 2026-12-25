@@ -8085,6 +8085,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "vleer-audio"
+version = "0.4.0"
+dependencies = [
+ "parking_lot 0.13.0",
+ "rodio",
+ "serde",
+ "spectrum-analyzer",
+ "tracing",
+ "walkdir 3.1.1",
+ "xxhash-rust",
+]
+
+[[package]]
 name = "vleer-core"
 version = "0.4.0"
 dependencies = [
@@ -8122,7 +8135,25 @@ dependencies = [
  "ureq",
  "url",
  "uuid 1.29.3",
+ "vleer-audio",
+ "vleer-db",
  "walkdir 3.1.1",
+ "xxhash-rust",
+]
+
+[[package]]
+name = "vleer-db"
+version = "0.4.0"
+dependencies = [
+ "anyhow",
+ "cuid2",
+ "gpui",
+ "nucleo-matcher",
+ "parking_lot 0.13.0",
+ "rusqlite",
+ "rust-embed",
+ "serde",
+ "tracing",
  "xxhash-rust",
 ]
 

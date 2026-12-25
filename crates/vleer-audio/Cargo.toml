@@ -1,0 +1,20 @@
+[package]
+name = "vleer-audio"
+description = "Audio processing for Vleer."
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+homepage.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[dependencies]
+tracing = { workspace = true }
+parking_lot = { workspace = true }
+serde = { workspace = true }
+rodio = { workspace = true }
+xxhash-rust = { workspace = true }
+spectrum-analyzer = { workspace = true }
+
+[dev-dependencies]
+walkdir = { workspace = true }

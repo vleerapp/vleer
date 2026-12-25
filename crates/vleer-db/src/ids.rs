@@ -1,4 +1,4 @@
-use crate::data::models::Cuid;
+use crate::models::Cuid;
 use xxhash_rust::xxh3::Xxh3;
 
 const SEPARATOR: [u8; 1] = [0x1f];

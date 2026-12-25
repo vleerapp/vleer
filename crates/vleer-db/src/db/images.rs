@@ -1,6 +1,6 @@
 use super::songs::existing_local_path;
 use super::{Database, SONG_PATH_COLUMN, placeholders};
-use crate::data::models::{Cuid, Image};
+use crate::models::{Cuid, Image};
 use anyhow::Result;
 use rusqlite::{OptionalExtension, params, params_from_iter};
 use std::collections::HashSet;
@@ -323,9 +323,9 @@ impl Database {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::data::db::test_util::*;
-    use crate::data::db::{ArtistMetadata, BatchTrack, ScanCache};
-    use crate::data::models::Cuid;
+    use crate::db::test_util::*;
+    use crate::db::{ArtistMetadata, BatchTrack, ScanCache};
+    use crate::models::Cuid;
 
     #[test]
     fn tag_artist_images_fill_gaps_but_never_replace_canonical_artwork() {

@@ -1,5 +1,5 @@
 use super::{Database, collect_mapped};
-use crate::data::models::{Cuid, GenreListItem};
+use crate::models::{Cuid, GenreListItem};
 use anyhow::Result;
 use rusqlite::{OptionalExtension, params};
 
