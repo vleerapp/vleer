@@ -720,7 +720,7 @@ private fun QueueContent(song: SongInfo, current: Boolean, modifier: Modifier = 
         horizontalArrangement = Arrangement.spacedBy(Vleer.gap),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(Modifier.size(44.dp)) {
+        Box(Modifier.size(Vleer.rowArt)) {
             Cover(song.imageId, Modifier.fillMaxSize())
             if (current) PlayingBars()
         }

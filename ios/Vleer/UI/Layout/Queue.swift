@@ -64,7 +64,7 @@ struct QueuePanel: View {
     private let selection = UISelectionFeedbackGenerator()
     private let buttonsHeight: CGFloat = 44
     private let fade: CGFloat = 16
-    private let rowHeight: CGFloat = 44
+    private let rowHeight: CGFloat = Theme.rowArt
     private let spacing: CGFloat = 8
     private let edge: CGFloat = 16
     private var pitch: CGFloat { rowHeight + spacing }
@@ -387,7 +387,7 @@ struct FloatingQueueRow: View {
 
     var body: some View {
         HStack(spacing: Theme.gap) {
-            CoverView(imageId: floating.song.imageId, size: 44)
+            CoverView(imageId: floating.song.imageId, size: Theme.rowArt)
             VStack(alignment: .leading, spacing: 2) {
                 Text(floating.song.title)
                     .font(Theme.body)
