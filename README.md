@@ -3,14 +3,14 @@
 <img width="128px" src="assets/images/icon-512.png" />
 <h1><b>Vleer</b></h1>
 
-A fast, native, open-source music player that keeps your music library clean.
+A fast, native, open-source music player that keeps your music library clean. Designed by an actual human.
 
 <a href="https://docs.vleer.app">Docs</a> · <a href="https://discord.gg/8qUzCBydmC">Discord</a> · <a href="https://vleer.app/stats">Stats</a>
 
 </div>
 <br>
 
-![hero](https://github.com/user-attachments/assets/e0278231-226e-488a-b8d5-3c0c707a33f7)
+![hero](https://github.com/user-attachments/assets/ee0d8fa2-ec7b-4871-99a9-ff65b8e15da6)
 
 ## Features
 
