@@ -7,7 +7,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::ptr;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use super::api::Api;
 use super::{API, PRESENTATION, Ptr, guarded, lock, sign_in};
@@ -53,6 +53,7 @@ impl Session {
         for name in CACHE_FILES {
             let _ = fs::remove_file(dir.join("mpl_db").join(name));
         }
+        let began = Instant::now();
         let (identity, android_id) = device(DEVICE)?;
         let blank = Str::borrowed(c"");
 
@@ -86,18 +87,25 @@ impl Session {
                 dir,
                 downloads: false,
             };
+            tracing::debug!("apple timing: context ready {:?}", began.elapsed());
             if let Some((user, password)) = account {
                 session.authenticate(user, password)?;
+                tracing::debug!("apple timing: authenticated {:?}", began.elapsed());
             }
             session.lease = session.start_lease()?;
+            tracing::debug!("apple timing: lease {:?}", began.elapsed());
             session.foothill = guarded("FairPlay session", || (api.foothill_shared)())?;
+            tracing::debug!("apple timing: foothill {:?}", began.elapsed());
             session.downloads = session.subscription_downloads();
+            tracing::debug!("apple timing: subscription {:?}", began.elapsed());
             tracing::debug!("apple subscription allows downloads: {}", session.downloads);
 
             if account.is_none() && session.has_tokens() {
                 return Ok(session);
             }
-            match session.fetch_tokens(true) {
+            let fetched = session.fetch_tokens(true);
+            tracing::debug!("apple timing: tokens {:?}", began.elapsed());
+            match fetched {
                 Ok(tokens) => session.store(&tokens)?,
 
                 Err(error) if account.is_none() => match session.authenticate_saved() {
@@ -415,6 +423,8 @@ impl Session {
         body: Option<String>,
     ) -> Result<Vec<u8>, Error> {
         let api = self.api;
+        let began = Instant::now();
+        let _timing = Timing(url.to_owned(), began);
         let mut url = OwnedStr::new(url);
         let mut method = OwnedStr::new(method);
         let headers: Vec<(Str, Str)> = headers
@@ -503,6 +513,14 @@ impl Session {
         .ok()
         .flatten();
         status.is_some_and(|status| unsafe { downloads_allowed(&status) })
+    }
+}
+
+struct Timing(String, Instant);
+
+impl Drop for Timing {
+    fn drop(&mut self) {
+        tracing::debug!("apple timing: {} took {:?}", self.0, self.1.elapsed());
     }
 }
 
