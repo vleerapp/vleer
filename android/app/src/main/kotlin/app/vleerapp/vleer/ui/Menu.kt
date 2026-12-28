@@ -6,43 +6,40 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import app.vleerapp.vleer.R
 import app.vleerapp.vleer.core.Engine
 import app.vleerapp.vleer.core.Store
+import java.io.ByteArrayOutputStream
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import uniffi.vleer_ffi.AlbumInfo
@@ -52,7 +49,6 @@ import uniffi.vleer_ffi.ItemKind
 import uniffi.vleer_ffi.PlaylistInfo
 import uniffi.vleer_ffi.SongInfo
 import uniffi.vleer_ffi.VleerCore
-import java.io.ByteArrayOutputStream
 
 sealed interface Target {
     data class Song(val song: SongInfo, val queueIndex: Int? = null, val playlistId: String? = null) : Target
@@ -69,6 +65,7 @@ sealed interface Prompt {
 }
 
 object Ui {
+    var touch = Offset.Zero
     var menu by mutableStateOf<Target?>(null)
     var prompt by mutableStateOf<Prompt?>(null)
     var cover by mutableStateOf<String?>(null)
@@ -270,91 +267,58 @@ private fun VleerCore.entries(target: Target, navigate: Navigate, pick: () -> Un
     return entries
 }
 
-private class Header(val imageId: String?, val title: String, val subtitle: String, val circular: Boolean = false)
-
-private fun header(target: Target) = when (target) {
-    is Target.Song -> Header(target.song.imageId, target.song.title, target.song.artist)
-    is Target.Album -> Header(target.album.imageId, target.album.title, target.album.artist.orEmpty())
-    is Target.Artist -> Header(target.artist.imageId, target.artist.name, "Artist", true)
-    is Target.Playlist -> Header(target.playlist.imageId, target.playlist.name, "Playlist")
-    is Target.Genre -> Header(target.genre.imageId, target.genre.name, "Genre")
-}
-
 @Composable
-private fun MenuRow(title: String, icon: Int, color: androidx.compose.ui.graphics.Color = Vleer.text, onClick: () -> Unit) {
-    Row(
-        Modifier.fillMaxWidth().clickable(onClick = onClick).height(52.dp).padding(horizontal = Vleer.margin),
-        horizontalArrangement = Arrangement.spacedBy(Vleer.gap),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        VIcon(icon, color)
-        Line(title, color)
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun MenuSheet(open: (Array<out String>) -> Unit, back: () -> Unit) {
+fun MenuPopup(open: (Array<out String>) -> Unit, back: () -> Unit) {
     val scope = rememberCoroutineScope()
-    val target = Ui.menu ?: return
-    var picking by remember(target) { mutableStateOf(false) }
-    val entries = remember(target) {
-        runCatching {
-            Engine.core.entries(target, Navigate({ parts -> scope.launch { open(parts) } }, { scope.launch { back() } })) {
-                picking = true
-            }
-        }.getOrDefault(emptyList())
-    }
-    val playlists = Store.playlists()
+    var shown by remember { mutableStateOf<Target?>(null) }
+    Ui.menu?.let { shown = it }
+    val target = shown ?: return
     val close = { Ui.menu = null }
+    val screen = LocalWindowInfo.current.containerSize.width
+    val at = with(LocalDensity.current) {
+        val edge = Vleer.margin.roundToPx()
+        val half = 22.dp.roundToPx()
+        val x = (Ui.touch.x.toInt() - half).coerceIn(edge, maxOf(edge, screen - edge - 300.dp.roundToPx()))
+        IntOffset(x, Ui.touch.y.toInt() - half)
+    }
 
-    key(target) {
-        ModalBottomSheet(
-            onDismissRequest = close,
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = Vleer.element,
-        ) {
-            val info = header(target)
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = Vleer.margin).padding(bottom = Vleer.gap),
-                horizontalArrangement = Arrangement.spacedBy(Vleer.gap),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Cover(info.imageId, Modifier.size(Vleer.rowArt), info.circular)
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    if (info.title.isNotEmpty()) Line(info.title)
-                    if (info.subtitle.isNotEmpty()) Line(info.subtitle, Vleer.textSecondary, Type.subtext)
-                }
+    Box(Modifier.offset { at }.size(44.dp)) {
+        DropdownMenu(Ui.menu != null, close, Modifier.flush().width(300.dp), containerColor = Vleer.element) {
+            var picking by remember(target) { mutableStateOf(false) }
+            val entries = remember(target) {
+                runCatching {
+                    Engine.core.entries(target, Navigate({ parts -> scope.launch { open(parts) } }, { scope.launch { back() } })) {
+                        picking = true
+                    }
+                }.getOrDefault(emptyList())
             }
-            HorizontalDivider()
-            Column(Modifier.verticalScroll(rememberScrollState())) {
-                if (picking) {
-                    playlists.forEach { playlist ->
-                        MenuRow(playlist.name, R.drawable.ic_playlist) {
-                            close()
-                            Engine.perform {
-                                val ids = songsOf(target).map { it.id }
-                                if (ids.isNotEmpty()) addToPlaylist(playlist.id, ids)
-                            }
-                        }
-                    }
-                    MenuRow("Create Playlist", R.drawable.ic_plus) {
+            if (picking) {
+                Store.playlists().forEach { playlist ->
+                    MenuEntry(playlist.name, R.drawable.ic_playlist) {
                         close()
-                        Ui.prompt = Prompt.Create(target)
-                    }
-                } else {
-                    entries.forEach { entry ->
-                        if (entry.section) HorizontalDivider()
-                        MenuRow(entry.title, entry.icon, if (entry.destructive) Vleer.destructive else Vleer.text) {
-                            if (!entry.keep) close()
-                            scope.launch(Dispatchers.IO) { entry.run() }
+                        Engine.perform {
+                            val ids = songsOf(target).map { it.id }
+                            if (ids.isNotEmpty()) addToPlaylist(playlist.id, ids)
                         }
+                    }
+                }
+                MenuEntry("Create Playlist", R.drawable.ic_plus) {
+                    close()
+                    Ui.prompt = Prompt.Create(target)
+                }
+            } else {
+                entries.forEach { entry ->
+                    if (entry.section) MenuSeparator()
+                    MenuEntry(entry.title, entry.icon, color = if (entry.destructive) Vleer.destructive else Vleer.text) {
+                        if (!entry.keep) close()
+                        scope.launch(Dispatchers.IO) { entry.run() }
                     }
                 }
             }
         }
     }
 }
+
 
 @Composable
 fun PromptDialog(open: (Array<out String>) -> Unit) {

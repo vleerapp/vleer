@@ -48,7 +48,7 @@ fun AppMenu() {
             folders.forEach { folder ->
                 val available = File(folder.path).canRead()
                 val missing = folder.missing.toInt()
-                Entry(
+                MenuEntry(
                     folder.path.substringAfterLast('/'),
                     R.drawable.ic_local,
                     detail = when {
@@ -65,14 +65,14 @@ fun AppMenu() {
                     },
                 ) { go("settings", "general") }
             }
-            Entry("Add folder", R.drawable.ic_plus) { choose(null) }
+            MenuEntry("Add folder", R.drawable.ic_plus) { choose(null) }
             problem?.let { Column(Modifier.padding(horizontal = Vleer.gap, vertical = 4.dp)) { Note(it, Vleer.warning) } }
-            Separator()
+            MenuSeparator()
 
             Header("Servers")
             servers.forEach { (server, state) ->
                 val failed = state?.failed == true
-                Entry(
+                MenuEntry(
                     server.name,
                     if (failed) R.drawable.ic_warning else R.drawable.ic_remote,
                     detail = state?.detail ?: server.url,
@@ -84,10 +84,10 @@ fun AppMenu() {
                     },
                 ) { go("server", server.id) }
             }
-            Entry("Add server", R.drawable.ic_plus) { go("addServer") }
-            Separator()
+            MenuEntry("Add server", R.drawable.ic_plus) { go("addServer") }
+            MenuSeparator()
 
-            Entry("Refresh Library", R.drawable.ic_replay) {
+            MenuEntry("Refresh Library", R.drawable.ic_replay) {
                 Engine.perform {
                     rescan()
                     syncAll()
@@ -101,8 +101,8 @@ fun AppMenu() {
                     }
                 }
             }
-            Separator()
-            Entry("Settings", R.drawable.ic_settings) { go("settings") }
+            MenuSeparator()
+            MenuEntry("Settings", R.drawable.ic_settings) { go("settings") }
         }
     }
 }
@@ -118,12 +118,12 @@ private fun Header(title: String) {
 }
 
 @Composable
-private fun Separator() {
+fun MenuSeparator() {
     HorizontalDivider(color = Vleer.elementHover)
 }
 
 @Composable
-private fun Entry(
+fun MenuEntry(
     title: String,
     icon: Int,
     detail: String? = null,

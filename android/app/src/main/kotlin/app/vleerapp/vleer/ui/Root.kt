@@ -1,6 +1,9 @@
 package app.vleerapp.vleer.ui
 
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.changedToDown
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.ExitTransition
@@ -156,7 +159,16 @@ fun Root() {
         LocalNavigation provides navigation,
         LocalBottomInset provides with(density) { chrome.toDp() },
     ) {
-        Box(Modifier.fillMaxSize().background(Vleer.background)) {
+        Box(
+            Modifier.fillMaxSize().background(Vleer.background).pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        event.changes.firstOrNull { it.changedToDown() }?.let { Ui.touch = it.position }
+                    }
+                }
+            },
+        ) {
             PageHost(navigation, "home") {
                 tabs.forEach { tab ->
                     navigation(startDestination = "${tab.route}/root", route = tab.route) {
@@ -238,7 +250,7 @@ fun Root() {
                 },
                 close = { playerOpen = false },
             )
-            MenuSheet(
+            MenuPopup(
                 open = { parts ->
                     playerOpen = false
                     navigation.open(*parts)
