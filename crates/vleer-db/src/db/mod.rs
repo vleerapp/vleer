@@ -101,6 +101,7 @@ pub struct Database {
     origins: Arc<parking_lot::RwLock<sources::OriginIndex>>,
     origin_generation: Arc<std::sync::atomic::AtomicU64>,
     path: Arc<std::path::PathBuf>,
+    edit_listener: Arc<std::sync::OnceLock<Box<dyn Fn() + Send + Sync>>>,
 }
 
 fn placeholders(count: usize) -> String {
@@ -110,6 +111,16 @@ fn placeholders(count: usize) -> String {
 gpui_global!(Database);
 
 impl Database {
+    pub fn on_edit(&self, listener: impl Fn() + Send + Sync + 'static) {
+        let _ = self.edit_listener.set(Box::new(listener));
+    }
+
+    fn edited(&self) {
+        if let Some(listener) = self.edit_listener.get() {
+            listener();
+        }
+    }
+
     pub fn data_dir(&self) -> &Path {
         self.path.parent().unwrap_or(Path::new("."))
     }
@@ -133,6 +144,7 @@ impl Database {
             origins: Arc::default(),
             origin_generation: Arc::default(),
             path: Arc::new(path.to_path_buf()),
+            edit_listener: Arc::default(),
         };
         db.rebuild_search_index();
         Ok(db)

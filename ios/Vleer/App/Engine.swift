@@ -138,6 +138,7 @@ final class Engine {
     func enterForeground() {
         core.rescan()
         core.resumeDownloads()
+        core.refreshServers()
         trackDownloads()
     }
 

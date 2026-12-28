@@ -133,4 +133,7 @@ impl VleerCore {
     pub fn sync_all(&self) {
         self.sync.sync_all(self.db.clone(), true);
     }
+    pub fn refresh_servers(&self) {
+        self.sync.refresh(self.db.clone());
+    }
 }

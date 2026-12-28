@@ -94,6 +94,7 @@ object Engine : CoreListener {
         perform {
             resumeDownloads()
             rescan()
+            refreshServers()
         }
         trackDownloads()
     }

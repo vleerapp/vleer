@@ -120,6 +120,7 @@ impl Database {
             )?;
         }
         self.refresh_playlist_origin(playlist_id);
+        self.edited();
         Ok(())
     }
 
@@ -163,6 +164,7 @@ impl Database {
         };
         if let Some(playlist_id) = playlist_id {
             self.refresh_playlist_origin(&playlist_id);
+            self.edited();
         }
         Ok(())
     }
@@ -176,6 +178,7 @@ impl Database {
             )?;
         }
         self.refresh_playlist_origin(playlist_id);
+        self.edited();
         Ok(())
     }
 }

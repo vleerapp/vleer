@@ -158,6 +158,9 @@ impl MainWindow {
         if view == AppView::Settings {
             navbar::status().clear("telemetry.consent");
         }
+        if view != AppView::Settings {
+            refresh_servers(cx);
+        }
         cx.update_global::<ActiveView, _>(|active, _cx| {
             active.0 = view;
         });
@@ -650,6 +653,12 @@ pub async fn run() -> Result<()> {
     Ok(())
 }
 
+fn refresh_servers(cx: &App) {
+    if let Some(sync) = cx.try_global::<SyncManager>() {
+        sync.refresh(cx.global::<Database>().clone());
+    }
+}
+
 pub fn open_main_window(cx: &mut App) {
     cx.set_quit_mode(QuitMode::Default);
 
@@ -698,6 +707,13 @@ pub fn open_main_window(cx: &mut App) {
                 let lyrics_entity = cx.new(LyricsPane::new);
 
                 let views = ViewRegistry::register_all(window, cx);
+
+                cx.observe_window_activation(window, |_, window, cx| {
+                    if window.is_window_active() {
+                        refresh_servers(cx);
+                    }
+                })
+                .detach();
 
                 MainWindow {
                     library: library_entity,

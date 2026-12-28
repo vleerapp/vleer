@@ -10,8 +10,11 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use tracing::{info, warn};
 
+const REFRESH_GAP: Duration = Duration::from_secs(60);
+const EDIT_DELAY: Duration = Duration::from_secs(3);
 const SECRETS_FILE: &str = "server-secrets.toml";
 
 #[cfg(not(any(target_os = "ios", target_os = "android", test)))]
@@ -783,6 +786,8 @@ pub enum ConnectStatus {
 struct State {
     servers: HashMap<Cuid, ServerStatus>,
     removing: HashSet<Cuid>,
+    checked: Option<Instant>,
+    edits: u64,
     connect: (Option<Cuid>, ConnectStatus),
 }
 
@@ -805,20 +810,38 @@ impl SyncManager {
             running: Arc::default(),
         };
         manager.sync_all(db.clone(), false);
-        let periodic = manager.clone();
+        let listener = manager.clone();
+        let edited = db.clone();
+        db.on_edit(move || listener.sync_edits(edited.clone()));
         manager
-            .executor
+    }
+
+    pub fn refresh(&self, db: Database) {
+        {
+            let mut state = self.state.lock();
+            if state.checked.is_some_and(|at| at.elapsed() < REFRESH_GAP) {
+                return;
+            }
+            state.checked = Some(Instant::now());
+        }
+        self.sync_all(db, false);
+    }
+
+    fn sync_edits(&self, db: Database) {
+        let edit = {
+            let mut state = self.state.lock();
+            state.edits += 1;
+            state.edits
+        };
+        let manager = self.clone();
+        self.executor
             .spawn(async move {
-                loop {
-                    periodic
-                        .executor
-                        .timer(std::time::Duration::from_secs(600))
-                        .await;
-                    periodic.sync_servers(&db, false, None).await;
+                manager.executor.timer(EDIT_DELAY).await;
+                if manager.state.lock().edits == edit {
+                    manager.sync_servers(&db, false, None).await;
                 }
             })
             .detach();
-        manager
     }
 
     pub fn status(&self, server_id: &Cuid) -> Option<ServerStatus> {
@@ -879,6 +902,9 @@ impl SyncManager {
 
     async fn sync_servers(&self, db: &Database, force: bool, only: Option<&Cuid>) {
         let _running = self.running.lock().await;
+        if only.is_none() {
+            self.state.lock().checked = Some(Instant::now());
+        }
         let servers = match db.get_servers() {
             Ok(servers) => servers,
             Err(e) => {

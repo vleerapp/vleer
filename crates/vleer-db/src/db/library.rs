@@ -204,8 +204,8 @@ impl Database {
             T::TABLE,
             T::ID_COL
         );
-        let conn = self.conn.lock();
-        conn.execute(&sql, params![favorite, id])?;
+        self.conn.lock().execute(&sql, params![favorite, id])?;
+        self.edited();
         Ok(())
     }
 
