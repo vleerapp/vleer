@@ -1,5 +1,6 @@
 package app.vleerapp.vleer.ui
 
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -9,8 +10,10 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.foundation.background
 import androidx.compose.animation.core.animate
+import android.util.Log
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.snapping.SnapPosition
@@ -30,6 +33,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
@@ -47,7 +51,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -61,10 +68,13 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.min
 import androidx.compose.ui.unit.sp
+import androidx.navigation.NavController
 import app.vleerapp.vleer.R
+import app.vleerapp.vleer.core.Catalogs
 import app.vleerapp.vleer.core.Engine
 import app.vleerapp.vleer.core.LIMIT
 import app.vleerapp.vleer.core.Store
@@ -72,14 +82,25 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.vleer_ffi.AlbumInfo
+import uniffi.vleer_ffi.AlbumTrack
 import uniffi.vleer_ffi.ArtistInfo
+import uniffi.vleer_ffi.ArtistRelease
+import uniffi.vleer_ffi.ArtistReleases
+import uniffi.vleer_ffi.CatalogAlbumPage
+import uniffi.vleer_ffi.CatalogArtistPage
+import uniffi.vleer_ffi.CatalogItem
+import uniffi.vleer_ffi.CatalogRow
+import uniffi.vleer_ffi.catalogCredits
 import uniffi.vleer_ffi.DownloadState
 import uniffi.vleer_ffi.GenreInfo
+import uniffi.vleer_ffi.ItemKind
 import uniffi.vleer_ffi.PlaylistInfo
 import uniffi.vleer_ffi.RecentInfo
 import uniffi.vleer_ffi.SongInfo
 import uniffi.vleer_ffi.SongOrder
+import uniffi.vleer_ffi.SourceBadges
 import java.text.Normalizer
+import java.util.concurrent.ConcurrentHashMap
 
 
 private val welcome = """
@@ -527,9 +548,13 @@ private fun Albums() {
         grid = true,
         bar = { _, modifier -> LibraryBar(true, { playLibrary(false) }, { playLibrary(true) }, modifier) },
     ) { _, album, _ ->
-        MediaCard(album.imageId, album.title, album.artist, onMenu = { Ui.menu = Target.Album(album) }) {
-            navigation.open("album", album.id)
-        }
+        MediaCard(
+            album.imageId,
+            album.title,
+            album.artist,
+            onMenu = { Ui.menu = Target.Album(album) },
+            badges = Store.watch { Store.badges(ItemKind.ALBUM, album.id) },
+        ) { navigation.open("album", album.id) }
     }
 }
 
@@ -552,6 +577,7 @@ private fun Artists() {
             imageId = artist.imageId,
             showsArt = true,
             circular = true,
+            badges = Store.watch { Store.badges(ItemKind.ARTIST, artist.id) },
             onMenu = { Ui.menu = Target.Artist(artist) },
             onClick = { navigation.open("artist", artist.id, artist.name) },
         )
@@ -583,6 +609,7 @@ fun Playlists() {
             playlist.name,
             count(playlist.songCount.toInt(), "song"),
             onMenu = { Ui.menu = Target.Playlist(playlist) },
+            badges = Store.watch { Store.badges(ItemKind.PLAYLIST, playlist.id) },
         ) { navigation.open("playlist", playlist.id) }
     }
 }
@@ -639,11 +666,186 @@ private fun RecentInfo.target(): Target =
         Target.Song(stub(id, title, artist.orEmpty(), imageId))
     }
 
+fun NavController.openCatalog(item: CatalogItem) = Engine.openCatalog(item) { open(*it) }
+
+private val kept = ConcurrentHashMap<String, Any>()
+
+private val releaseTracks = mutableStateMapOf<String, List<AlbumTrack>>()
+
+@Suppress("UNCHECKED_CAST")
+@Composable
+private fun <T : Any> held(key: String, vararg inputs: Any?, load: suspend () -> T?): T? {
+    val value by produceState(kept[key] as T?, key, *inputs) {
+        val next = load()
+        if (next == null) kept.remove(key) else kept[key] = next
+        value = next
+    }
+    return value
+}
+
+fun CatalogRow.track(): AlbumTrack = song?.let { AlbumTrack.Owned(it, true) } ?: AlbumTrack.Missing(item)
+
+
+private fun playTracks(tracks: List<AlbumTrack>, index: Int = 0, shuffled: Boolean = false) = Engine.perform {
+    val missing = tracks.filterIsInstance<AlbumTrack.Missing>().map { it.item }
+    val streamed = if (missing.isEmpty()) emptyList() else catalogSongs(missing)
+    val next = streamed.iterator()
+    val songs = tracks.map { if (it is AlbumTrack.Owned) it.song else next.next() }
+    val playable = songs.filterNotNull()
+    when {
+        playable.isEmpty() || (!shuffled && songs.getOrNull(index) == null) -> Engine.unavailable()
+        shuffled -> Engine.player.shuffle(playable)
+        else -> Engine.player.play(playable, songs.take(index).count { it != null })
+    }
+}
+
+private suspend fun matchRows(items: List<CatalogItem>): List<AlbumTrack> = withContext(Dispatchers.IO) {
+    runCatching { Engine.core.catalogRows(items) }
+        .onFailure { Log.w("vleer", "could not compare with the library", it) }
+        .getOrElse { items.map { CatalogRow(it, null) } }
+        .map { it.track() }
+}
+
+private suspend fun fill(albumId: String, page: CatalogAlbumPage): List<AlbumTrack>? = withContext(Dispatchers.IO) {
+    runCatching { Engine.core.catalogFillAlbum(albumId, page.tracks) }
+        .onFailure { Log.w("vleer", "could not fill the album", it) }
+        .getOrNull()
+}
+
+@Composable
+fun matched(items: List<CatalogItem>): List<AlbumTrack> {
+    val library by Engine.library.collectAsState()
+    return held("rows:${items.map { it.id }.hashCode()}", items, library) { matchRows(items) }.orEmpty()
+}
+
+@Composable
+fun TrackRow(
+    tracks: List<AlbumTrack>,
+    index: Int,
+    separator: Boolean = index < tracks.lastIndex,
+    topSeparator: Boolean = index == 0,
+) {
+    val playback by Engine.player.playback.collectAsState()
+    when (val track = tracks[index]) {
+        is AlbumTrack.Owned -> SongRow(
+            track.song,
+            playback.song?.id == track.song.id,
+            { playTracks(tracks, index) },
+            { Ui.menu = Target.Song(track.song) },
+            separator = separator,
+            topSeparator = topSeparator,
+            apple = track.onApple,
+        )
+
+        is AlbumTrack.Missing -> SongRow(
+            stub(track.item.id, track.item.title, track.item.credit, track.item.artwork),
+            playback.song?.id == "catalog:${track.item.id}",
+            { playTracks(tracks, index) },
+            { Ui.menu = Target.Missing(track.item) },
+            separator = separator,
+            topSeparator = topSeparator,
+            remote = true,
+        )
+    }
+}
+
+private fun LazyListScope.trackRows(tracks: List<AlbumTrack>) {
+    itemsIndexed(tracks) { index, _ -> TrackRow(tracks, index) }
+}
+
+@Composable
+fun CatalogCard(item: CatalogItem, modifier: Modifier = Modifier, badged: Boolean = true) {
+    val navigation = LocalNavigation.current
+    val scope = rememberCoroutineScope()
+    val menu: (() -> Unit)? = if (item.kind == ItemKind.SONG) {
+        {
+            scope.launch(Dispatchers.IO) {
+                val owned = runCatching { Engine.core.catalogRows(listOf(item)).firstOrNull()?.song }.getOrNull()
+                Ui.menu = owned?.let { Target.Song(it) } ?: Target.Missing(item)
+            }
+        }
+    } else {
+        null
+    }
+    val subtitle = if (item.kind == ItemKind.ALBUM) {
+        listOfNotNull(item.year, item.credit.takeIf { it.isNotEmpty() }).joinToString(" · ")
+    } else {
+        item.credit
+    }
+    MediaCard(
+        item.artwork,
+        item.title,
+        subtitle,
+        modifier,
+        onMenu = menu,
+        circular = item.kind == ItemKind.ARTIST,
+        badges = if (badged) Store.watch { Store.catalogBadges() } else null,
+    ) {
+        navigation.openCatalog(item)
+    }
+}
+
+@Composable
+fun <T> Shelf(
+    title: String,
+    items: List<T>,
+    badges: SourceBadges? = null,
+    card: @Composable (T) -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(Vleer.gap)) {
+        BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = Vleer.margin)) {
+            if (badges != null && maxWidth < 300.dp) {
+                Column(verticalArrangement = Arrangement.spacedBy(Vleer.gapSmall)) {
+                    SectionTitle(title)
+                    SourceBadgeRow(badges, large = true)
+                }
+            } else {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(Vleer.gapSmall),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        title,
+                        Modifier.weight(1f),
+                        color = Vleer.text,
+                        style = Type.sectionTitle,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (badges != null) SourceBadgeRow(badges, large = true)
+                }
+            }
+        }
+        val row = rememberLazyListState()
+        LazyRow(
+            state = row,
+            contentPadding = PaddingValues(horizontal = Vleer.margin),
+            horizontalArrangement = Arrangement.spacedBy(Vleer.gap),
+            flingBehavior = rememberSnapFlingBehavior(row, SnapPosition.Start),
+        ) {
+            items(items) { card(it) }
+        }
+    }
+}
+
 @Composable
 fun Home() {
     val navigation = LocalNavigation.current
     val played = Store.watch { Store.played() }
     val added = Store.watch { Store.added() }
+    val shelves = Catalogs.shelves()
+    val applePlayed = shelves.filter { it.title.isRecentlyPlayed() }.flatMap { it.items }
+    val recentKeys = played.mapTo(mutableSetOf()) { recentKey(it.title, it.artist.orEmpty()) }
+    val mergedPlayed = buildList {
+        played.forEach { add(HomePlayedEntry(recent = it)) }
+        applePlayed.forEach { item ->
+            if (recentKeys.add(recentKey(item.title, item.credit))) {
+                add(HomePlayedEntry(catalog = item))
+            }
+        }
+    }
+    val otherShelves = shelves.filterNot { it.title.isRecentlyPlayed() }
     val state = rememberLazyListState()
 
     Screen(
@@ -663,47 +865,84 @@ fun Home() {
                     Welcome()
                 }
             }
-            if (played.isEmpty() && added.isEmpty()) {
+            if (mergedPlayed.isEmpty() && added.isEmpty() && otherShelves.isEmpty()) {
                 item {
                     EmptyBlock {
                         EmptyState(R.drawable.ic_home, "Nothing here yet", "Add a music folder or a server in Settings.")
                     }
                 }
             }
-            listOf("Recently Played" to played, "Recently Added" to added).forEach { (title, items) ->
-                if (items.isEmpty()) return@forEach
+            if (mergedPlayed.isNotEmpty()) {
                 item {
-                    Column(verticalArrangement = Arrangement.spacedBy(Vleer.gap)) {
-                        SectionTitle(title, Modifier.padding(horizontal = Vleer.margin))
-                        val row = rememberLazyListState()
-                        LazyRow(
-                            state = row,
-                            contentPadding = PaddingValues(horizontal = Vleer.margin),
-                            horizontalArrangement = Arrangement.spacedBy(Vleer.gap),
-                            flingBehavior = rememberSnapFlingBehavior(row, SnapPosition.Start),
-                        ) {
-                            items(items) { entry ->
-                                MediaCard(
-                                    entry.imageId,
-                                    entry.title,
-                                    entry.artist,
-                                    Modifier.width(156.dp),
-                                    onMenu = { Ui.menu = entry.target() },
-                                ) {
-                                    if (entry.isAlbum) {
-                                        navigation.open("album", entry.id)
-                                    } else {
-                                        Engine.player.playIds(listOf(entry.id))
-                                    }
-                                }
+                    val apple = Store.watch { Store.catalogBadges() }
+                    val badges = mergedPlayed.map { entry ->
+                        entry.recent?.let { recentBadges(it.isAlbum, it.id) } ?: apple
+                    }
+                    val title = sharedApple(badges)
+                    Shelf("Recently Played", mergedPlayed.zip(badges), title) { (entry, own) ->
+                        entry.recent?.let { recent ->
+                            MediaCard(
+                                recent.imageId,
+                                recent.title,
+                                recent.artist.orEmpty(),
+                                Modifier.width(156.dp),
+                                onMenu = { Ui.menu = recent.target() },
+                                badges = own.takeIf { title == null },
+                            ) {
+                                if (recent.isAlbum) navigation.open("album", recent.id)
+                                else Engine.player.playIds(listOf(recent.id))
                             }
                         }
+                        entry.catalog?.let {
+                            CatalogCard(it, Modifier.width(156.dp), badged = title == null)
+                        }
+                    }
+                }
+            }
+            if (added.isNotEmpty()) {
+                item {
+                    val badges = added.map { recentBadges(it.isAlbum, it.id) }
+                    val title = sharedApple(badges)
+                    Shelf("Recently Added", added.zip(badges), title) { (entry, own) ->
+                        MediaCard(
+                            entry.imageId,
+                            entry.title,
+                            entry.artist.orEmpty(),
+                            Modifier.width(156.dp),
+                            onMenu = { Ui.menu = entry.target() },
+                            badges = own.takeIf { title == null },
+                        ) {
+                            if (entry.isAlbum) navigation.open("album", entry.id)
+                            else Engine.player.playIds(listOf(entry.id))
+                        }
+                    }
+                }
+            }
+            otherShelves.forEach { shelf ->
+                item {
+                    Shelf(shelf.title, shelf.items, Store.watch { Store.catalogBadges() }) {
+                        CatalogCard(it, Modifier.width(156.dp), badged = false)
                     }
                 }
             }
         }
     }
 }
+
+@Composable
+private fun recentBadges(album: Boolean, id: String) =
+    Store.watch { Store.badges(if (album) ItemKind.ALBUM else ItemKind.SONG, id) }
+
+private data class HomePlayedEntry(val recent: RecentInfo? = null, val catalog: CatalogItem? = null)
+
+private fun String.isRecentlyPlayed() = trim().lowercase() in setOf(
+    "recently played", "played recently", "zuletzt gehört", "kürzlich gespielt",
+    "récemment écoutés", "récemment écouté", "reproduits récemment",
+    "ascoltati di recente", "reproduzidos recentemente",
+)
+
+private fun recentKey(title: String, artist: String) =
+    "${title.trim().lowercase()}\u0000${artist.trim().lowercase()}"
 
 private class Destination(val title: String, @DrawableRes val icon: Int)
 
@@ -721,6 +960,10 @@ fun Library() {
     val state = rememberLazyGridState()
     val added = Store.watch { Store.added() }
 
+    val recentAll = recent.map {
+        Store.watch { Store.badges(ItemKind.ALBUM, it.id) }
+    }
+    val shared = sharedApple(recentAll)
     Screen(
         "Library",
         root = true,
@@ -761,22 +1004,17 @@ fun Library() {
                 }
             }
             if (recent.isNotEmpty()) {
-                item(span = { GridItemSpan(maxLineSpan) }) { SectionTitle("Recently Added") }
+                item(span = { GridItemSpan(maxLineSpan) }) { SectionTitle("Recently Added", badges = shared) }
             }
             items(recent, key = { it.kind + it.id }) { entry ->
-                val playlist = entry.kind == "Playlist"
+                val own = Store.watch { Store.badges(ItemKind.ALBUM, entry.id) }
                 MediaCard(
                     entry.imageId,
                     entry.title,
-                    if (playlist) "Playlist" else entry.subtitle,
-                    onMenu = {
-                        Ui.menu = if (playlist) {
-                            Target.Playlist(PlaylistInfo(entry.id, entry.title, entry.imageId, 0))
-                        } else {
-                            Target.Album(AlbumInfo(entry.id, entry.title, entry.subtitle, entry.imageId, null))
-                        }
-                    },
-                ) { navigation.open(if (playlist) "playlist" else "album", entry.id) }
+                    entry.subtitle,
+                    badges = own.takeIf { shared == null },
+                    onMenu = { Ui.menu = Target.Album(AlbumInfo(entry.id, entry.title, entry.subtitle, entry.imageId, null)) },
+                ) { navigation.open("album", entry.id) }
             }
         }
     }
@@ -789,16 +1027,11 @@ private fun DetailHeader(
     subtitle: String,
     artists: List<String> = emptyList(),
     circular: Boolean = false,
+    badges: SourceBadges? = null,
 ) {
     val navigation = LocalNavigation.current
-    val scope = rememberCoroutineScope()
     var choosing by remember { mutableStateOf(false) }
-    fun open(name: String) {
-        scope.launch {
-            val artist = withContext(Dispatchers.IO) { runCatching { Engine.core.artistByName(name) }.getOrNull() }
-            if (artist != null) navigation.open("artist", artist.id, artist.name)
-        }
-    }
+    fun open(name: String) = Engine.openArtist(name) { navigation.open(*it) }
     Column(
         Modifier.fillMaxWidth().padding(horizontal = Vleer.margin),
         verticalArrangement = Arrangement.spacedBy(Vleer.gap),
@@ -812,7 +1045,9 @@ private fun DetailHeader(
                 Box {
                     Text(
                         artists.first(),
-                        Modifier.clickable { if (artists.size == 1) open(artists.first()) else choosing = true },
+                        Modifier.clickable {
+                            if (artists.size == 1) open(artists.first()) else choosing = true
+                        },
                         color = Vleer.text,
                         style = heading,
                         textAlign = TextAlign.Center,
@@ -839,6 +1074,7 @@ private fun DetailHeader(
                     textAlign = TextAlign.Center,
                 )
             }
+            if (badges != null) SourceBadgeRow(badges, large = true)
         }
     }
 }
@@ -857,6 +1093,8 @@ private fun SongCollection(
     sort: SortState? = null,
     playlistId: String? = null,
     playBar: Boolean = true,
+    sections: (LazyListScope.() -> Unit)? = null,
+    tracks: List<AlbumTrack>? = null,
     header: @Composable () -> Unit,
 ) {
     val playback by Engine.player.playback.collectAsState()
@@ -884,31 +1122,43 @@ private fun SongCollection(
                             horizontalArrangement = Arrangement.spacedBy(Vleer.gap, Alignment.CenterHorizontally),
                         ) {
                             CircleButton(R.drawable.ic_shuffle) {
-                                if (shown.isNotEmpty()) Engine.player.shuffle(shown)
+                                if (tracks != null) {
+                                    playTracks(tracks, shuffled = true)
+                                } else if (shown.isNotEmpty()) {
+                                    Engine.player.shuffle(shown)
+                                }
                             }
                             VButton(
                                 "Play",
                                 R.drawable.ic_play,
                                 Modifier.width(160.dp),
                                 Variant.ACCENT,
-                                shown.isNotEmpty(),
-                            ) { Engine.player.play(shown, 0) }
+                                shown.isNotEmpty() || !tracks.isNullOrEmpty(),
+                            ) { if (tracks != null) playTracks(tracks) else Engine.player.play(shown, 0) }
                             DownloadButton(remember(songs) { songs.map { it.id } })
                         }
-                    } else {
+                    } else if (sections == null) {
                         SectionTitle("Songs", Modifier.padding(horizontal = Vleer.margin))
                     }
                 }
             }
-            itemsIndexed(shown) { index, song ->
-                SongRow(
-                    song,
-                    playback.song?.id == song.id,
-                    { Engine.player.play(shown, index) },
-                    { Ui.menu = Target.Song(song, playlistId = playlistId) },
-                    separator = index < shown.lastIndex,
-                    topSeparator = index == 0,
-                )
+            if (sections != null) {
+                sections()
+                item { SectionTitle("Songs", Modifier.padding(horizontal = Vleer.margin, vertical = Vleer.gap)) }
+            }
+            if (tracks != null) {
+                trackRows(tracks)
+            } else {
+                itemsIndexed(shown) { index, song ->
+                    SongRow(
+                        song,
+                        playback.song?.id == song.id,
+                        { Engine.player.play(shown, index) },
+                        { Ui.menu = Target.Song(song, playlistId = playlistId) },
+                        separator = index < shown.lastIndex,
+                        topSeparator = index == 0,
+                    )
+                }
             }
         }
     }
@@ -917,15 +1167,111 @@ private fun SongCollection(
 @Composable
 fun Album(id: String) {
     val (album, details, songs) = Store.watch { Store.album(id) }
+    val source = Store.watch { Store.catalogSource() }?.id
+    val library by Engine.library.collectAsState()
+    val apple = held("album-page:$id", source) { source?.let { Catalogs.libraryAlbum(it, id).getOrNull() } }
+    val tracks = held("album-tracks:$id", apple, songs, library) { apple?.let { fill(id, it) } }
+    val found = apple?.album?.takeIf { tracks != null }
     val artists = details?.artists?.takeIf { it.isNotEmpty() }
         ?: album?.artist.orEmpty().split(", ").filter { it.isNotEmpty() }
+    val total = tracks?.sumOf {
+        when (it) {
+            is AlbumTrack.Owned -> it.song.durationMs.toLong()
+            is AlbumTrack.Missing -> it.item.durationMs.toLong()
+        }
+    } ?: songs.sumOf { it.durationMs.toLong() }
+    val genres = found?.genres?.takeIf { it.isNotEmpty() } ?: details?.genres.orEmpty()
+    val missing = tracks?.count { it is AlbumTrack.Missing } ?: 0
     val subtitle = listOfNotNull(
-        album?.year?.takeIf { it.isNotEmpty() },
-        summary(songs),
-        details?.genres?.takeIf { it.isNotEmpty() }?.joinToString(", "),
+        found?.year ?: album?.year?.takeIf { it.isNotEmpty() },
+        count(tracks?.size ?: songs.size, "song"),
+        formatTotal(total).takeIf { total > 0 },
+        genres.takeIf { it.isNotEmpty() }?.joinToString(", "),
+        "$missing not in your library".takeIf { missing > 0 },
     ).joinToString(" · ")
-    SongCollection(album?.title.orEmpty(), songs, album?.let { Target.Album(it, ownPage = true) }) {
-        DetailHeader(album?.imageId, album?.title.orEmpty(), subtitle, artists)
+    SongCollection(
+        album?.title.orEmpty(),
+        songs,
+        album?.let { Target.Album(it, ownPage = true) },
+        tracks = tracks,
+    ) {
+        DetailHeader(
+            found?.artwork ?: album?.imageId,
+            album?.title.orEmpty(),
+            subtitle,
+            artists,
+            badges = Store.watch { Store.badges(ItemKind.ALBUM, id, found != null) },
+        )
+    }
+}
+
+@Composable
+private fun ReleaseRow(release: ArtistRelease, expanded: Boolean, toggle: () -> Unit) {
+    val navigation = LocalNavigation.current
+    val album = release.album
+    val item = release.catalog
+    val open: (() -> Unit)? = when {
+        album != null -> ({ navigation.open("album", album.id) })
+        item != null -> ({ navigation.openCatalog(item) })
+        else -> null
+    }
+    val songCount = if (item == null) release.songs.size else item.trackCount?.toInt()
+    val subtitle = listOfNotNull(release.year, songCount?.let { count(it, "song") }).joinToString(" · ")
+    Row(
+        Modifier.fillMaxWidth()
+            .combinedClickable(onClick = toggle, onLongClick = album?.let { { Ui.menu = Target.Album(it) } })
+            .padding(horizontal = Vleer.margin, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(Vleer.gap),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier.size(Vleer.rowArt).clickable {
+                if (item != null) {
+                    Engine.playCatalog(item)
+                } else if (release.songs.isNotEmpty()) {
+                    Engine.player.play(release.songs, 0)
+                }
+            },
+            contentAlignment = Alignment.Center,
+        ) {
+            Cover(album?.imageId ?: item?.artwork ?: release.songs.firstOrNull()?.imageId, Modifier.fillMaxSize())
+            VIcon(R.drawable.ic_play, label = "Play")
+        }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(
+                release.title,
+                Modifier.clickable(enabled = open != null) { open?.invoke() },
+                color = Vleer.text,
+                style = Type.body,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            BadgedLine(subtitle, release.badges)
+        }
+        VIcon(if (expanded) R.drawable.ic_arrow_down else R.drawable.ic_arrow_right, Vleer.textMuted)
+    }
+}
+
+private fun LazyListScope.releaseSection(
+    title: String,
+    releases: List<ArtistRelease>,
+    expanded: List<String>,
+    loaded: Map<String, List<AlbumTrack>>,
+    toggle: (String) -> Unit,
+) {
+    if (releases.isEmpty()) return
+    item { SectionTitle(title, Modifier.padding(horizontal = Vleer.margin, vertical = Vleer.gap)) }
+    releases.forEach { release ->
+        val open = release.key in expanded
+        item { ReleaseRow(release, open) { toggle(release.key) } }
+        if (!open) return@forEach
+        val tracks = loaded[release.key]
+            ?: release.songs.map { AlbumTrack.Owned(it, false) }.takeIf { release.catalog == null }
+        if (tracks == null) {
+            item { Box(Modifier.padding(horizontal = Vleer.margin, vertical = Vleer.gapSmall)) { Note("Loading...") } }
+        } else {
+            trackRows(tracks)
+        }
     }
 }
 
@@ -935,45 +1281,104 @@ fun Artist(id: String, name: String) {
     val (info, songs, albums) = Store.watch { Store.artist(id, name) }
     val artist = info ?: ArtistInfo(id, name, null)
     val sort = rememberSort("artistSongs", SortKey.ADDED, SortKey.NAME, SortKey.ARTIST, SortKey.ALBUM, SortKey.RELEASE)
-    SongCollection(name, songs, Target.Artist(artist, ownPage = true), sort, playBar = false) {
-        Column(
-            verticalArrangement = Arrangement.spacedBy(Vleer.section),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            DetailHeader(
-                artist.imageId,
-                name,
-                "${count(songs.size, "song")} · ${count(albums.size, "album")}",
-                circular = true,
-            )
-            VButton("Play", R.drawable.ic_play, Modifier.width(160.dp), Variant.ACCENT, songs.isNotEmpty()) {
-                Engine.player.play(songs, 0)
+    val source = Store.watch { Store.catalogSource() }?.id
+    val library by Engine.library.collectAsState()
+    val catalogPage = held("artist-catalog:$id:$source:$library", songs) {
+        val server = source ?: return@held null
+        val page = Catalogs.libraryArtist(server, id).getOrNull()
+        withContext(Dispatchers.IO) {
+            val releases = runCatching { Engine.core.artistReleases(id, page) }
+                .recoverCatching {
+                    Log.w("vleer", "could not add the missing releases", it)
+                    Engine.core.artistReleases(id, null)
+                }
+                .getOrNull()
+            ArtistCatalogPageState(page, releases)
+        }
+    }
+    val apple = catalogPage?.page
+    val releases = catalogPage?.releases
+    val top = matched(apple?.topSongs.orEmpty())
+    var expanded by rememberSaveable(id) { mutableStateOf(listOf<String>()) }
+    val all = releases?.let { it.discography + it.appearsOn }.orEmpty()
+    expanded.forEach { open ->
+        val release = all.firstOrNull { it.key == open } ?: return@forEach
+        key(open) {
+            LaunchedEffect(source, library, release) {
+                val server = source ?: return@LaunchedEffect
+                val album = release.album
+                val item = release.catalog
+                if (album != null) {
+                    val page = Catalogs.libraryAlbum(server, album.id).getOrNull() ?: return@LaunchedEffect
+                    fill(album.id, page)?.let { releaseTracks[open] = it }
+                } else if (item != null) {
+                    Catalogs.tracks(server, item)
+                        .onSuccess { releaseTracks[open] = matchRows(it.orEmpty()) }
+                        .onFailure { expanded = expanded - open }
+                }
             }
-            if (albums.isNotEmpty()) {
-                Column(verticalArrangement = Arrangement.spacedBy(Vleer.gap)) {
-                    SectionTitle("Albums", Modifier.padding(horizontal = Vleer.margin))
-                    val row = rememberLazyListState()
-                    LazyRow(
-                        state = row,
-                        contentPadding = PaddingValues(horizontal = Vleer.margin),
-                        horizontalArrangement = Arrangement.spacedBy(Vleer.gap),
-                        flingBehavior = rememberSnapFlingBehavior(row, SnapPosition.Start),
-                    ) {
-                        items(albums, key = { it.id }) { album ->
-                            MediaCard(
-                                album.imageId,
-                                album.title,
-                                album.year,
-                                Modifier.width(130.dp),
-                                onMenu = { Ui.menu = Target.Album(album) },
-                            ) { navigation.open("album", album.id) }
+        }
+    }
+    val toggle = { open: String -> expanded = if (open in expanded) expanded - open else expanded + open }
+    val similar = apple?.similar.orEmpty()
+    val sections: (LazyListScope.() -> Unit)? = if (source == null) {
+        null
+    } else {
+        {
+            if (top.isNotEmpty()) {
+                item { SectionTitle("Top Songs", Modifier.padding(horizontal = Vleer.margin, vertical = Vleer.gap)) }
+                trackRows(top)
+            }
+            releaseSection("Discography", releases?.discography.orEmpty(), expanded, releaseTracks, toggle)
+            releaseSection("Appears On", releases?.appearsOn.orEmpty(), expanded, releaseTracks, toggle)
+            if (similar.isNotEmpty()) {
+                item {
+                    Box(Modifier.padding(top = Vleer.gap)) {
+                        Shelf("Similar Artists", similar, Store.watch { Store.catalogBadges() }) {
+                            CatalogCard(it, Modifier.width(130.dp), badged = false)
                         }
                     }
                 }
             }
         }
     }
+    SongCollection(name, songs, Target.Artist(artist, ownPage = true), sort, playBar = false, sections = sections) {
+        Column(
+            verticalArrangement = Arrangement.spacedBy(Vleer.section),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            DetailHeader(
+                apple?.artwork ?: artist.imageId,
+                name,
+                "${count(songs.size, "song")} · ${count(albums.size, "album")}",
+                circular = true,
+                badges = Store.watch { Store.badges(ItemKind.ARTIST, id, apple != null) },
+            )
+            VButton("Play", R.drawable.ic_play, Modifier.width(160.dp), Variant.ACCENT, songs.isNotEmpty()) {
+                Engine.player.play(songs, 0)
+            }
+            if (albums.isNotEmpty() && source == null) {
+                val own = albums.map { album -> Store.watch { Store.badges(ItemKind.ALBUM, album.id) } }
+                val title = sharedApple(own)
+                Shelf("Albums", albums.zip(own), title) { (album, badges) ->
+                    MediaCard(
+                        album.imageId,
+                        album.title,
+                        album.year,
+                        Modifier.width(130.dp),
+                        onMenu = { Ui.menu = Target.Album(album) },
+                        badges = badges.takeIf { title == null },
+                    ) { navigation.open("album", album.id) }
+                }
+            }
+        }
+    }
 }
+
+private data class ArtistCatalogPageState(
+    val page: CatalogArtistPage?,
+    val releases: ArtistReleases?,
+)
 
 @Composable
 fun Playlist(id: String) {
@@ -998,6 +1403,7 @@ fun Playlist(id: String) {
             playlist?.imageId,
             playlist?.name.orEmpty(),
             summary(songs, playlist?.songCount?.toInt() ?: 0),
+            badges = Store.watch { Store.badges(ItemKind.PLAYLIST, id) },
         )
     }
 }
@@ -1009,5 +1415,158 @@ fun Genre(id: String, name: String) {
     val sort = rememberSort("genreSongs", SortKey.ADDED, SortKey.NAME, SortKey.ARTIST, SortKey.ALBUM, SortKey.RELEASE)
     SongCollection(name, songs, genre?.let { Target.Genre(it) }, sort) {
         DetailHeader(genre?.imageId, name, summary(songs))
+    }
+}
+
+@Composable
+fun CatalogPage(key: String) {
+    val item = Catalogs.item(key) ?: return
+    val source = Store.watch { Store.catalogSource() }?.id
+    if (item.kind == ItemKind.ARTIST) {
+        CatalogArtist(item, source)
+        return
+    }
+    val loaded = held("catalog-tracks:$key", source) { source?.let { Catalogs.tracks(it, item) } }
+    val items = loaded?.getOrNull()
+    val status = when {
+        loaded?.isFailure == true -> "Could not load this page"
+        items == null -> "Loading..."
+        else -> null
+    }
+    CatalogSongs(item, items.orEmpty(), status)
+}
+
+@Composable
+private fun CatalogSongs(item: CatalogItem, items: List<CatalogItem>, status: String?) {
+    val tracks = matched(items)
+    val album = item.kind == ItemKind.ALBUM
+    val total = items.sumOf { it.durationMs.toLong() }
+    val subtitle = listOfNotNull(
+        if (album) item.year else item.artist.takeIf { it.isNotEmpty() },
+        status ?: count(items.size, "song"),
+        formatTotal(total).takeIf { total > 0 },
+        item.genres.takeIf { it.isNotEmpty() }?.joinToString(", "),
+    ).joinToString(" · ")
+    val state = rememberLazyListState()
+    val scrolled by rememberScrolled(state)
+    val navigation = LocalNavigation.current
+    val credits = remember(item, items) {
+        if (album && (items.isNotEmpty() || item.artists.isNotEmpty())) catalogCredits(item, items) else emptyList()
+    }
+
+    Screen(item.title, scrolled) { padding ->
+        LazyColumn(Modifier.fillMaxSize(), state, contentPadding = padding) {
+            item {
+                Column(
+                    Modifier.padding(bottom = Vleer.gap),
+                    verticalArrangement = Arrangement.spacedBy(Vleer.gap),
+                ) {
+                    DetailHeader(
+                        item.artwork,
+                        item.title,
+                        subtitle,
+                        badges = Store.watch { Store.catalogBadges() },
+                    )
+                    if (credits.isNotEmpty()) {
+                        Column {
+                            credits.forEach { credit ->
+                                NavigationRow(
+                                    credit.name,
+                                    Modifier.padding(horizontal = Vleer.margin, vertical = 4.dp),
+                                    imageId = credit.artwork,
+                                    showsArt = true,
+                                    circular = true,
+                                    onClick = { Engine.openArtist(credit.name) { navigation.open(*it) } },
+                                )
+                            }
+                        }
+                    }
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(Vleer.gap, Alignment.CenterHorizontally),
+                    ) {
+                        CircleButton(R.drawable.ic_shuffle) {
+                            playTracks(tracks, shuffled = true)
+                        }
+                        VButton("Play", R.drawable.ic_play, Modifier.width(160.dp), Variant.ACCENT, tracks.isNotEmpty()) {
+                            playTracks(tracks)
+                        }
+                    }
+                }
+            }
+            trackRows(tracks)
+        }
+    }
+}
+
+@Composable
+private fun CatalogArtist(item: CatalogItem, source: String?) {
+    val navigation = LocalNavigation.current
+    val state = rememberLazyGridState()
+    val scrolled by rememberScrolled(state)
+    val loaded = held("catalog-artist:${item.id}", source) { source?.let { Catalogs.artist(it, item.id) } }
+    val page = loaded?.getOrNull()
+    val albums = page?.releases.orEmpty()
+    val status = when {
+        loaded?.isFailure == true -> "Could not load this page"
+        page == null -> "Loading..."
+        else -> null
+    }
+    val top = matched(page?.topSongs.orEmpty())
+    val badges = Store.watch { Store.catalogBadges() }
+
+    Screen(item.title, scrolled) { padding ->
+        LazyVerticalGrid(
+            GridCells.Adaptive(150.dp),
+            Modifier.fillMaxSize(),
+            state,
+            contentPadding = PaddingValues(
+                start = Vleer.margin,
+                end = Vleer.margin,
+                top = padding.calculateTopPadding(),
+                bottom = padding.calculateBottomPadding(),
+            ),
+            horizontalArrangement = Arrangement.spacedBy(Vleer.gap),
+            verticalArrangement = Arrangement.spacedBy(Vleer.gap),
+        ) {
+            item(span = { GridItemSpan(maxLineSpan) }) {
+                Column(verticalArrangement = Arrangement.spacedBy(Vleer.section)) {
+                    DetailHeader(
+                        item.artwork ?: page?.artwork,
+                        item.title,
+                        status ?: count(albums.size, "album"),
+                        circular = true,
+                        badges = badges,
+                    )
+                    if (top.isNotEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(Vleer.gap)) {
+                            SectionTitle("Top Songs")
+                            Column(Modifier.bleed(Vleer.margin)) {
+                                top.indices.forEach { TrackRow(top, it) }
+                            }
+                        }
+                    }
+                    if (albums.isNotEmpty()) SectionTitle("Discography", badges = badges)
+                }
+            }
+            items(albums) { album ->
+                MediaCard(
+                    album.artwork,
+                    album.title,
+                    listOfNotNull(album.year, album.trackCount?.let { count(it.toInt(), "song") }).joinToString(" · "),
+                ) { navigation.openCatalog(album) }
+            }
+            listOf("Appears On" to page?.appearsOn.orEmpty(), "Similar Artists" to page?.similar.orEmpty())
+                .forEach { (title, found) ->
+                    if (found.isEmpty()) return@forEach
+                    item(span = { GridItemSpan(maxLineSpan) }) {
+                        Box(Modifier.padding(top = Vleer.gap).bleed(Vleer.margin)) {
+                            Shelf(title, found, Store.watch { Store.catalogBadges() }) {
+                                CatalogCard(it, Modifier.width(130.dp), badged = false)
+                            }
+                        }
+                    }
+                }
+        }
     }
 }

@@ -1,3 +1,4 @@
+mod catalog;
 mod core;
 mod downloads;
 mod error;
@@ -10,6 +11,11 @@ mod settings;
 mod stream;
 mod types;
 
+pub use catalog::{
+    AlbumTrack, ArtistRelease, ArtistReleases, CatalogAlbumPage, CatalogArtistPage, CatalogCredit,
+    CatalogItem, CatalogRow, CatalogShelf, CatalogSource, LibraryPage, SearchEntry, SearchPage,
+    catalog_credits,
+};
 pub use core::{CoreEvent, CoreListener, VleerCore};
 pub use downloads::*;
 pub use error::VleerError;

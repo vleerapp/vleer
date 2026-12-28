@@ -1,5 +1,6 @@
-use vleer_core::data::models::{Cuid, Server};
-use vleer_core::data::sync::{ConnectStatus, Login, ServerStatus};
+use vleer_core::data::models::{Cuid, Server, SourceBadge};
+use vleer_core::data::streaming::APPLE_PLAYABLE;
+use vleer_core::data::sync::{AppleLogin, ConnectStatus, Login, ServerStatus};
 use vleer_core::events::BackgroundUiEvent;
 
 use crate::core::{Result, VleerCore};
@@ -42,8 +43,18 @@ fn detail(server: &Server, status: Option<&ServerStatus>) -> String {
             _ => format!("Syncing: {}", progress.stage.to_lowercase()),
         },
         Some(ServerStatus::Failed(error)) => format!("Error: {error}"),
-        None if server.last_synced.is_none() => format!("{} · Not synced yet", server.url),
-        None => format!("{} · {songs}", server.url),
+        None => {
+            let state = if server.last_synced.is_none() {
+                "Not synced yet".to_string()
+            } else {
+                songs
+            };
+            if server.kind.has_address() {
+                format!("{} · {state}", server.url)
+            } else {
+                state
+            }
+        }
     }
 }
 
@@ -55,7 +66,11 @@ impl VleerCore {
             .get_servers()?
             .into_iter()
             .filter(|server| !self.sync.is_removing(&server.id))
-            .map(Into::into)
+            .map(|server| {
+                let tag = self.db.source_tag(&server.name, server.kind);
+                let badge = SourceBadge::server(&tag).into();
+                ServerInfo::new(server, badge)
+            })
             .collect())
     }
 
@@ -95,12 +110,42 @@ impl VleerCore {
         );
     }
 
+    pub fn connect_apple(&self, server_id: Option<String>, music_token: String) {
+        self.sync.connect_apple(
+            self.db.clone(),
+            server_id.map(Cuid::from),
+            AppleLogin::MusicToken(music_token),
+        );
+    }
+
+    pub fn apple_playable(&self) -> bool {
+        APPLE_PLAYABLE
+    }
+
+    pub fn connect_apple_account(
+        &self,
+        server_id: Option<String>,
+        apple_id: String,
+        password: String,
+    ) {
+        self.sync.connect_apple(
+            self.db.clone(),
+            server_id.map(Cuid::from),
+            AppleLogin::Account { apple_id, password },
+        );
+    }
+
     pub fn connect_state(&self) -> ConnectState {
-        match self.sync.connect_status().1 {
+        let status = self.sync.connect_status().1;
+        let needs_plain_password = status.needs_plain_password();
+        match status {
             ConnectStatus::Idle => ConnectState::Idle,
             ConnectStatus::Connecting => ConnectState::Connecting,
             ConnectStatus::Connected { .. } => ConnectState::Connected,
-            ConnectStatus::Failed(message) => ConnectState::Failed { message },
+            ConnectStatus::Failed(message) => ConnectState::Failed {
+                message,
+                needs_plain_password,
+            },
         }
     }
 
@@ -133,6 +178,7 @@ impl VleerCore {
     pub fn sync_all(&self) {
         self.sync.sync_all(self.db.clone(), true);
     }
+
     pub fn refresh_servers(&self) {
         self.sync.refresh(self.db.clone());
     }

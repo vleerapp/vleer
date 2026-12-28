@@ -1,9 +1,13 @@
 package app.vleerapp.vleer.core
 
 import android.os.Looper
+import android.util.Log
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
@@ -17,11 +21,16 @@ import kotlinx.coroutines.yield
 import uniffi.vleer_ffi.AlbumDetails
 import uniffi.vleer_ffi.AlbumInfo
 import uniffi.vleer_ffi.ArtistInfo
+import uniffi.vleer_ffi.CatalogAlbumPage
+import uniffi.vleer_ffi.CatalogArtistPage
+import uniffi.vleer_ffi.CatalogItem
+import uniffi.vleer_ffi.CatalogShelf
 import uniffi.vleer_ffi.ItemKind
 import uniffi.vleer_ffi.LyricsInfo
 import uniffi.vleer_ffi.PlaylistInfo
 import uniffi.vleer_ffi.SongInfo
 import uniffi.vleer_ffi.SongOrder
+import uniffi.vleer_ffi.SourceBadges
 import uniffi.vleer_ffi.VleerCore
 import java.util.concurrent.ConcurrentHashMap
 
@@ -41,6 +50,8 @@ object Store {
 
     private const val VISIBLE = 48
     private const val SETTLE = 250L
+
+    private val unsourced = SourceBadges(emptyList(), "")
 
     private val slots = ConcurrentHashMap<String, Slot>()
     private val version = mutableIntStateOf(0)
@@ -104,7 +115,12 @@ object Store {
 
     fun servers() = peek("servers", emptyList()) { servers().map { it to serverState(it.id) } }
 
-    fun marker(id: String) = peek("marker:$id", null) { sourceMarker(ItemKind.SONG, id) }
+    fun catalogSource() = peek("catalog", null) { catalogSource() }
+
+    fun badges(kind: ItemKind, id: String, apple: Boolean = false) =
+        peek("badges:$kind:$id:$apple", unsourced) { sourceBadges(kind, id, apple) }
+
+    fun catalogBadges() = peek("catalogBadges", unsourced) { catalogBadges() }
 
     fun album(id: String) = peek("album:$id", AlbumPage(null, null, emptyList())) {
         AlbumPage(albumInfo(id), albumDetails(id), albumSongs(id))
@@ -154,6 +170,12 @@ object Store {
         }
     }
 
+    fun reloadPrefix(prefix: String) {
+        scope.launch {
+            if (slots.keys.filter { it.startsWith(prefix) }.count(::update) > 0) publish()
+        }
+    }
+
     private fun prime() {
         songs()
         albums()
@@ -167,6 +189,8 @@ object Store {
         added()
         queue()
         servers()
+        catalogSource()
+        catalogBadges()
     }
 
     private fun update(key: String): Boolean {
@@ -201,7 +225,7 @@ object Store {
             artists().forEach { add { artist(it.id, it.name) } }
             playlists().forEach { add { playlist(it.id) } }
             genres().forEach { add { genre(it.id) } }
-            songs().forEach { add { marker(it.id) } }
+            songs().forEach { add { badges(ItemKind.SONG, it.id) } }
         }
         for (page in pages) {
             if (!dirty.isEmpty) return
@@ -221,6 +245,74 @@ object Store {
             if (!dirty.isEmpty || Covers.full()) return
             Covers.load(id, large = false)
             yield()
+        }
+    }
+}
+
+object Catalogs {
+    private val items = ConcurrentHashMap<String, CatalogItem>()
+    private val loaded = ConcurrentHashMap<String, Any>()
+    private val inFlight = ConcurrentHashMap<String, Deferred<Result<Any?>>>()
+    private val requests = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var shelved by mutableStateOf<Pair<String, List<CatalogShelf>>?>(null)
+
+    fun keep(item: CatalogItem) = "${item.kind.name}:${item.id}".also { items[it] = item }
+
+    fun item(key: String) = items[key]
+
+    @Composable
+    fun shelves(): List<CatalogShelf> {
+        val source = Store.watch { Store.catalogSource() }?.id
+        LaunchedEffect(source) {
+            if (source == null || shelved?.first == source) return@LaunchedEffect
+            withContext(Dispatchers.IO) { runCatching { Engine.core.catalogShelves() }.getOrNull() }
+                ?.let { shelved = source to it }
+        }
+        return shelved?.takeIf { it.first == source }?.second.orEmpty()
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private suspend fun <T : Any> load(key: String, fetch: VleerCore.() -> T?): Result<T?> {
+        (loaded[key] as T?)?.let { return Result.success(it) }
+        val request = requests.async(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+            runCatching { Engine.core.fetch() as Any? }
+        }
+        val shared = inFlight.putIfAbsent(key, request) ?: request
+        if (shared === request) request.start()
+        return shared.await().map { value ->
+            (value as T?)?.also { loaded[key] = it }
+        }.also {
+            inFlight.remove(key, shared)
+        }
+            .onFailure { Log.w("vleer", "could not load from the catalog", it) }
+    }
+
+    private fun tracksKey(source: String, item: CatalogItem) = "$source:${item.kind.name}:${item.id}"
+
+    private fun searchKey(source: String, term: String) = "$source:search:$term"
+
+    suspend fun tracks(source: String, item: CatalogItem) =
+        load(tracksKey(source, item)) { catalogTracks(item.kind, item.id) }
+
+    @Suppress("UNCHECKED_CAST")
+    fun searched(source: String, term: String) = loaded[searchKey(source, term)] as List<CatalogItem>?
+
+    suspend fun search(source: String, term: String) = load(searchKey(source, term)) { catalogSearch(term) }
+
+    suspend fun artist(source: String, id: String): Result<CatalogArtistPage?> =
+        load("$source:artist:$id") { catalogArtist(id) }
+
+    suspend fun libraryArtist(source: String, id: String): Result<CatalogArtistPage?> =
+        load("$source:library-artist:$id") { catalogLibraryArtist(id) }
+
+    suspend fun libraryAlbum(source: String, id: String): Result<CatalogAlbumPage?> =
+        load("$source:library-album:$id") { catalogLibraryAlbum(id) }
+
+    fun preload(item: CatalogItem) {
+        val source = Store.catalogSource()?.id ?: return
+        requests.launch {
+            if (item.kind == ItemKind.ARTIST) artist(source, item.id)
+            else tracks(source, item)
         }
     }
 }

@@ -1,9 +1,9 @@
 package app.vleerapp.vleer.ui
 
-import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.input.pointer.PointerEventPass
-import androidx.compose.ui.input.pointer.changedToDown
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.changedToDown
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.ExitTransition
@@ -77,7 +77,7 @@ private fun NavBackStackEntry.text(name: String) = arguments?.getString(name).or
 
 private val push = tween<IntOffset>(400, easing = Ease)
 
-private fun modal(route: String?) = route == "serverForm" || route == "serverEdit/{id}"
+private fun modal(route: String?) = route == "serverForm" || route == "appleForm" || route == "serverEdit/{id}"
 
 private fun tab(route: String?) = route?.endsWith("/root") == true
 
@@ -159,6 +159,7 @@ fun Root() {
         LocalNavigation provides navigation,
         LocalBottomInset provides with(density) { chrome.toDp() },
     ) {
+        ApplePromptDialog()
         Box(
             Modifier.fillMaxSize().background(Vleer.background).pointerInput(Unit) {
                 awaitPointerEventScope {
@@ -192,6 +193,8 @@ fun Root() {
                 page("server/{id}") { ServerDetail(it.text("id")) }
                 page("serverForm") { ServerForm(null) }
                 page("addServer") { ServerForm(null) }
+                page("appleForm") { AppleForm(null) }
+                page("catalog/{key}") { CatalogPage(it.text("key")) }
                 page("serverEdit/{id}") { ServerForm(it.text("id")) }
                 page("missing/{folder}") { Missing(it.text("folder")) }
             }

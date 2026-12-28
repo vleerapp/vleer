@@ -1,5 +1,8 @@
 package app.vleerapp.vleer.ui
 
+import androidx.compose.ui.Alignment
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
@@ -24,6 +27,8 @@ import app.vleerapp.vleer.R
 import app.vleerapp.vleer.core.Engine
 import app.vleerapp.vleer.core.Store
 import java.io.File
+import uniffi.vleer_ffi.SourceBadge
+import uniffi.vleer_ffi.localBadge
 
 @Composable
 fun AppMenu() {
@@ -44,13 +49,15 @@ fun AppMenu() {
             val servers = Store.live("servers", 700, emptyList()) { servers().map { it to serverState(it.id) } }
             val messages = Store.live("status", 700, emptyList()) { statusMessages() }
 
+            val local = remember { localBadge() }
             Header("Music Folders")
             folders.forEach { folder ->
                 val available = File(folder.path).canRead()
                 val missing = folder.missing.toInt()
                 MenuEntry(
                     folder.path.substringAfterLast('/'),
-                    R.drawable.ic_local,
+                    R.drawable.ic_warning.takeIf { !available },
+                    badge = local,
                     detail = when {
                         !available -> "This folder cannot be opened"
                         missing > 0 -> "${count(missing, "song")} missing"
@@ -74,7 +81,9 @@ fun AppMenu() {
                 val failed = state?.failed == true
                 MenuEntry(
                     server.name,
-                    if (failed) R.drawable.ic_warning else R.drawable.ic_remote,
+                    R.drawable.ic_warning.takeIf { failed },
+                    badge = server.badge,
+                    named = true,
                     detail = state?.detail ?: server.url,
                     color = if (failed) Vleer.warning else Vleer.text,
                     trailing = {
@@ -125,16 +134,33 @@ fun MenuSeparator() {
 @Composable
 fun MenuEntry(
     title: String,
-    icon: Int,
+    icon: Int?,
     detail: String? = null,
     color: Color = Vleer.text,
+    badge: SourceBadge? = null,
+    named: Boolean = false,
     trailing: (@Composable () -> Unit)? = null,
     onClick: () -> Unit,
 ) {
     DropdownMenuItem(
         text = {
-            Column {
-                Text(title, color = color, style = Type.body, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Column(verticalArrangement = Arrangement.spacedBy(if (badge != null) 4.dp else 0.dp)) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(Vleer.gapSmall),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (!named) {
+                        Text(
+                            title,
+                            Modifier.weight(1f, fill = false),
+                            color = color,
+                            style = Type.body,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (badge != null) SourceBadgeView(badge, large = named)
+                }
                 if (detail != null) {
                     Text(
                         detail,
@@ -146,7 +172,7 @@ fun MenuEntry(
                 }
             }
         },
-        leadingIcon = { VIcon(icon, color) },
+        leadingIcon = icon?.let { { VIcon(it, color) } },
         trailingIcon = trailing,
         onClick = onClick,
     )

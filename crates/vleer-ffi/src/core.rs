@@ -19,6 +19,7 @@ use vleer_core::executor::Executor;
 use vleer_core::media::decoded::DecodedStream;
 use vleer_core::media::queue::Queue;
 use vleer_core::paths;
+use vleer_core::prompt::{self, Answer, Ask};
 use vleer_core::services::lastfm::{LastfmClient, LastfmScrobbler};
 use vleer_core::services::listenbrainz::ListenbrainzClient;
 use vleer_core::services::lrclib::LrclibClient;
@@ -74,6 +75,28 @@ pub fn set_secret_vault(vault: Arc<dyn SecretVault>) {
 }
 
 #[uniffi::export(with_foreign)]
+pub trait ApplePrompter: Send + Sync {
+    fn verification_code(&self, title: String, message: String) -> Option<String>;
+    fn choose(&self, title: String, message: String, buttons: Vec<String>) -> Option<u32>;
+}
+
+#[uniffi::export]
+pub fn set_apple_prompter(prompter: Arc<dyn ApplePrompter>) {
+    prompt::set_handler(Box::new(move |ask| match ask {
+        Ask::Code { title, message } => {
+            prompter.verification_code(title, message).map(Answer::Text)
+        }
+        Ask::Dialog {
+            title,
+            message,
+            buttons,
+        } => prompter
+            .choose(title, message, buttons)
+            .map(|index| Answer::Choice(index as usize)),
+    }));
+}
+
+#[uniffi::export(with_foreign)]
 pub trait CoreListener: Send + Sync {
     fn on_event(&self, event: CoreEvent);
 }
@@ -115,7 +138,7 @@ impl VleerCore {
         let writer = std::io::stderr;
         let _ = tracing_subscriber::fmt()
             .with_env_filter(tracing_subscriber::EnvFilter::new(
-                "vleer_core=debug,vleer_ffi=debug",
+                "vleer_core=debug,vleer_ffi=debug,vleer_fairplay=info",
             ))
             .with_ansi(false)
             .with_writer(writer)
@@ -365,6 +388,9 @@ impl VleerCore {
     }
 
     pub fn image(&self, image_id: String) -> Result<Option<Vec<u8>>> {
+        if image_id.starts_with("https://") {
+            return Ok(Some(crate::catalog::artwork(&image_id)?));
+        }
         Ok(self.db.get_image(&image_id)?.map(|image| image.data))
     }
 
@@ -532,10 +558,14 @@ impl VleerCore {
                 &self.db,
                 &song_id,
                 &self.config.get().servers.stream,
+                song.duration,
                 song.lufs.is_none(),
                 Some(self.notifier.clone()),
             )?,
         };
+        if let Some(measured) = stream.measured_info() {
+            info = measured.clone();
+        }
         info.signal = Some(stream.signal());
         let info = AudioInfo {
             origin,

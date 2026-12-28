@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -44,6 +45,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -72,6 +74,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import app.vleerapp.vleer.R
 import app.vleerapp.vleer.core.Engine
@@ -82,12 +85,17 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import uniffi.vleer_ffi.SourceBadge
+import uniffi.vleer_ffi.localBadge
 import uniffi.vleer_ffi.ConnectState
 import uniffi.vleer_ffi.IntegrationsInfo
 import uniffi.vleer_ffi.MissingFile
 import uniffi.vleer_ffi.QualityInfo
 import uniffi.vleer_ffi.QualityKind
 import uniffi.vleer_ffi.ServerDraft
+import uniffi.vleer_ffi.ServerInfo
+import uniffi.vleer_ffi.ServerKind
+import uniffi.vleer_ffi.ServerState
 import uniffi.vleer_ffi.VleerException
 import uniffi.vleer_ffi.aboutInfo
 import java.io.File
@@ -121,15 +129,15 @@ private fun Group(content: @Composable ColumnScope.() -> Unit) {
 
 @Composable
 fun Section(title: String, content: @Composable ColumnScope.() -> Unit) {
-    Column(verticalArrangement = Arrangement.spacedBy(Vleer.gapSmall)) {
-        SectionTitle(title)
+    Column(verticalArrangement = Arrangement.spacedBy(Vleer.gap)) {
+        Text(title, Modifier.fillMaxWidth(), color = Vleer.text, style = Type.subtextStrong)
         Group(content)
     }
 }
 
 @Composable
-fun Divider() {
-    Box(Modifier.fillMaxWidth().height(1.dp).separator(Vleer.gap + 24.dp + Vleer.gap))
+fun Divider(start: Dp = Vleer.gap + 24.dp + Vleer.gap) {
+    Box(Modifier.fillMaxWidth().height(1.dp).separator(start))
 }
 
 @Composable
@@ -148,10 +156,11 @@ fun Note(text: String, color: Color = Vleer.textSecondary) {
 
 @Composable
 fun LinkRow(
-    icon: Int,
+    icon: Int?,
     title: String,
     subtitle: String? = null,
     color: Color = Vleer.text,
+    badge: SourceBadge? = null,
     onClick: () -> Unit,
 ) {
     Row(
@@ -160,10 +169,12 @@ fun LinkRow(
         horizontalArrangement = Arrangement.spacedBy(Vleer.gap),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        VIcon(icon, color)
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Line(title, color)
-            if (!subtitle.isNullOrEmpty()) Line(subtitle, Vleer.textSecondary, Type.subtext)
+        if (icon != null) VIcon(icon, color)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(if (badge != null) 4.dp else 2.dp)) {
+            if (badge != null) SourceBadgeView(badge, large = true) else Line(title, color)
+            if (!subtitle.isNullOrEmpty()) {
+                Line(subtitle, if (badge != null && color != Vleer.text) color else Vleer.textSecondary, Type.subtext)
+            }
         }
         VIcon(R.drawable.ic_arrow_right, Vleer.textMuted)
     }
@@ -190,14 +201,26 @@ private fun ValueRow(title: String, value: String) {
 }
 
 @Composable
-private fun ControlRow(title: String, detail: String? = null, control: @Composable () -> Unit = {}) {
+private fun ControlRow(
+    title: String,
+    detail: String? = null,
+    badge: SourceBadge? = null,
+    control: @Composable () -> Unit = {},
+) {
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = Vleer.gap, vertical = 12.dp),
+        Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(horizontal = Vleer.gap, vertical = 16.dp),
         horizontalArrangement = Arrangement.spacedBy(Vleer.gapSmall),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(Modifier.weight(1f).padding(end = Vleer.gapSmall), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(title, color = Vleer.text, style = Type.body)
+        Column(Modifier.weight(1f).padding(end = Vleer.gapSmall), verticalArrangement = Arrangement.spacedBy(Vleer.gapSmall)) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(Vleer.gapSmall),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+                itemVerticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(title, color = Vleer.text, style = Type.body)
+                if (badge != null) SourceBadgeView(badge)
+            }
             if (!detail.isNullOrEmpty()) Note(detail)
         }
         control()
@@ -353,6 +376,7 @@ fun StatusList(modifier: Modifier = Modifier) {
 fun Settings() {
     val navigation = LocalNavigation.current
     val servers = Store.watch { Store.servers() }.map { it.first }
+    val streams = servers.any { it.kind == ServerKind.SUBSONIC }
     Page("Settings") {
         StatusList()
         Group {
@@ -361,8 +385,10 @@ fun Settings() {
             LinkRow(R.drawable.ic_note, "Appearance") { navigation.open("settings", "appearance") }
         }
         Group {
-            LinkRow(R.drawable.ic_play, "Playback") { navigation.open("settings", "playback") }
-            Divider()
+            if (streams) {
+                LinkRow(R.drawable.ic_play, "Playback") { navigation.open("settings", "playback") }
+                Divider()
+            }
             LinkRow(R.drawable.ic_settings, "Equalizer", "Parametric, 10 bands") {
                 navigation.open("settings", "equalizer")
             }
@@ -370,7 +396,7 @@ fun Settings() {
         Group {
             LinkRow(
                 R.drawable.ic_remote,
-                "OpenSubsonic",
+                "Sources",
                 if (servers.isEmpty()) "None connected" else "${servers.size} connected",
             ) { navigation.open("settings", "servers") }
         }
@@ -447,33 +473,56 @@ private fun General() {
     val navigation = LocalNavigation.current
     var problem by remember { mutableStateOf<String?>(null) }
     val folders = Store.live("folders", 1000, emptyList()) { scanFolders() }
+    val local = remember { localBadge() }
 
     val choose = rememberFolderPicker { problem = it }
 
     Page("General") {
         Section("Library") {
-            ControlRow("Add music folder", "Vleer scans these folders for songs") { Pill("Add folder") { choose(null) } }
+            ControlRow("Add music folder") { Pill("Add folder") { choose(null) } }
             folders.forEach { folder ->
                 Divider()
                 val missing = folder.missing.toInt()
                 val available = File(folder.path).canRead()
-                ControlRow(
-                    folder.path.substringAfterLast('/'),
-                    when {
+                Column(
+                    Modifier.fillMaxWidth().padding(horizontal = Vleer.gap, vertical = Vleer.gap),
+                    verticalArrangement = Arrangement.spacedBy(Vleer.gapSmall),
+                ) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(Vleer.gap),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        SourceBadgeView(local)
+                        Text(
+                            folder.path.substringAfterLast('/'),
+                            Modifier.weight(1f),
+                            color = Vleer.text,
+                            style = Type.body,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    val detail = when {
                         !available -> "This folder cannot be opened"
                         missing > 0 -> "${count(missing, "song")} missing from disk"
                         else -> null
-                    },
-                ) {
-                    if (missing > 0 && available) {
-                        CircleButton(R.drawable.ic_warning, Modifier.size(40.dp), Vleer.warning, 40.dp) {
-                            navigation.open("missing", folder.path)
-                        }
                     }
-                    Pill("Replace") { choose(folder.path) }
-                    CircleButton(R.drawable.ic_x, Modifier.size(40.dp), Vleer.textSecondary, 40.dp) {
-                        Engine.perform { removeScanFolder(folder.path) }
-                        Store.reload("folders")
+                    if (detail != null) Note(detail, if (available) Vleer.textSecondary else Vleer.warning)
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(Vleer.gapSmall, Alignment.End),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (missing > 0 && available) {
+                            CircleButton(R.drawable.ic_warning, Modifier.size(40.dp), Vleer.warning, 40.dp) {
+                                navigation.open("missing", folder.path)
+                            }
+                        }
+                        Pill("Replace") { choose(folder.path) }
+                        CircleButton(R.drawable.ic_x, Modifier.size(40.dp), Vleer.textSecondary, 40.dp) {
+                            Engine.perform { removeScanFolder(folder.path) }
+                            Store.reload("folders")
+                        }
                     }
                 }
             }
@@ -482,12 +531,12 @@ private fun General() {
         Group {
             ControlRow(
                 "Force full scan",
-                "Reads every file in your folders again, even if it has not changed. Runs in the background",
+                "Rechecks every file in your music folders",
             ) { Pill("Scan") { Engine.perform { forceRescan() } } }
             Divider()
             ControlRow(
                 "Refetch metadata",
-                "Downloads song, album and artist info, genres and artwork from OpenMusicMetadata again for your whole library. Runs in the background and can take a while",
+                "Refreshes song, album and artist details and artwork",
             ) { Pill("Refetch") { Engine.perform { refetchMetadata() } } }
         }
         StatusList()
@@ -598,6 +647,7 @@ private fun EqualizerPage() {
                 commit(Bands(it, bands.frequencies, bands.gains, bands.qValues))
             }
         }
+        if (!bands.enabled) return@Page
         Column(
             Modifier.fillMaxWidth().clip(Vleer.panel).background(Vleer.element).padding(Vleer.gap),
             verticalArrangement = Arrangement.spacedBy(Vleer.gapSmall),
@@ -653,39 +703,56 @@ private fun Servers() {
     }
     val servers = Store.watch { Store.servers() }
     val usage = Store.read("usage", null) { downloadUsage() }
-    Page("OpenSubsonic") {
-        Note("Mixes songs and playlists from Subsonic and OpenSubsonic servers into your library")
-        Group {
-            if (servers.isEmpty()) Box(Modifier.padding(Vleer.gap)) { Note("No servers connected") }
-            servers.forEachIndexed { index, (server, state) ->
-                val failed = state?.failed == true
-                LinkRow(
-                    if (failed) R.drawable.ic_warning else R.drawable.ic_remote,
-                    server.name,
-                    state?.detail ?: server.url,
-                    if (failed) Vleer.warning else Vleer.text,
-                ) { navigation.open("server", server.id) }
-                state?.ratio?.let { RatioBar(it) }
-                if (index < servers.lastIndex) Divider()
-            }
+    Page("Sources") {
+        Section("OpenSubsonic") {
+            ControlRow(
+                "Add server",
+                "Mixes songs and playlists from Subsonic and OpenSubsonic servers into your library",
+            ) { Pill("Add") { navigation.open("serverForm") } }
+            ServerRows(servers.filter { it.first.kind == ServerKind.SUBSONIC })
         }
-        Column(verticalArrangement = Arrangement.spacedBy(Vleer.gapSmall)) {
-            VButton("Add server", R.drawable.ic_plus, Modifier.fillMaxWidth()) { navigation.open("serverForm") }
-            if (servers.isNotEmpty()) {
-                VButton("Sync All", R.drawable.ic_download, Modifier.fillMaxWidth()) { Engine.perform { syncAll() } }
+        Section("Apple Music") {
+            val accounts = servers.filter { it.first.kind == ServerKind.APPLE }
+            if (accounts.isEmpty()) {
+                ControlRow(
+                    "Not signed in",
+                    if (remember { Engine.core.applePlayable() }) {
+                        "Adds your Apple Music library, search and recommendations, and plays its songs"
+                    } else {
+                        "Adds your Apple Music library, search and recommendations. Songs cannot be played on this device"
+                    },
+                ) { Pill("Sign in") { navigation.open("appleForm") } }
             }
+            ServerRows(accounts, divided = false)
         }
-        Group {
-            val text = usage?.let {
-                if (it.count == 0UL) {
-                    "Nothing downloaded yet"
-                } else {
-                    val megabytes = String.format(Locale.US, "%.1f", it.bytes.toDouble() / 1_048_576)
-                    "${count(it.count.toInt(), "song")} · $megabytes MB"
+        if (servers.isNotEmpty()) {
+            VButton("Sync All", R.drawable.ic_download, Modifier.fillMaxWidth()) { Engine.perform { syncAll() } }
+        }
+        usage?.takeIf { it.count > 0UL }?.let {
+            val megabytes = String.format(Locale.US, "%.1f", it.bytes.toDouble() / 1_048_576)
+            Group {
+                ControlRow("Downloads", "${count(it.count.toInt(), "song")} · $megabytes MB") {
+                    Pill("Remove all") { Engine.perform { removeAllDownloads() } }
                 }
             }
-            ControlRow("Downloads", text) { Pill("Remove all") { Engine.perform { removeAllDownloads() } } }
         }
+    }
+}
+
+@Composable
+private fun ServerRows(servers: List<Pair<ServerInfo, ServerState?>>, divided: Boolean = true) {
+    val navigation = LocalNavigation.current
+    servers.forEachIndexed { index, (server, state) ->
+        val failed = state?.failed == true
+        if (divided || index > 0) Divider(Vleer.gap)
+        LinkRow(
+            R.drawable.ic_warning.takeIf { failed },
+            server.name,
+            state?.detail ?: server.url,
+            if (failed) Vleer.warning else Vleer.text,
+            server.badge,
+        ) { navigation.open("server", server.id) }
+        state?.ratio?.let { RatioBar(it) }
     }
 }
 
@@ -704,13 +771,20 @@ fun ServerDetail(id: String) {
     val state = entry?.second
     var removal by remember { mutableStateOf<String?>(null) }
     val current = server ?: return
+    val apple = current.kind == ServerKind.APPLE
+    val scrobbling = Store.read("integrations", null) { integrations() }
+        ?.let { it.lastfmConnected || it.listenbrainzConnected } == true
+    val removeLabel = if (apple) "Sign Out" else "Remove Server"
 
     Page(current.name) {
+        SourceBadgeView(current.badge, large = true)
         Group {
-            ValueRow("Address", current.url)
-            Divider()
-            ValueRow("User", current.username ?: "None")
-            Divider()
+            if (!apple) {
+                ValueRow("Address", current.url)
+                Divider()
+                ValueRow("User", current.username ?: "None")
+                Divider()
+            }
             ValueRow("Songs", current.songCount.toString())
             Divider()
             ValueRow("Last Synced", current.lastSynced ?: "Never")
@@ -721,22 +795,28 @@ fun ServerDetail(id: String) {
         }
         Column(verticalArrangement = Arrangement.spacedBy(Vleer.gapSmall)) {
             VButton("Sync", R.drawable.ic_download, Modifier.fillMaxWidth()) { Engine.perform { syncServer(id) } }
-            VButton("Edit", R.drawable.ic_properties, Modifier.fillMaxWidth()) { navigation.open("serverEdit", id) }
+            if (!apple || state?.failed == true || remember { Engine.core.applePlayable() }) {
+                VButton(if (apple) "Sign in again" else "Edit", R.drawable.ic_properties, Modifier.fillMaxWidth()) {
+                    navigation.open("serverEdit", id)
+                }
+            }
         }
-        Group {
-            ToggleRow(
-                "Server scrobbles",
-                "Turn on if this server already forwards your plays to Last.fm or ListenBrainz. Vleer then skips its own submissions for songs from this server",
-                current.scrobbles,
-            ) { value -> Engine.perform { setServerScrobbles(id, value) } }
+        if (!apple && (scrobbling || current.scrobbles)) {
+            Group {
+                ToggleRow(
+                    "Server scrobbles",
+                    "Turn on if this server already sends your plays to Last.fm or ListenBrainz, so they are not counted twice",
+                    current.scrobbles,
+                ) { value -> Engine.perform { setServerScrobbles(id, value) } }
+            }
         }
-        VButton("Remove Server", R.drawable.ic_trash, Modifier.fillMaxWidth(), Variant.DESTRUCTIVE) {
+        VButton(removeLabel, R.drawable.ic_trash, Modifier.fillMaxWidth(), Variant.DESTRUCTIVE) {
             scope.launch {
                 val only = withContext(Dispatchers.IO) { runCatching { Engine.core.songsOnlyOnServer(id) }.getOrNull() }
                 removal = when {
-                    only == null -> "Songs from this server leave your library."
-                    only.used > 0 -> "Removing it drops ${only.songs} songs only found here. ${only.used} are favorites, pinned or in playlists"
-                    else -> "Removing it drops ${only.songs} songs only found here"
+                    only == null -> "Songs only found here leave your library"
+                    only.used > 0 -> "${count(only.songs.toInt(), "song")} only found here will leave your library. ${only.used} of them are favorites, pinned or in playlists"
+                    else -> "${count(only.songs.toInt(), "song")} only found here will leave your library"
                 }
             }
         }
@@ -746,14 +826,14 @@ fun ServerDetail(id: String) {
         AlertDialog(
             onDismissRequest = { removal = null },
             containerColor = Vleer.element,
-            title = { Text("Remove ${current.name}?", style = Type.sectionTitle) },
+            title = { Text(if (apple) "Sign out of Apple Music?" else "Remove ${current.name}?", style = Type.sectionTitle) },
             text = { Note(message) },
             confirmButton = {
                 TextButton({
                     removal = null
                     Engine.perform { removeServer(id) }
                     navigation.popBackStack()
-                }) { Text("Remove Server", color = Vleer.destructive, style = Type.body) }
+                }) { Text(removeLabel, color = Vleer.destructive, style = Type.body) }
             },
             dismissButton = { TextButton({ removal = null }) { Text("Cancel", style = Type.body) } },
         )
@@ -766,71 +846,160 @@ fun ServerForm(id: String?) {
         ServerFields(null, "", "", "", "")
     } else {
         val server = Store.watch { Store.servers() }.firstOrNull { it.first.id == id }?.first
-        server?.let { ServerFields(id, it.name, it.url, it.username.orEmpty(), it.auth) }
+        server?.let {
+            if (it.kind == ServerKind.APPLE) {
+                AppleForm(id, it.username.orEmpty())
+            } else {
+                ServerFields(id, it.name, it.url, it.username.orEmpty(), it.auth)
+            }
+        }
     }
 }
 
 @Composable
-private fun ServerFields(id: String?, initialName: String, initialUrl: String, initialUser: String, auth: String) {
+private fun rememberConnect(): MutableState<ConnectState> {
     val navigation = LocalNavigation.current
-    var name by rememberSaveable { mutableStateOf(initialName) }
-    var url by rememberSaveable { mutableStateOf(initialUrl) }
-    var username by rememberSaveable { mutableStateOf(initialUser) }
-    var password by remember { mutableStateOf("") }
-    var apiKey by remember { mutableStateOf("") }
-    var plain by rememberSaveable { mutableStateOf(auth == "password") }
-    var state by remember { mutableStateOf<ConnectState>(ConnectState.Idle) }
-    val connecting = state is ConnectState.Connecting
-    val usesKey = auth == "apikey"
-    val incomplete = url.isBlank() || (id == null && apiKey.isEmpty() && (username.isEmpty() || password.isEmpty()))
+    val state = remember { mutableStateOf<ConnectState>(ConnectState.Idle) }
+    val connecting = state.value is ConnectState.Connecting
 
     LaunchedEffect(Unit) { Engine.core.resetConnectState() }
     LaunchedEffect(connecting) {
         while (connecting) {
             delay(300)
-            state = Engine.core.connectState()
-            if (state is ConnectState.Connected) {
+            state.value = Engine.core.connectState()
+            if (state.value is ConnectState.Connected) {
                 Engine.core.resetConnectState()
                 navigation.popBackStack()
                 break
             }
         }
     }
+    return state
+}
+
+@Composable
+fun AppleForm(id: String?, initialEmail: String = "") {
+    val playable = remember { Engine.core.applePlayable() }
+    var withToken by rememberSaveable { mutableStateOf(!playable) }
+    var email by rememberSaveable { mutableStateOf(initialEmail) }
+    var password by remember { mutableStateOf("") }
+    var token by remember { mutableStateOf("") }
+    val uri = LocalUriHandler.current
+    var state by rememberConnect()
+    val connecting = state is ConnectState.Connecting
+
+    Page("Apple Music") {
+        if (playable) {
+            Group {
+                ControlRow("Sign in with") {
+                    Picker(listOf(false, true), withToken, { if (it) "Music token" else "Email" }) { withToken = it }
+                }
+            }
+        }
+        if (withToken) {
+            Group {
+                ControlRow(
+                    "Get your token",
+                    "Sign in on the website on a computer, open the browser's developer tools and copy the media-user-token cookie",
+                ) { Pill("Open website") { uri.openUri("https://music.apple.com") } }
+            }
+            Field("Music token", token, { token = it }, "media-user-token", "Paste the copied value here", secret = true)
+            VButton(
+                if (connecting) "Connecting…" else "Connect",
+                R.drawable.ic_link,
+                Modifier.fillMaxWidth(),
+                enabled = token.isNotBlank() && !connecting,
+            ) {
+                state = ConnectState.Connecting
+                Engine.core.connectApple(id, token)
+            }
+        } else {
+            Field("Email", email, { email = it }, "name@example.com", "The one you use for Apple Music", keyboard = KeyboardType.Email)
+            Field(
+                "Password",
+                password,
+                { password = it },
+                if (initialEmail.isEmpty()) "Password" else "Leave empty to keep",
+                "Apple may ask you for a verification code",
+                secret = true,
+            )
+            VButton(
+                if (connecting) "Signing in…" else "Sign in",
+                R.drawable.ic_link,
+                Modifier.fillMaxWidth(),
+                Variant.ACCENT,
+                email.isNotBlank() && (password.isNotEmpty() || initialEmail.isNotEmpty()) && !connecting,
+            ) {
+                state = ConnectState.Connecting
+                Engine.core.connectAppleAccount(id, email.trim(), password)
+            }
+        }
+        val failed = state as? ConnectState.Failed
+        if (failed != null) {
+            Note("Error: ${failed.message}", Vleer.destructive)
+        } else {
+            Note("Signs in and downloads your library")
+        }
+    }
+}
+
+@Composable
+private fun ServerFields(id: String?, initialName: String, initialUrl: String, initialUser: String, auth: String) {
+    var name by rememberSaveable { mutableStateOf(initialName) }
+    var url by rememberSaveable { mutableStateOf(initialUrl) }
+    var username by rememberSaveable { mutableStateOf(initialUser) }
+    var password by remember { mutableStateOf("") }
+    var apiKey by remember { mutableStateOf("") }
+    var plain by rememberSaveable { mutableStateOf(auth == "password") }
+    var state by rememberConnect()
+    val connecting = state is ConnectState.Connecting
+    val failed = state as? ConnectState.Failed
+    val savedKey = auth == "apikey"
+    val savedPassword = id != null && !savedKey
+    var withKey by rememberSaveable { mutableStateOf(savedKey) }
+    val incomplete = url.isBlank() || if (withKey) {
+        apiKey.isBlank() && !savedKey
+    } else {
+        username.isBlank() || (password.isEmpty() && !savedPassword)
+    }
 
     Page(if (id == null) "Add Server" else "Edit Server") {
-        Field("Name", name, { name = it }, "Defaults to the address", "Shown in this list and when you hover a song's source icon")
-        Field(
-            "Address",
-            url,
-            { url = it },
-            "https://music.example.com",
-            if (id == null) "Any Subsonic or OpenSubsonic server" else "To use another address, remove this server and add it again",
-            keyboard = KeyboardType.Uri,
-            enabled = id == null,
-        )
-        Field("Username", username, { username = it }, "Username", "Not needed with an API key")
-        Field(
-            "Password",
-            password,
-            { password = it },
-            if (id != null && !usesKey) "Leave empty to keep" else "Password",
-            "Not needed with an API key",
-            secret = true,
-        )
-        Field(
-            "API key",
-            apiKey,
-            { apiKey = it },
-            if (usesKey) "Leave empty to keep" else "API key",
-            "Optional, if your server supports it",
-            secret = true,
-        )
+        if (id == null) {
+            Field(
+                "Address",
+                url,
+                { url = it },
+                "https://music.example.com",
+                "Any Subsonic or OpenSubsonic server",
+                keyboard = KeyboardType.Uri,
+            )
+        }
+        Field("Name", name, { name = it }, "Defaults to the address", "Shown on the source badge")
         Group {
-            ToggleRow(
-                "Allow plain password login",
-                "Only for servers without token login. Your password is sent readably, so use https",
-                plain,
-            ) { plain = it }
+            ControlRow("Sign in with") {
+                Picker(listOf(false, true), withKey, { if (it) "API key" else "Password" }) { withKey = it }
+            }
+        }
+        if (withKey) {
+            Field("API key", apiKey, { apiKey = it }, if (savedKey) "Leave empty to keep" else "API key", secret = true)
+        } else {
+            Field("Username", username, { username = it }, "Username")
+            Field(
+                "Password",
+                password,
+                { password = it },
+                if (savedPassword) "Leave empty to keep" else "Password",
+                secret = true,
+            )
+            if (plain || failed?.needsPlainPassword == true) {
+                Group {
+                    ToggleRow(
+                        "Allow plain password login",
+                        "This server needs your password sent readably, so use https",
+                        plain,
+                    ) { plain = it }
+                }
+            }
         }
         VButton(
             when {
@@ -844,9 +1013,14 @@ private fun ServerFields(id: String?, initialName: String, initialUrl: String, i
             !incomplete && !connecting,
         ) {
             state = ConnectState.Connecting
-            Engine.core.saveServer(id, ServerDraft(name, url, username, password, apiKey, plain))
+            val draft = if (withKey) {
+                ServerDraft(name, url, "", "", apiKey, false)
+            } else {
+                ServerDraft(name, url, username, password, "", plain)
+            }
+            Engine.core.saveServer(id, draft)
         }
-        (state as? ConnectState.Failed)?.let { Note("Error: ${it.message}", Vleer.destructive) }
+        failed?.let { Note("Error: ${it.message}", Vleer.destructive) }
     }
 }
 
@@ -877,9 +1051,9 @@ private fun Integrations() {
     val info = Store.read("integrations", null) { integrations() }
     Page("Integrations") {
         info?.let {
-            ScrobblePoint(it.scrobbleThreshold)
-            Lastfm(it) { Store.reload("integrations") }
+            if (it.lastfmConfigured) Lastfm(it) { Store.reload("integrations") }
             Listenbrainz(it) { Store.reload("integrations") }
+            if (it.lastfmConnected || it.listenbrainzConnected) ScrobblePoint(it.scrobbleThreshold)
         }
     }
 }
@@ -946,7 +1120,6 @@ private fun Lastfm(info: IntegrationsInfo, reload: () -> Unit) {
     }
     Section("Last.fm") {
         when {
-            !info.lastfmConfigured -> ControlRow("Last.fm unavailable", "Last.fm is not configured for this build")
             info.lastfmConnected -> ControlRow(
                 "Disconnect account",
                 info.lastfmUsername?.let { "Connected as $it" } ?: "Connected",
@@ -974,19 +1147,8 @@ private fun Listenbrainz(info: IntegrationsInfo, reload: () -> Unit) {
     var token by remember { mutableStateOf("") }
     var status by remember { mutableStateOf<String?>(null) }
     var checking by remember { mutableStateOf(false) }
-    Column(verticalArrangement = Arrangement.spacedBy(Vleer.gapSmall)) {
-        SectionTitle("ListenBrainz")
-        Field(
-            "Server",
-            url,
-            {
-                url = it
-                Engine.perform { setListenbrainzUrl(it) }
-            },
-            "https://api.listenbrainz.org",
-            "ListenBrainz, Koito or Maloja API URL",
-            keyboard = KeyboardType.Uri,
-        )
+    Column(verticalArrangement = Arrangement.spacedBy(Vleer.gap)) {
+        Text("ListenBrainz", color = Vleer.text, style = Type.subtextStrong)
         if (info.listenbrainzConnected) {
             Group {
                 ControlRow("Disconnect account", info.listenbrainzUsername?.let { "Connected as $it" } ?: "Connected") {
@@ -1000,6 +1162,17 @@ private fun Listenbrainz(info: IntegrationsInfo, reload: () -> Unit) {
                 }
             }
         } else {
+            Field(
+                "Server",
+                url,
+                {
+                    url = it
+                    Engine.perform { setListenbrainzUrl(it) }
+                },
+                "https://api.listenbrainz.org",
+                "ListenBrainz, Koito or Maloja API URL",
+                keyboard = KeyboardType.Uri,
+            )
             Field("User token", token, { token = it }, "User token", secret = true)
             VButton(
                 if (checking) "Checking token…" else "Connect",

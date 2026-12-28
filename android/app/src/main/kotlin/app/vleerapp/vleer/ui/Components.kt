@@ -1,6 +1,16 @@
 package app.vleerapp.vleer.ui
 
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.offset
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.ui.semantics.Role
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.layout.Layout
 import kotlinx.coroutines.delay
 import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.expandHorizontally
@@ -30,6 +40,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.aspectRatio
@@ -85,7 +96,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
-import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -97,6 +107,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -105,13 +116,19 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.constrainHeight
+import androidx.compose.ui.unit.constrainWidth
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import app.vleerapp.vleer.R
 import app.vleerapp.vleer.core.Covers
 import app.vleerapp.vleer.core.Engine
 import app.vleerapp.vleer.core.Store
+import uniffi.vleer_ffi.ItemKind
 import uniffi.vleer_ffi.SongInfo
+import uniffi.vleer_ffi.SourceBadge
+import uniffi.vleer_ffi.SourceBadges
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.floor
@@ -140,8 +157,8 @@ fun formatTotal(milliseconds: Long): String {
 fun count(value: Int, noun: String) = "$value $noun${if (value == 1) "" else "s"}"
 
 @Composable
-fun VIcon(@DrawableRes icon: Int, tint: Color = Vleer.text, size: Dp = 24.dp) {
-    Icon(painterResource(icon), contentDescription = null, tint = tint, modifier = Modifier.size(size))
+fun VIcon(@DrawableRes icon: Int, tint: Color = Vleer.text, size: Dp = 24.dp, label: String? = null) {
+    Icon(painterResource(icon), contentDescription = label, tint = tint, modifier = Modifier.size(size))
 }
 
 private val playShapes = listOf(
@@ -182,9 +199,9 @@ fun PlayPauseIcon(playing: Boolean, size: Dp = 24.dp, color: Color = Vleer.text)
 
 @Composable
 fun Cover(imageId: String?, modifier: Modifier = Modifier, circular: Boolean = false, large: Boolean = false) {
-    val version by Engine.covers.collectAsState()
+    val coverVersion by Engine.covers.collectAsState()
     var image by remember(imageId, large) { mutableStateOf(imageId?.let { Covers.cached(it, large) }) }
-    LaunchedEffect(imageId, large, version) {
+    LaunchedEffect(imageId, large, coverVersion) {
         if (imageId != null) Covers.load(imageId, large)?.let { image = it }
     }
     Box(
@@ -287,10 +304,12 @@ fun SongRow(
     song: SongInfo,
     current: Boolean,
     onClick: () -> Unit,
-    onMenu: () -> Unit,
+    onMenu: (() -> Unit)?,
     modifier: Modifier = Modifier,
     separator: Boolean = true,
     topSeparator: Boolean = false,
+    remote: Boolean = false,
+    apple: Boolean = false,
 ) {
     Row(
         modifier.fillMaxWidth()
@@ -307,22 +326,106 @@ fun SongRow(
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Line(song.title)
-            Line(song.artist, Vleer.textSecondary, Type.subtext)
+            val sources = Store.watch { if (remote) Store.catalogBadges() else Store.badges(ItemKind.SONG, song.id, apple) }
+            BadgedLine(song.artist, sources)
         }
-        SongStatus(song.id)
-        IconTap(R.drawable.ic_dots, Vleer.textSecondary, Modifier.width(32.dp), size = 32.dp, onClick = onMenu)
+        if (!remote) DownloadStatus(song.id)
+        if (onMenu != null) {
+            IconTap(R.drawable.ic_dots, Vleer.textSecondary, Modifier.width(32.dp), size = 32.dp, onClick = onMenu)
+        } else {
+            Spacer(Modifier.width(32.dp))
+        }
     }
 }
 
 @Composable
-private fun SongStatus(songId: String) {
+private fun DownloadStatus(songId: String) {
     val activity by Engine.activity.collectAsState()
     if (songId in activity.pending) {
         ProgressRing(if (activity.current == songId) activity.ratio else 0f, 16.dp)
+    }
+}
+
+private val widestBadge = 148.dp
+
+@Composable
+fun SourceBadgeView(badge: SourceBadge, modifier: Modifier = Modifier, large: Boolean = false) {
+    val tint = if (badge.icon == "warning") {
+        Vleer.warning
+    } else {
+        badge.color?.let { Color(0xFF000000L or it.toLong()) } ?: Vleer.textSecondary
+    }
+    Row(
+        modifier.height(20.dp)
+            .background(tint.copy(alpha = 0.14f))
+            .padding(horizontal = if (large) 6.dp else 4.dp, vertical = if (large) 2.dp else 0.dp),
+        horizontalArrangement = Arrangement.spacedBy(if (large) 4.dp else 3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        VIcon(iconNamed(badge.icon), tint, if (large) 16.dp else 12.dp)
+        Text(badge.name, color = tint, style = Type.badge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+private fun share(wanted: List<Int>, available: Int): IntArray {
+    val widths = IntArray(wanted.size)
+    var remaining = available.coerceAtLeast(0)
+    wanted.indices.sortedBy { wanted[it] }.forEachIndexed { position, index ->
+        widths[index] = minOf(wanted[index], remaining / (wanted.size - position))
+        remaining -= widths[index]
+    }
+    return widths
+}
+
+@Composable
+fun SourceBadgeRow(sources: SourceBadges, modifier: Modifier = Modifier, large: Boolean = false) {
+    if (sources.badges.isEmpty()) return
+    Layout(
+        { sources.badges.forEach { SourceBadgeView(it, large = large) } },
+        modifier.clearAndSetSemantics { contentDescription = sources.label },
+    ) { badges, constraints ->
+        val gap = 4.dp.roundToPx()
+        val limit = widestBadge.roundToPx()
+        val wanted = badges.map { minOf(it.maxIntrinsicWidth(Constraints.Infinity), limit) }
+        val gaps = gap * (badges.size - 1)
+        val widths = if (constraints.hasBoundedWidth) share(wanted, constraints.maxWidth - gaps) else wanted.toIntArray()
+        val placed = badges.mapIndexed { index, badge -> badge.measure(Constraints(maxWidth = widths[index])) }
+        val width = constraints.constrainWidth(placed.sumOf { it.width } + gaps)
+        val height = constraints.constrainHeight(placed.maxOf { it.height })
+        layout(width, height) {
+            var x = 0
+            placed.forEach {
+                it.placeRelative(x, (height - it.height) / 2)
+                x += it.width + gap
+            }
+        }
+    }
+}
+
+@Composable
+fun BadgedLine(text: String, sources: SourceBadges, modifier: Modifier = Modifier) {
+    if (sources.badges.isEmpty()) {
+        Line(text, Vleer.textSecondary, Type.subtext, modifier)
         return
     }
-    val marker = Store.watch { Store.marker(songId) }
-    marker?.let { VIcon(iconNamed(it.icon), Vleer.textSecondary, 16.dp) }
+    Layout(
+        {
+            Line(text, Vleer.textSecondary, Type.subtext)
+            SourceBadgeRow(sources)
+        },
+        modifier,
+    ) { (label, badges), constraints ->
+        val width = constraints.maxWidth
+        val gap = if (text.isEmpty()) 0 else 6.dp.roundToPx()
+        val reserved = minOf(label.maxIntrinsicWidth(Constraints.Infinity), width * 3 / 10)
+        val tail = badges.measure(Constraints(maxWidth = (width - reserved - gap).coerceAtLeast(0)))
+        val head = label.measure(Constraints(maxWidth = (width - tail.width - gap).coerceAtLeast(0)))
+        val height = maxOf(head.height, tail.height)
+        layout(width, height) {
+            head.placeRelative(0, (height - head.height) / 2)
+            tail.placeRelative(if (text.isEmpty()) 0 else head.width + gap, (height - tail.height) / 2)
+        }
+    }
 }
 
 @DrawableRes
@@ -330,6 +433,7 @@ fun iconNamed(name: String) = when (name) {
     "local" -> R.drawable.ic_local
     "downloaded" -> R.drawable.ic_downloaded
     "remote" -> R.drawable.ic_remote
+    "apple" -> R.drawable.ic_apple
     "download" -> R.drawable.ic_download
     "warning" -> R.drawable.ic_warning
     else -> R.drawable.ic_note
@@ -391,6 +495,7 @@ fun NavigationRow(
     showsArt: Boolean = false,
     circular: Boolean = false,
     arrow: Boolean = true,
+    badges: SourceBadges? = null,
     onMenu: (() -> Unit)? = null,
     onClick: () -> Unit,
     trailing: @Composable RowScope.() -> Unit = {},
@@ -410,7 +515,11 @@ fun NavigationRow(
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Line(title)
-            if (!subtitle.isNullOrEmpty()) Line(subtitle, Vleer.textSecondary, Type.subtext)
+            if (badges != null) {
+                BadgedLine(subtitle.orEmpty(), badges)
+            } else if (!subtitle.isNullOrEmpty()) {
+                Line(subtitle, Vleer.textSecondary, Type.subtext)
+            }
         }
         if (arrow) VIcon(R.drawable.ic_arrow_right, Vleer.textMuted)
         trailing()
@@ -424,23 +533,39 @@ fun MediaCard(
     subtitle: String?,
     modifier: Modifier = Modifier,
     onMenu: (() -> Unit)? = null,
+    circular: Boolean = false,
+    badges: SourceBadges? = null,
     onClick: () -> Unit,
 ) {
     Column(
         modifier.combinedClickable(onClick = onClick, onLongClick = onMenu),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Cover(imageId, Modifier.fillMaxWidth())
+        Cover(imageId, Modifier.fillMaxWidth(), circular)
         Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Line(title)
             if (!subtitle.isNullOrEmpty()) Line(subtitle, Vleer.textSecondary, Type.subtext)
+            if (badges != null) SourceBadgeRow(badges)
         }
     }
 }
 
 @Composable
-fun SectionTitle(title: String, modifier: Modifier = Modifier) {
-    Text(title, modifier.fillMaxWidth(), color = Vleer.text, style = Type.sectionTitle)
+fun sharedApple(items: List<SourceBadges>): SourceBadges? {
+    val apple = Store.watch { Store.catalogBadges() }
+    return apple.takeIf { it.badges.isNotEmpty() && items.isNotEmpty() && items.all { item -> item.badges == it.badges } }
+}
+
+@Composable
+fun SectionTitle(title: String, modifier: Modifier = Modifier, badges: SourceBadges? = null) {
+    Row(
+        modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(Vleer.gapSmall),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(title, color = Vleer.text, style = Type.sectionTitle)
+        if (badges != null) SourceBadgeRow(badges, large = true)
+    }
 }
 
 val LocalRootActions = staticCompositionLocalOf<(@Composable RowScope.() -> Unit)?> { null }
@@ -586,6 +711,7 @@ fun SearchField(
     modifier: Modifier = Modifier,
     focus: FocusRequester = remember { FocusRequester() },
     reveal: Float = 1f,
+    onSearch: () -> Unit = {},
     onFocus: (Boolean) -> Unit = {},
 ) {
     val manager = LocalFocusManager.current
@@ -616,7 +742,10 @@ fun SearchField(
                     singleLine = true,
                     cursorBrush = SolidColor(Vleer.accent),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search, autoCorrectEnabled = false),
-                    keyboardActions = KeyboardActions(onSearch = { manager.clearFocus() }),
+                    keyboardActions = KeyboardActions(onSearch = {
+                        manager.clearFocus()
+                        onSearch()
+                    }),
                 )
             }
         }
@@ -634,6 +763,33 @@ fun SearchField(
                 contentAlignment = Alignment.Center,
             ) {
                 VIcon(R.drawable.ic_x)
+            }
+        }
+    }
+}
+
+@Composable
+fun Segments(options: List<String>, selected: Int, onSelect: (Int) -> Unit, modifier: Modifier = Modifier) {
+    val select by rememberUpdatedState(onSelect)
+    BoxWithConstraints(modifier.fillMaxWidth().height(36.dp).clip(CircleShape).background(Vleer.element).padding(3.dp)) {
+        val width = maxWidth / options.size
+        val offset by animateDpAsState(width * selected, spring(0.75f, 500f), label = "segment")
+        Box(Modifier.offset(x = offset).width(width).fillMaxHeight().clip(CircleShape).background(Vleer.textMuted))
+        Row(
+            Modifier.fillMaxSize().pointerInput(options.size) {
+                detectHorizontalDragGestures { change, _ ->
+                    select((change.position.x / (size.width / options.size)).toInt().coerceIn(0, options.lastIndex))
+                }
+            },
+        ) {
+            options.forEachIndexed { index, option ->
+                Box(
+                    Modifier.weight(1f).fillMaxHeight()
+                        .selectable(index == selected, null, null, role = Role.Tab) { select(index) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Line(option, if (index == selected) Vleer.text else Vleer.textSecondary, Type.subtext)
+                }
             }
         }
     }

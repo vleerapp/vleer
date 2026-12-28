@@ -1,21 +1,26 @@
 package app.vleerapp.vleer.ui
 
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.Box
 import android.graphics.Bitmap
 import android.graphics.ImageDecoder
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -29,26 +34,24 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalWindowInfo
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import app.vleerapp.vleer.R
 import app.vleerapp.vleer.core.Engine
 import app.vleerapp.vleer.core.Store
-import java.io.ByteArrayOutputStream
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import uniffi.vleer_ffi.AlbumInfo
 import uniffi.vleer_ffi.ArtistInfo
+import uniffi.vleer_ffi.CatalogItem
 import uniffi.vleer_ffi.GenreInfo
 import uniffi.vleer_ffi.ItemKind
 import uniffi.vleer_ffi.PlaylistInfo
 import uniffi.vleer_ffi.SongInfo
+import uniffi.vleer_ffi.Suggest
 import uniffi.vleer_ffi.VleerCore
+import java.io.ByteArrayOutputStream
 
 sealed interface Target {
     data class Song(val song: SongInfo, val queueIndex: Int? = null, val playlistId: String? = null) : Target
@@ -56,6 +59,7 @@ sealed interface Target {
     data class Artist(val artist: ArtistInfo, val ownPage: Boolean = false) : Target
     data class Playlist(val playlist: PlaylistInfo, val ownPage: Boolean = false) : Target
     data class Genre(val genre: GenreInfo) : Target
+    data class Missing(val item: CatalogItem) : Target
 }
 
 sealed interface Prompt {
@@ -80,6 +84,17 @@ private fun VleerCore.songsOf(target: Target): List<SongInfo> = when (target) {
     is Target.Artist -> artistSongs(target.artist.id)
     is Target.Playlist -> playlistSongs(target.playlist.id)
     is Target.Genre -> genreSongs(target.genre.id)
+    is Target.Missing -> listOf(stub(saveCatalogSong(target.item.id)))
+}
+
+private fun VleerCore.syncSaved(target: Target) {
+    if (target is Target.Missing) catalogSource()?.let { syncServer(it.id) }
+}
+
+private fun VleerCore.addTarget(playlistId: String, target: Target) {
+    val ids = songsOf(target).map { it.id }
+    if (ids.isNotEmpty()) addToPlaylist(playlistId, ids)
+    syncSaved(target)
 }
 
 private class Entry(
@@ -140,10 +155,21 @@ private fun VleerCore.entries(target: Target, navigate: Navigate, pick: () -> Un
             if (state.pinned) R.drawable.ic_unpin else R.drawable.ic_pin,
         ) { Engine.perform { setItemPinned(kind, id, !state.pinned) } }
     }
+    fun suggestItems(id: String) {
+        val state = suggestion(id)
+        if (!state.available) return
+        divide()
+        fun option(choice: Suggest, title: String, undo: String, icon: Int) {
+            val active = state.current == choice
+            add(if (active) undo else title, icon) { Engine.perform { suggest(id, choice.takeIf { !active }) } }
+        }
+        option(Suggest.MORE, "Suggest More", "Undo Suggest More", R.drawable.ic_arrow_up)
+        option(Suggest.LESS, "Suggest Less", "Undo Suggest Less", R.drawable.ic_arrow_down)
+    }
     fun artistLinks(names: List<String>) {
         names.forEach { name ->
             add(if (names.size == 1) "Go to Artist" else "Go to $name", R.drawable.ic_artist) {
-                artistByName(name)?.let { navigate.open(arrayOf("artist", it.id, it.name)) }
+                Engine.openArtist(name, navigate.open)
             }
         }
     }
@@ -157,6 +183,7 @@ private fun VleerCore.entries(target: Target, navigate: Navigate, pick: () -> Un
             playlistItem()
             divide()
             favoritePin(ItemKind.SONG, song.id)
+            suggestItems(song.id)
             if (target.queueIndex == null) {
                 divide()
                 artistLinks(song.artist.split(", ").filter { it.isNotEmpty() })
@@ -247,6 +274,32 @@ private fun VleerCore.entries(target: Target, navigate: Navigate, pick: () -> Un
             }
         }
 
+        is Target.Missing -> {
+            fun save(action: VleerCore.(String) -> Unit) = Engine.perform {
+                songsOf(target).forEach { action(it.id) }
+                syncSaved(target)
+            }
+            add("Add to Library", R.drawable.ic_plus) { save {} }
+            divide()
+            fun queue(action: VleerCore.(List<String>) -> Unit) = Engine.perform {
+                val ids = catalogSongs(listOf(target.item)).filterNotNull().map { it.id }
+                if (ids.isEmpty()) Engine.unavailable() else action(ids)
+            }
+            add("Play Next", R.drawable.ic_play_next) { queue { queueSongsNext(it) } }
+            add("Add to Queue", R.drawable.ic_play_last) { queue { queueSongsLast(it) } }
+            divide()
+            playlistItem()
+            divide()
+            add("Favorite", R.drawable.ic_favorite) { save { setItemFavorite(ItemKind.SONG, it, true) } }
+            add("Pin", R.drawable.ic_pin) { save { setItemPinned(ItemKind.SONG, it, true) } }
+            suggestItems("catalog:${target.item.id}")
+            divide()
+            artistLinks(target.item.artists.map { it.name }.ifEmpty { listOf(target.item.artist).filter { it.isNotEmpty() } })
+            if (!target.item.album.isNullOrEmpty()) {
+                add("Go to Album", R.drawable.ic_album) { Engine.openAlbum(target.item, navigate.open) }
+            }
+        }
+
         is Target.Genre -> {
             add("Play", R.drawable.ic_play) {
                 Engine.perform {
@@ -296,10 +349,7 @@ fun MenuPopup(open: (Array<out String>) -> Unit, back: () -> Unit) {
                 Store.playlists().forEach { playlist ->
                     MenuEntry(playlist.name, R.drawable.ic_playlist) {
                         close()
-                        Engine.perform {
-                            val ids = songsOf(target).map { it.id }
-                            if (ids.isNotEmpty()) addToPlaylist(playlist.id, ids)
-                        }
+                        Engine.perform { addTarget(playlist.id, target) }
                     }
                 }
                 MenuEntry("Create Playlist", R.drawable.ic_plus) {
@@ -318,7 +368,6 @@ fun MenuPopup(open: (Array<out String>) -> Unit, back: () -> Unit) {
         }
     }
 }
-
 
 @Composable
 fun PromptDialog(open: (Array<out String>) -> Unit) {
@@ -343,8 +392,7 @@ fun PromptDialog(open: (Array<out String>) -> Unit) {
                     if (target == null) {
                         scope.launch { open(arrayOf("playlist", playlist.id)) }
                     } else {
-                        val ids = songsOf(target).map { it.id }
-                        if (ids.isNotEmpty()) addToPlaylist(playlist.id, ids)
+                        addTarget(playlist.id, target)
                     }
                 }
 

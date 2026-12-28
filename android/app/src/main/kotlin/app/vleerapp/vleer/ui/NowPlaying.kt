@@ -112,13 +112,12 @@ import app.vleerapp.vleer.R
 import app.vleerapp.vleer.core.Engine
 import app.vleerapp.vleer.core.Store
 import app.vleerapp.vleer.playback.Spectrum
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import uniffi.vleer_ffi.AudioInfo
 import uniffi.vleer_ffi.AudioOrigin
+import uniffi.vleer_ffi.ItemKind
 import uniffi.vleer_ffi.RepeatMode
 import uniffi.vleer_ffi.SongInfo
 import kotlin.math.abs
@@ -211,22 +210,16 @@ fun MiniPlayer(modifier: Modifier, onBar: (Rect) -> Unit, onCover: (Rect) -> Uni
     }
 }
 
-private fun describe(info: AudioInfo) = listOfNotNull(
+private fun describe(info: AudioInfo, origin: Boolean) = listOfNotNull(
     when (info.origin) {
         AudioOrigin.LOCAL -> "Local file"
         AudioOrigin.DOWNLOADED -> "Downloaded"
         AudioOrigin.STREAMING -> "Streaming"
-    },
+    }.takeIf { origin },
     info.format?.takeIf { it.isNotEmpty() }?.uppercase(),
     info.quality,
     "transcoded".takeIf { info.transcoded },
 ).joinToString(" · ")
-
-private fun AudioOrigin.icon() = when (this) {
-    AudioOrigin.LOCAL -> R.drawable.ic_local
-    AudioOrigin.DOWNLOADED -> R.drawable.ic_downloaded
-    AudioOrigin.STREAMING -> R.drawable.ic_remote
-}
 
 private class Sizes(
     val width: Float,
@@ -514,9 +507,11 @@ private fun NowPlaying(
                 val info = playback.info
                 if (failure != null) {
                     Line(failure, Vleer.warning, Type.subtext)
-                } else if (info != null) {
-                    VIcon(info.origin.icon(), Vleer.textSecondary, 14.dp)
-                    Line(describe(info), Vleer.textSecondary, Type.subtext)
+                } else if (info != null && song != null) {
+                    val sources = Store.watch { Store.badges(ItemKind.SONG, song.id) }
+                    SourceBadgeRow(sources, Modifier.weight(1f, fill = false))
+                    val details = describe(info, sources.badges.isEmpty())
+                    if (details.isNotEmpty()) Line(details, Vleer.textSecondary, Type.subtext)
                 }
             }
             Spacer(Modifier.height(sizes.flex))
@@ -552,7 +547,7 @@ private fun NowPlaying(
     }
 }
 
-private fun Modifier.bleed(amount: Dp) = layout { measurable, constraints ->
+fun Modifier.bleed(amount: Dp) = layout { measurable, constraints ->
     val extra = amount.roundToPx() * 2
     val placeable = measurable.measure(
         constraints.copy(minWidth = constraints.maxWidth + extra, maxWidth = constraints.maxWidth + extra),
@@ -568,7 +563,6 @@ private fun TitleRow(
     open: (Array<out String>) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val scope = rememberCoroutineScope()
     var menu by remember { mutableStateOf(false) }
     val group = remember { MarqueeGroup() }
     val artists = song?.artist.orEmpty().split(", ").filter { it.isNotEmpty() }
@@ -595,10 +589,7 @@ private fun TitleRow(
                         leadingIcon = { VIcon(R.drawable.ic_artist) },
                         onClick = {
                             menu = false
-                            scope.launch {
-                                val artist = withContext(Dispatchers.IO) { Engine.core.artistByName(name) }
-                                if (artist != null) open(arrayOf("artist", artist.id, artist.name))
-                            }
+                            Engine.openArtist(name, open)
                         },
                     )
                 }

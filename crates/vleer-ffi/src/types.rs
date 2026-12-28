@@ -1,6 +1,7 @@
 use vleer_core::data::models::{
-    AlbumListItem, ArtistListItem, EventType, GenreListItem, LibraryEntry, PlaylistListItem,
-    RecentItem, Server, Song, SongListItem, SongSort,
+    AlbumListItem, ArtistListItem, BadgeIcon, EventType, GenreListItem, LibraryEntry, Origin,
+    PlaylistListItem, RecentItem, Server, ServerKind as CoreServerKind, Song, SongListItem,
+    SongSort, SourceBadge as CoreSourceBadge,
 };
 use vleer_core::media::queue::RepeatMode as CoreRepeatMode;
 
@@ -233,9 +234,72 @@ pub struct QueueSnapshot {
     pub repeat: RepeatMode,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum ServerKind {
+    Subsonic,
+    Apple,
+}
+
+impl From<CoreServerKind> for ServerKind {
+    fn from(kind: CoreServerKind) -> Self {
+        match kind {
+            CoreServerKind::Subsonic => ServerKind::Subsonic,
+            CoreServerKind::Apple => ServerKind::Apple,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct SourceBadge {
+    pub icon: String,
+    pub name: String,
+    pub color: Option<u32>,
+}
+
+impl From<CoreSourceBadge> for SourceBadge {
+    fn from(badge: CoreSourceBadge) -> Self {
+        let icon = match badge.icon {
+            BadgeIcon::Local => "local",
+            BadgeIcon::Remote => "remote",
+            BadgeIcon::Apple => "apple",
+            BadgeIcon::Downloaded => "downloaded",
+            BadgeIcon::Unavailable => "warning",
+        };
+        Self {
+            icon: icon.to_string(),
+            name: badge.name,
+            color: badge.color,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, uniffi::Record)]
+pub struct SourceBadges {
+    pub badges: Vec<SourceBadge>,
+    pub label: String,
+}
+
+impl From<Origin> for SourceBadges {
+    fn from(origin: Origin) -> Self {
+        let badges: Vec<SourceBadge> = origin.badges().into_iter().map(Into::into).collect();
+        let label = if badges.is_empty() {
+            String::new()
+        } else {
+            origin.describe()
+        };
+        Self { badges, label }
+    }
+}
+
+#[uniffi::export]
+pub fn local_badge() -> SourceBadge {
+    CoreSourceBadge::local().into()
+}
+
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct ServerInfo {
     pub id: String,
+    pub kind: ServerKind,
     pub name: String,
     pub url: String,
     pub username: Option<String>,
@@ -243,12 +307,15 @@ pub struct ServerInfo {
     pub last_synced: Option<String>,
     pub auth: String,
     pub scrobbles: bool,
+    pub badge: SourceBadge,
 }
 
-impl From<Server> for ServerInfo {
-    fn from(server: Server) -> Self {
+impl ServerInfo {
+    pub(crate) fn new(server: Server, badge: SourceBadge) -> Self {
         Self {
+            badge,
             id: server.id.to_string(),
+            kind: server.kind.into(),
             name: server.name,
             url: server.url,
             username: server.username,
@@ -265,7 +332,10 @@ pub enum ConnectState {
     Idle,
     Connecting,
     Connected,
-    Failed { message: String },
+    Failed {
+        message: String,
+        needs_plain_password: bool,
+    },
 }
 
 #[derive(Debug, Clone, uniffi::Record)]

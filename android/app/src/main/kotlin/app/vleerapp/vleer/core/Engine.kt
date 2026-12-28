@@ -6,7 +6,9 @@ import android.graphics.BitmapFactory
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import android.util.Log
 import android.util.LruCache
+import android.widget.Toast
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -15,20 +17,26 @@ import app.vleerapp.vleer.playback.DownloadService
 import app.vleerapp.vleer.playback.Equalizer
 import app.vleerapp.vleer.playback.VleerPlayer
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.vleer_ffi.AppearanceInfo
+import uniffi.vleer_ffi.CatalogItem
 import uniffi.vleer_ffi.CoreEvent
 import uniffi.vleer_ffi.CoreListener
 import uniffi.vleer_ffi.DownloadActivity
+import uniffi.vleer_ffi.ItemKind
+import uniffi.vleer_ffi.LibraryPage
 import uniffi.vleer_ffi.SecretVault
 import uniffi.vleer_ffi.VleerCore
+import uniffi.vleer_ffi.setApplePrompter
 import uniffi.vleer_ffi.setSecretVault
 import java.io.File
 import java.security.KeyStore
@@ -36,6 +44,9 @@ import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
+
+
+private val CatalogItem.isStation get() = kind == ItemKind.PLAYLIST && id.startsWith("ra.")
 
 object Engine : CoreListener {
     lateinit var core: VleerCore
@@ -68,6 +79,7 @@ object Engine : CoreListener {
     private fun open() {
         preferences = context.getSharedPreferences("vleer", Context.MODE_PRIVATE)
         setSecretVault(KeystoreVault(context))
+        setApplePrompter(ApplePrompts)
         core = VleerCore(
             File(context.filesDir, "data").path,
             File(context.filesDir, "config").path,
@@ -106,9 +118,57 @@ object Engine : CoreListener {
 
     fun perform(block: VleerCore.() -> Unit) {
         scope.launch {
-            runCatching { core.block() }
-            Store.invalidate()
+            runCatching { core.block() }.onFailure {
+                Log.w("vleer", "background operation failed", it)
+            }
         }
+    }
+
+    fun playCatalog(item: CatalogItem) = perform {
+        val songs = catalogPlayable(item)
+        if (songs.isEmpty()) unavailable() else player.play(songs, 0)
+    }
+
+    private fun route(item: CatalogItem): Array<String> {
+        val owned = runCatching { core.catalogOwned(item) }
+            .onFailure { Log.w("vleer", "could not compare with the library", it) }
+            .getOrNull()
+        return when (owned) {
+            is LibraryPage.Album -> arrayOf("album", owned.album.id)
+            is LibraryPage.Artist -> arrayOf("artist", owned.artist.id, owned.artist.name)
+            null -> arrayOf("catalog", Catalogs.keep(item))
+        }
+    }
+
+    fun openCatalog(item: CatalogItem, open: (Array<out String>) -> Unit) {
+        if (item.kind == ItemKind.SONG || item.isStation) return playCatalog(item)
+        scope.launch {
+            val parts = route(item)
+            if (parts.firstOrNull() == "catalog") Catalogs.preload(item)
+            withContext(Dispatchers.Main) { open(parts) }
+        }
+    }
+
+    fun openAlbum(song: CatalogItem, open: (Array<out String>) -> Unit) {
+        scope.launch {
+            val album = runCatching { core.catalogSongAlbum(song) }
+                .onFailure { Log.w("vleer", "could not look up the album", it) }.getOrNull() ?: return@launch
+            openCatalog(album, open)
+        }
+    }
+
+    fun openArtist(name: String, open: (Array<out String>) -> Unit) {
+        scope.launch {
+            val parts = runCatching {
+                core.artistByName(name)?.let { arrayOf("artist", it.id, it.name) }
+                    ?: core.catalogArtistNamed(name)?.let(::route)
+            }.onFailure { Log.w("vleer", "could not look up the artist", it) }.getOrNull() ?: return@launch
+            withContext(Dispatchers.Main) { open(parts) }
+        }
+    }
+
+    fun unavailable() {
+        scope.launch(Dispatchers.Main) { Toast.makeText(context, core.unavailableMessage(), Toast.LENGTH_LONG).show() }
     }
 
     fun setAppearance(value: AppearanceInfo) {
@@ -123,7 +183,6 @@ object Engine : CoreListener {
             var idle = 0
             while (idle < 4) {
                 val next = runCatching { core.downloadActivity() }.getOrNull() ?: break
-                if (next.pending.toSet() != activity.value.pending.toSet()) Store.invalidate()
                 val started = activity.value.pending.isEmpty() && next.pending.isNotEmpty()
                 activity.value = next
                 if (started) DownloadService.start(context)
@@ -142,18 +201,14 @@ object Engine : CoreListener {
             }
 
             CoreEvent.DOWNLOADS_CHANGED -> {
-                Store.invalidate()
+                Store.reloadPrefix("downloadState:")
                 trackDownloads()
             }
 
             CoreEvent.HOME_CHANGED -> Store.reload("played", "added")
-            CoreEvent.COVERS_CHANGED -> {
-                Covers.expire()
-                covers.update { it + 1 }
-                Store.invalidate()
-            }
+            CoreEvent.COVERS_CHANGED -> covers.update { it + 1 }
 
-            CoreEvent.SERVERS_CHANGED -> Store.reload("servers", "usage")
+            CoreEvent.SERVERS_CHANGED -> Store.reload("servers", "usage", "catalog", "catalogBadges")
             CoreEvent.QUEUE_CHANGED -> {
                 Store.reload("queue")
                 if (::player.isInitialized) scope.launch(Dispatchers.Main) { player.queueChanged() }
@@ -164,7 +219,7 @@ object Engine : CoreListener {
 }
 
 object Covers {
-    private class Picture(val image: ImageBitmap, val generation: Int)
+    private class Picture(val image: ImageBitmap)
 
     private const val THUMB = 400
     private const val FULL = 1280
@@ -172,9 +227,8 @@ object Covers {
     private val budget = (Runtime.getRuntime().maxMemory() / 4).toInt()
     private val thumbs = cache(budget)
     private val large = cache(budget / 4)
-
-    @Volatile
-    private var generation = 0
+    private val loading = java.util.concurrent.ConcurrentHashMap<String, Deferred<ImageBitmap?>>()
+    private val requests = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private fun cache(size: Int) = object : LruCache<String, Picture>(size) {
         override fun sizeOf(key: String, value: Picture) = value.image.asAndroidBitmap().allocationByteCount
@@ -183,19 +237,22 @@ object Covers {
     fun cached(id: String, large: Boolean): ImageBitmap? =
         (if (large) this.large.get(id) ?: thumbs.get(id) else thumbs.get(id))?.image
 
-    fun expire() {
-        generation++
-    }
-
     fun full() = thumbs.size() > thumbs.maxSize() * 9 / 10
 
     suspend fun load(id: String, large: Boolean): ImageBitmap? {
         val cache = if (large) this.large else thumbs
-        val wanted = generation
-        cache.get(id)?.let { if (it.generation == wanted) return it.image }
-        return withContext(Dispatchers.IO) {
-            runCatching { decode(id, if (large) FULL else THUMB) }.getOrNull()
-                ?.also { cache.put(id, Picture(it, wanted)) }
+        cache.get(id)?.let { return it.image }
+        val key = "${if (large) "large" else "thumb"}:$id"
+        val request = loading[key] ?: synchronized(loading) {
+            loading[key] ?: requests.async {
+                runCatching { decode(id, if (large) FULL else THUMB) }.getOrNull()
+                    ?.also { cache.put(id, Picture(it)) }
+            }.also { loading[key] = it }
+        }
+        return try {
+            request.await()
+        } finally {
+            loading.remove(key, request)
         }
     }
 

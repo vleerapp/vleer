@@ -8,6 +8,7 @@ import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
@@ -292,7 +293,9 @@ class VleerPlayer(private val context: Context) : SimpleBasePlayer(Looper.getMai
                 core.logEvent(EventKind.PLAY, song.id, 0)
                 prefetch()
             }.onFailure { error ->
+                Log.w("vleer", "could not open ${song.id}", error)
                 mutable.update { it.copy(loading = false, playing = false, failure = error.message) }
+                if (error.message?.let(core::isUnavailable) == true) Engine.unavailable()
             }
             report()
             invalidateState()

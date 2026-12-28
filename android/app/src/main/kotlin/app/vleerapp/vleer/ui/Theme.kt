@@ -68,6 +68,7 @@ object Type {
     val sectionTitle = mono(20, FontWeight.Bold)
     val body = mono(17, FontWeight.Medium)
     val subtext = mono(13, FontWeight.Medium)
+    val badge = mono(12, FontWeight.Medium)
     val subtextRegular = mono(13, FontWeight.Normal)
     val subtextStrong = mono(13, FontWeight.Bold)
 }

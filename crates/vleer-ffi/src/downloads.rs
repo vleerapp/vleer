@@ -1,11 +1,11 @@
 use std::collections::HashSet;
 
 use vleer_core::data::downloads::downloads_dir;
-use vleer_core::data::models::{Cuid, Origin};
+use vleer_core::data::models::{Cuid, Origin, ServerKind};
 use vleer_core::status::status;
 
 use crate::core::{VleerCore, ids};
-use crate::types::ItemKind;
+use crate::types::{ItemKind, SourceBadges};
 
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct DownloadMenu {
@@ -34,12 +34,6 @@ pub struct DownloadUsage {
     pub bytes: u64,
 }
 
-#[derive(Debug, Clone, uniffi::Record)]
-pub struct SourceMarker {
-    pub icon: String,
-    pub label: String,
-}
-
 impl VleerCore {
     fn origin(&self, kind: ItemKind, id: &Cuid) -> Origin {
         match kind {
@@ -48,6 +42,35 @@ impl VleerCore {
             ItemKind::Artist => self.db.artist_origin(id),
             ItemKind::Playlist => self.db.playlist_origin(id),
         }
+    }
+
+    fn undownloadable(&self, songs: &[Cuid]) -> HashSet<Cuid> {
+        let has_apple = self.db.get_servers().is_ok_and(|servers| {
+            servers
+                .iter()
+                .any(|server| server.kind == ServerKind::Apple)
+        });
+        if !has_apple {
+            return HashSet::new();
+        }
+        songs
+            .iter()
+            .filter(|song| {
+                self.db.remote_choices(song).is_ok_and(|choices| {
+                    choices
+                        .first()
+                        .is_some_and(|choice| choice.server.kind == ServerKind::Apple)
+                })
+            })
+            .cloned()
+            .collect()
+    }
+
+    fn request_downloads(&self, mut songs: Vec<Cuid>) {
+        let skipped = self.undownloadable(&songs);
+        songs.retain(|song| !skipped.contains(song));
+        let setting = self.config.get().servers.download.clone();
+        self.downloads.request(self.db.clone(), songs, setting);
     }
 
     fn download_targets(&self, kind: ItemKind, id: &Cuid) -> Vec<Cuid> {
@@ -84,7 +107,12 @@ impl VleerCore {
         } else {
             "songs"
         };
-        let download = (origin.streamed as usize > pending).then(|| {
+        let blocked = self
+            .undownloadable(&songs)
+            .iter()
+            .filter(|song| self.db.song_origin(song).streamed > 0)
+            .count();
+        let download = ((origin.streamed as usize).saturating_sub(blocked) > pending).then(|| {
             if origin.songs == 1 {
                 "Download".to_string()
             } else {
@@ -104,9 +132,7 @@ impl VleerCore {
     }
 
     pub fn download(&self, kind: ItemKind, id: String) {
-        let songs = self.download_targets(kind, &Cuid::from(id));
-        let setting = self.config.get().servers.download.clone();
-        self.downloads.request(self.db.clone(), songs, setting);
+        self.request_downloads(self.download_targets(kind, &Cuid::from(id)));
     }
 
     pub fn remove_download(&self, kind: ItemKind, id: String) {
@@ -116,10 +142,13 @@ impl VleerCore {
 
     pub fn download_state(&self, song_ids: Vec<String>) -> DownloadState {
         let songs: HashSet<Cuid> = ids(song_ids).into_iter().collect();
+        let blocked = self.undownloadable(&songs.iter().cloned().collect::<Vec<_>>());
         let (mut streamed, mut downloaded) = (0, 0);
         for song in &songs {
             let origin = self.db.song_origin(song);
-            streamed += origin.streamed as usize;
+            if !blocked.contains(song) {
+                streamed += origin.streamed as usize;
+            }
             downloaded += origin.downloaded as usize;
         }
         let pending = self
@@ -162,9 +191,7 @@ impl VleerCore {
     }
 
     pub fn download_songs(&self, song_ids: Vec<String>) {
-        let setting = self.config.get().servers.download.clone();
-        self.downloads
-            .request(self.db.clone(), ids(song_ids), setting);
+        self.request_downloads(ids(song_ids));
     }
 
     pub fn remove_song_downloads(&self, song_ids: Vec<String>) {
@@ -198,22 +225,18 @@ impl VleerCore {
         usage
     }
 
-    pub fn source_marker(&self, kind: ItemKind, id: String) -> Option<SourceMarker> {
-        let origin = self.origin(kind, &Cuid::from(id));
-        if !origin.visible() {
-            return None;
+    pub fn source_badges(&self, kind: ItemKind, id: String, apple: bool) -> SourceBadges {
+        let mut origin = self.origin(kind, &Cuid::from(id));
+        if apple && let Some(tag) = self.db.apple_tag() {
+            origin = origin.with(tag);
         }
-        let icon = match &origin.hosts {
-            Some(hosts) if hosts.is_empty() => "local",
-            Some(_) => "remote",
-            None if origin.streamed > 0 => "remote",
-            None if origin.downloaded > 0 => "downloaded",
-            None if origin.local > 0 || origin.has_local_files => "local",
-            None => return None,
-        };
-        Some(SourceMarker {
-            icon: icon.to_string(),
-            label: origin.describe(),
-        })
+        origin.into()
+    }
+
+    pub fn catalog_badges(&self) -> SourceBadges {
+        self.db
+            .apple_tag()
+            .map(|tag| Origin::remote(tag).into())
+            .unwrap_or_default()
     }
 }
