@@ -8092,6 +8092,7 @@ name = "vleer-core"
 version = "0.4.1"
 dependencies = [
  "anyhow",
+ "apple-native-keyring-store",
  "cuid2",
  "dirs 7.0.0",
  "ebur128",
@@ -8100,6 +8101,7 @@ dependencies = [
  "gpui",
  "image",
  "keyring",
+ "keyring-core",
  "libc",
  "lofty",
  "md5",

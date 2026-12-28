@@ -58,6 +58,8 @@ ebur128 = "0.1.11"
 serde_json = "1.0.157"
 serde-saphyr = { version = "3.2.0", default-features = false, features = ["deserialize"] }
 keyring = "4.2.0"
+keyring-core = "1.1.1"
+apple-native-keyring-store = { version = "1.0.3", features = ["protected"] }
 uniffi = "0.33.0"
 
 [profile.dev]

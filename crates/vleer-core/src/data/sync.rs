@@ -14,7 +14,7 @@ use tracing::{info, warn};
 
 const SECRETS_FILE: &str = "server-secrets.toml";
 
-#[cfg(not(any(target_os = "ios", target_os = "android")))]
+#[cfg(not(any(target_os = "ios", target_os = "android", test)))]
 mod os_keyring {
     use super::Cuid;
 
@@ -44,11 +44,82 @@ mod os_keyring {
     }
 }
 
-#[cfg(any(target_os = "ios", target_os = "android"))]
+#[cfg(all(target_os = "ios", not(test)))]
+mod os_keyring {
+    use super::Cuid;
+    use apple_native_keyring_store::protected::Store;
+    use keyring_core::api::CredentialStoreApi;
+    use keyring_core::{Entry, Error};
+    use std::collections::HashMap;
+
+    const KEYRING_SERVICE: &str = "vleer";
+    const ACCESS_POLICY: (&str, &str) = ("access-policy", "after-first-unlock-this-device-only");
+
+    fn entry(server_id: &Cuid) -> keyring_core::Result<Entry> {
+        Store::new()?.build(
+            KEYRING_SERVICE,
+            server_id.as_str(),
+            Some(&HashMap::from([ACCESS_POLICY])),
+        )
+    }
+
+    pub fn set(server_id: &Cuid, secret: &str) -> Result<(), String> {
+        entry(server_id)
+            .and_then(|entry| entry.set_password(secret))
+            .map_err(|e| e.to_string())
+    }
+
+    pub fn get(server_id: &Cuid) -> Result<String, String> {
+        entry(server_id)
+            .and_then(|entry| entry.get_password())
+            .map_err(|e| e.to_string())
+    }
+
+    pub fn delete(server_id: &Cuid) -> Result<(), String> {
+        match entry(server_id).and_then(|entry| entry.delete_credential()) {
+            Ok(()) | Err(Error::NoEntry) => Ok(()),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+}
+
+#[cfg(all(target_os = "android", not(test)))]
+mod os_keyring {
+    use super::{Cuid, SECRET_VAULT, SecretVault};
+
+    fn vault() -> Result<&'static dyn SecretVault, String> {
+        SECRET_VAULT
+            .get()
+            .map(Box::as_ref)
+            .ok_or_else(|| "the android keystore is not set up".to_string())
+    }
+
+    pub fn set(server_id: &Cuid, secret: &str) -> Result<(), String> {
+        vault()?
+            .save(server_id.as_str(), secret)
+            .then_some(())
+            .ok_or_else(|| "the android keystore could not save it".to_string())
+    }
+
+    pub fn get(server_id: &Cuid) -> Result<String, String> {
+        vault()?
+            .load(server_id.as_str())
+            .ok_or_else(|| "the android keystore has no readable entry".to_string())
+    }
+
+    pub fn delete(server_id: &Cuid) -> Result<(), String> {
+        vault()?
+            .remove(server_id.as_str())
+            .then_some(())
+            .ok_or_else(|| "the android keystore could not delete it".to_string())
+    }
+}
+
+#[cfg(test)]
 mod os_keyring {
     use super::Cuid;
 
-    const UNAVAILABLE: &str = "no os keyring on this platform";
+    const UNAVAILABLE: &str = "no os keyring in tests";
 
     pub fn set(_: &Cuid, _: &str) -> Result<(), String> {
         Err(UNAVAILABLE.to_string())
@@ -61,6 +132,59 @@ mod os_keyring {
     pub fn delete(_: &Cuid) -> Result<(), String> {
         Ok(())
     }
+}
+
+#[cfg(target_os = "android")]
+pub trait SecretVault: Send + Sync {
+    fn save(&self, id: &str, secret: &str) -> bool;
+    fn load(&self, id: &str) -> Option<String>;
+    fn remove(&self, id: &str) -> bool;
+}
+
+#[cfg(target_os = "android")]
+static SECRET_VAULT: std::sync::OnceLock<Box<dyn SecretVault>> = std::sync::OnceLock::new();
+
+#[cfg(target_os = "android")]
+pub fn set_secret_vault(vault: Box<dyn SecretVault>) {
+    let _ = SECRET_VAULT.set(vault);
+}
+
+const SECRETS_IN_A_FILE: bool = cfg!(any(
+    test,
+    not(any(target_os = "ios", target_os = "android"))
+));
+
+pub fn migrate_file_secrets(db: &Database) {
+    if SECRETS_IN_A_FILE {
+        return;
+    }
+    let moved = move_secrets(&secret_file(db), |id, secret| {
+        let id = Cuid::from(id.to_string());
+        os_keyring::set(&id, secret)?;
+        if os_keyring::get(&id)? != secret {
+            return Err("the saved login did not read back".to_string());
+        }
+        Ok(())
+    });
+    if let Err(e) = moved {
+        warn!("could not move the saved logins to secure storage: {e:#}");
+    }
+}
+
+fn move_secrets(path: &Path, store: impl Fn(&str, &str) -> Result<(), String>) -> Result<()> {
+    let mut secrets = read_secret_file(path)?;
+    let before = secrets.len();
+    secrets.retain(|id, secret| match store(id, secret) {
+        Ok(()) => false,
+        Err(e) => {
+            warn!("could not move a saved login to secure storage: {e}");
+            true
+        }
+    });
+    if secrets.len() != before {
+        write_secret_file(path, &secrets)?;
+    }
+    Ok(())
 }
 
 fn read_secret_file(path: &Path) -> Result<BTreeMap<String, String>> {
@@ -105,6 +229,7 @@ fn store_secret(db: &Database, server_id: &Cuid, secret: &str) -> Result<Option<
             }
             Ok(None)
         }
+        Err(e) if !SECRETS_IN_A_FILE => Err(anyhow!("could not save the login securely: {e}")),
         Err(e) => {
             warn!("os keyring unavailable, using a private file: {e}");
             let path = secret_file(db);
@@ -1187,6 +1312,30 @@ fn update_existing_server(db: &Database, id: &Cuid, login: &Login) -> Result<Sav
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn file_secrets_leave_the_file_only_once_stored_securely() {
+        let path = std::env::temp_dir().join(format!("vleer_move_{}.toml", std::process::id()));
+        let secrets = BTreeMap::from([
+            ("good".to_string(), "one".to_string()),
+            ("bad".to_string(), "two".to_string()),
+        ]);
+        write_secret_file(&path, &secrets).unwrap();
+
+        move_secrets(&path, |id, _| {
+            (id == "good")
+                .then_some(())
+                .ok_or_else(|| "locked".to_string())
+        })
+        .unwrap();
+        assert_eq!(
+            read_secret_file(&path).unwrap(),
+            BTreeMap::from([("bad".to_string(), "two".to_string())])
+        );
+
+        move_secrets(&path, |_, _| Ok(())).unwrap();
+        assert!(!path.exists());
+    }
 
     #[test]
     fn the_fallback_secret_file_is_private_and_removed_when_empty() {

@@ -3,6 +3,9 @@ package app.vleerapp.vleer.core
 import android.content.Context
 import android.content.SharedPreferences
 import android.graphics.BitmapFactory
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
 import android.util.LruCache
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
@@ -24,8 +27,15 @@ import uniffi.vleer_ffi.AppearanceInfo
 import uniffi.vleer_ffi.CoreEvent
 import uniffi.vleer_ffi.CoreListener
 import uniffi.vleer_ffi.DownloadActivity
+import uniffi.vleer_ffi.SecretVault
 import uniffi.vleer_ffi.VleerCore
+import uniffi.vleer_ffi.setSecretVault
 import java.io.File
+import java.security.KeyStore
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
 
 object Engine : CoreListener {
     lateinit var core: VleerCore
@@ -57,6 +67,7 @@ object Engine : CoreListener {
 
     private fun open() {
         preferences = context.getSharedPreferences("vleer", Context.MODE_PRIVATE)
+        setSecretVault(KeystoreVault(context))
         core = VleerCore(
             File(context.filesDir, "data").path,
             File(context.filesDir, "config").path,
@@ -202,5 +213,51 @@ object Covers {
             }
         }
         return BitmapFactory.decodeByteArray(data, 0, data.size, options)?.asImageBitmap()
+    }
+}
+
+private class KeystoreVault(context: Context) : SecretVault {
+    private val preferences = context.getSharedPreferences("vleer_secrets", Context.MODE_PRIVATE)
+
+    @Synchronized
+    override fun save(id: String, secret: String): Boolean = runCatching {
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.ENCRYPT_MODE, key())
+        cipher.updateAAD(id.toByteArray())
+        val sealed = cipher.iv + cipher.doFinal(secret.toByteArray())
+        preferences.edit().putString(id, Base64.encodeToString(sealed, Base64.NO_WRAP)).commit()
+    }.getOrDefault(false)
+
+    @Synchronized
+    override fun load(id: String): String? = runCatching {
+        val sealed = Base64.decode(preferences.getString(id, null)!!, Base64.NO_WRAP)
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, sealed, 0, IV_BYTES))
+        cipher.updateAAD(id.toByteArray())
+        String(cipher.doFinal(sealed, IV_BYTES, sealed.size - IV_BYTES))
+    }.getOrNull()
+
+    @Synchronized
+    override fun remove(id: String): Boolean = preferences.edit().remove(id).commit()
+
+    private fun key(): SecretKey {
+        val store = KeyStore.getInstance(PROVIDER).apply { load(null) }
+        (store.getKey(ALIAS, null) as? SecretKey)?.let { return it }
+        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, PROVIDER)
+        generator.init(
+            KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256)
+                .build(),
+        )
+        return generator.generateKey()
+    }
+
+    private companion object {
+        const val PROVIDER = "AndroidKeyStore"
+        const val ALIAS = "vleer_server_secrets"
+        const val TRANSFORMATION = "AES/GCM/NoPadding"
+        const val IV_BYTES = 12
     }
 }

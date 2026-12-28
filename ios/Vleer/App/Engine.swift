@@ -77,6 +77,7 @@ final class Engine {
         refreshModes()
         AudioSession.observeInterruptions(player: player)
         Self.excludeFromBackup(directories.data.appendingPathComponent("downloads", isDirectory: true))
+        Self.excludeFromBackup(directories.data.appendingPathComponent("server-secrets.toml"))
         folders.restore(core: core)
         needsSetup = !UserDefaults.standard.bool(forKey: "setup.done")
             && ((try? core.servers()) ?? []).isEmpty

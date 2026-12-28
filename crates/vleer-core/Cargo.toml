@@ -52,6 +52,10 @@ serde-saphyr = { workspace = true }
 [target.'cfg(not(any(target_os = "ios", target_os = "android")))'.dependencies]
 keyring = { workspace = true }
 
+[target.'cfg(target_os = "ios")'.dependencies]
+apple-native-keyring-store = { workspace = true }
+keyring-core = { workspace = true }
+
 [target.'cfg(any(target_os = "ios", target_os = "android"))'.dependencies]
 rust-embed = { workspace = true, features = ["debug-embed"] }
 

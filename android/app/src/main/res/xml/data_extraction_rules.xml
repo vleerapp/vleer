@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="file" path="data/server-secrets.toml" />
+        <exclude domain="sharedpref" path="vleer_secrets.xml" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="file" path="data/server-secrets.toml" />
+        <exclude domain="sharedpref" path="vleer_secrets.xml" />
+    </device-transfer>
+</data-extraction-rules>

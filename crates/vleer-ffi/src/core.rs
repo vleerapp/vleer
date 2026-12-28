@@ -41,6 +41,38 @@ pub enum CoreEvent {
     DownloadsChanged,
 }
 
+#[cfg(target_os = "android")]
+#[uniffi::export(with_foreign)]
+pub trait SecretVault: Send + Sync {
+    fn save(&self, id: String, secret: String) -> bool;
+    fn load(&self, id: String) -> Option<String>;
+    fn remove(&self, id: String) -> bool;
+}
+
+#[cfg(target_os = "android")]
+struct VaultBridge(Arc<dyn SecretVault>);
+
+#[cfg(target_os = "android")]
+impl sync::SecretVault for VaultBridge {
+    fn save(&self, id: &str, secret: &str) -> bool {
+        self.0.save(id.to_string(), secret.to_string())
+    }
+
+    fn load(&self, id: &str) -> Option<String> {
+        self.0.load(id.to_string())
+    }
+
+    fn remove(&self, id: &str) -> bool {
+        self.0.remove(id.to_string())
+    }
+}
+
+#[cfg(target_os = "android")]
+#[uniffi::export]
+pub fn set_secret_vault(vault: Arc<dyn SecretVault>) {
+    sync::set_secret_vault(Box::new(VaultBridge(vault)));
+}
+
 #[uniffi::export(with_foreign)]
 pub trait CoreListener: Send + Sync {
     fn on_event(&self, event: CoreEvent);
@@ -108,6 +140,7 @@ impl VleerCore {
 
         let queue = Queue::new(db.clone());
 
+        sync::migrate_file_secrets(&db);
         sync::load_server_config(&mut config.clone(), &db);
         let sync = SyncManager::new(executor.clone(), Some(notifier.clone()), db.clone());
 

@@ -15,6 +15,7 @@
     <application
         android:name=".VleerApp"
         android:allowBackup="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
         android:enableOnBackInvokedCallback="true"
         android:requestLegacyExternalStorage="true"
         android:icon="@drawable/ic_launcher"
