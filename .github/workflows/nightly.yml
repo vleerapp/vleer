@@ -129,7 +129,7 @@ jobs:
       full: ${{ steps.version.outputs.full }}
       pkg: ${{ steps.version.outputs.pkg }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
 
       - name: Compute nightly version
         id: version
@@ -191,7 +191,7 @@ jobs:
     steps:
       - name: Changelog
         id: changelog
-        uses: 0PandaDEV/changelog@main
+        uses: 0PandaDEV/changelog@d107f75e42dc10f336551c26b79be8a801f7f66b
         with:
           head: ${{ github.sha }}
           base: ${{ needs.check.outputs.base }}
@@ -239,7 +239,7 @@ jobs:
       LASTFM_API_SECRET: ${{ secrets.LASTFM_API_SECRET }}
 
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
 
       - name: Stamp nightly version into Cargo.toml
         shell: bash
@@ -278,12 +278,12 @@ jobs:
           grep -n '^version = ' Cargo.toml desktop/Cargo.toml
 
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@master
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         with:
           toolchain: 1.100.0
           targets: ${{ matrix.target }}
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
           key: ${{ matrix.target }}-${{ runner.os }}
 
@@ -327,7 +327,7 @@ jobs:
           & (Join-Path $wixPath 'candle.exe') -? | Select-Object -First 2
 
       - name: Install cargo-packager
-        uses: taiki-e/install-action@v2
+        uses: taiki-e/install-action@22bcfa50df7492e061fabef284e558f934ac863e
         with:
           tool: cargo-packager@0.11.8
           fallback: cargo-install
@@ -484,56 +484,56 @@ jobs:
 
       - name: Upload MSI (Windows)
         if: runner.os == 'Windows'
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           path: target/dist/bundles/${{ steps.rename.outputs.prefix }}.msi
           archive: false
 
       - name: Upload MSI signature (Windows)
         if: runner.os == 'Windows'
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           path: target/dist/bundles/${{ steps.rename.outputs.prefix }}.msi.minisig
           archive: false
 
       - name: Upload DMG (macOS)
         if: runner.os == 'macOS'
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           path: target/dist/bundles/${{ steps.rename.outputs.prefix }}.dmg
           archive: false
 
       - name: Upload DMG signature (macOS)
         if: runner.os == 'macOS'
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           path: target/dist/bundles/${{ steps.rename.outputs.prefix }}.dmg.minisig
           archive: false
 
       - name: Upload AppImage (Linux)
         if: runner.os == 'Linux'
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           path: target/dist/bundles/${{ steps.rename.outputs.prefix }}.AppImage
           archive: false
 
       - name: Upload AppImage signature (Linux)
         if: runner.os == 'Linux'
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           path: target/dist/bundles/${{ steps.rename.outputs.prefix }}.AppImage.minisig
           archive: false
 
       - name: Upload tarball (Linux)
         if: runner.os == 'Linux'
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           path: target/dist/bundles/${{ steps.rename.outputs.prefix }}.tar.gz
           archive: false
 
       - name: Upload tarball signature (Linux)
         if: runner.os == 'Linux'
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           path: target/dist/bundles/${{ steps.rename.outputs.prefix }}.tar.gz.minisig
           archive: false
@@ -572,7 +572,7 @@ jobs:
 
       - name: Upload checksum metadata
         if: contains(fromJSON('["x86_64-unknown-linux-gnu","aarch64-unknown-linux-gnu","aarch64-apple-darwin","x86_64-apple-darwin"]'), matrix.target)
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: brewmeta-${{ matrix.target }}
           path: ${{ runner.temp }}/brewmeta/meta.json
@@ -589,7 +589,7 @@ jobs:
       LASTFM_API_SECRET: ${{ secrets.LASTFM_API_SECRET }}
 
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
 
       - name: Stamp nightly version into Cargo.toml
         run: |
@@ -598,12 +598,12 @@ jobs:
           grep -n '^version = ' Cargo.toml
 
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@master
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         with:
           toolchain: 1.100.0
           targets: aarch64-apple-ios, aarch64-apple-ios-sim
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
           key: ios-${{ runner.os }}
 
@@ -653,7 +653,7 @@ jobs:
             '{file: $file, size: $size, version: $version, build: $build}' > "$RUNNER_TEMP/ipameta/meta.json"
 
       - name: Upload IPA metadata
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: ipameta
           path: ${{ runner.temp }}/ipameta/meta.json
@@ -668,13 +668,13 @@ jobs:
           rm -f minisign.key
 
       - name: Upload IPA
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           path: dist/${{ steps.package.outputs.name }}
           archive: false
 
       - name: Upload IPA signature
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           path: dist/${{ steps.package.outputs.name }}.minisig
           archive: false
@@ -711,7 +711,7 @@ jobs:
       NDK_VERSION: 29.0.14206865
 
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
 
       - name: Stamp nightly version into Cargo.toml
         run: |
@@ -719,24 +719,24 @@ jobs:
           sed -i 's/^version = ".*"$/version = "${{ needs.version.outputs.full }}"/' Cargo.toml
           grep -n '^version = ' Cargo.toml
 
-      - uses: actions/setup-java@v6
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
         with:
           distribution: temurin
           java-version: "21"
           cache: gradle
 
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@master
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         with:
           toolchain: 1.100.0
           targets: aarch64-linux-android, x86_64-linux-android
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
           key: android-${{ runner.os }}
 
       - name: Install cargo-ndk
-        uses: taiki-e/install-action@v2
+        uses: taiki-e/install-action@22bcfa50df7492e061fabef284e558f934ac863e
         with:
           tool: cargo-ndk@4.1.2
           fallback: cargo-install
@@ -793,13 +793,13 @@ jobs:
           echo "name=$NAME" >> $GITHUB_OUTPUT
 
       - name: Upload APK
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           path: dist/${{ steps.package.outputs.name }}
           archive: false
 
       - name: Upload APK signature
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           path: dist/${{ steps.package.outputs.name }}.minisig
           archive: false
@@ -889,7 +889,7 @@ jobs:
             "${S3_ENDPOINT}/nightly/changelog.json"
 
       - name: Checkout packaging templates
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
           sparse-checkout: |
             packaging
@@ -917,13 +917,13 @@ jobs:
             "${S3_ENDPOINT}/nightly/altstore.json"
 
       - name: Download checksum metadata
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
         with:
           pattern: brewmeta-*
           path: brewmeta
 
       - name: Checkout homebrew tap
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
           repository: vleerapp/homebrew-vleer
           token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
@@ -1036,14 +1036,14 @@ jobs:
       S3_ACCESS_KEY_ID: ${{ secrets.S3_ACCESS_KEY_ID }}
       S3_SECRET_ACCESS_KEY: ${{ secrets.S3_SECRET_ACCESS_KEY }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
           sparse-checkout: |
             assets/images
             packaging
             scripts
 
-      - uses: actions/setup-java@v6
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
         with:
           distribution: temurin
           java-version: "21"
