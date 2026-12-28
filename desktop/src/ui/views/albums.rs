@@ -306,8 +306,12 @@ impl Render for AlbumsView {
 
         let items_per_row = self.calculate_layout();
         let items_per_row = items_per_row.max(1);
-        let row_height =
-            card_row_height(self.container_width.unwrap_or(1000.0), items_per_row, true);
+        let row_height = card_row_height(
+            self.container_width.unwrap_or(1000.0),
+            items_per_row,
+            true,
+            cx.global::<Database>().has_servers(),
+        );
 
         let row_count = if self.total_count == 0 {
             0
@@ -349,6 +353,7 @@ impl Render for AlbumsView {
                                             format!("albums-row-{}", row_idx).into(),
                                         ))
                                         .w_full()
+                                        .items_start()
                                         .px(px(variables.padding_24))
                                         .gap(px(CARD_GRID_GAP))
                                         .pb(px(CARD_GRID_GAP))
@@ -363,11 +368,18 @@ impl Render for AlbumsView {
                                         let album_opt = view_handle.read(cx).get_album_at(item_idx);
 
                                         if let Some(album) = album_opt {
-                                            row = row.child(album_card(
-                                                format!("album-item-{}", item_idx),
-                                                &album,
-                                                context_menu.clone(),
-                                            ));
+                                            let badges = cx
+                                                .global::<Database>()
+                                                .album_origin(&album.id)
+                                                .badges();
+                                            row = row.child(
+                                                album_card(
+                                                    format!("album-item-{}", item_idx),
+                                                    &album,
+                                                    context_menu.clone(),
+                                                )
+                                                .badges(badges),
+                                            );
                                         } else {
                                             row = row.child(
                                                 div()

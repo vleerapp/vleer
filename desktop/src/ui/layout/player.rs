@@ -1,6 +1,5 @@
 use crate::ui::assets::{ImageRequest, cover_uri};
-use crate::ui::components::icons::{SourceStyle, source_suffix};
-use crate::ui::components::nav::{ArtistLine, open_album};
+use crate::ui::components::nav::{ArtistLine, SongAlbum};
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 use spectrum_analyzer::scaling::divide_by_N;
@@ -12,7 +11,13 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use crate::{
-    data::{config::Config, db::Database, images::priority, models::Cuid, streaming::AudioInfo},
+    data::{
+        config::Config,
+        db::Database,
+        images::priority,
+        models::{Cuid, Origin},
+        streaming::AudioInfo,
+    },
     media::{
         playback::Playback,
         queue::{Queue, RepeatMode},
@@ -26,7 +31,7 @@ use crate::{
                 song_context_menu_items,
             },
             div::{flex_col, flex_row},
-            icons::{self, icon},
+            icons::{self, badges_width, icon, source_badges, source_icons},
             progress_bar::progress_slider,
             slider::slider,
         },
@@ -266,6 +271,23 @@ impl Bars {
     }
 }
 
+const QUALITY_CHAR: f32 = 8.4;
+const VOLUME_SECTION: f32 = 270.0;
+const CENTER_SECTION: f32 = 288.0;
+
+fn describe(info: &AudioInfo) -> Vec<String> {
+    let format = info
+        .format
+        .as_deref()
+        .filter(|format| !matches!(*format, "" | "unknown"))
+        .map(str::to_uppercase);
+    let transcoded = info.transcoded.then(|| "transcoded".to_string());
+    [format, info.quality(), transcoded]
+        .into_iter()
+        .flatten()
+        .collect()
+}
+
 #[allow(dead_code)]
 struct CachedSong {
     id: Cuid,
@@ -338,23 +360,6 @@ impl Player {
     }
 }
 
-const QUALITY_CHAR: f32 = 8.4;
-const VOLUME_SECTION: f32 = 270.0;
-const CENTER_SECTION: f32 = 288.0;
-
-fn describe(info: &AudioInfo) -> Vec<String> {
-    let format = info
-        .format
-        .as_deref()
-        .filter(|format| !matches!(*format, "" | "unknown"))
-        .map(str::to_uppercase);
-    let transcoded = info.transcoded.then(|| "transcoded".to_string());
-    [format, info.quality(), transcoded]
-        .into_iter()
-        .flatten()
-        .collect()
-}
-
 impl Render for Player {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let variables = cx.global::<Variables>();
@@ -393,14 +398,15 @@ impl Render for Player {
                 cover: cover.clone(),
                 album_id: song.album_id.clone(),
             });
-            Some((title, artist, cover, song.album_id.clone(), artist_ranges))
+            let album = SongAlbum::of(cx.global::<Database>(), &song.id, song.album_id.as_ref());
+            Some((title, artist, cover, album, artist_ranges))
         } else {
             self.cached_song_data = None;
             None::<(
                 String,
                 String,
                 Option<String>,
-                Option<Cuid>,
+                Option<SongAlbum>,
                 Vec<Range<usize>>,
             )>
         };
@@ -529,12 +535,9 @@ impl Render for Player {
             .child(repeat_button);
 
         let track_info =
-            if let Some((title, artist, cover_uri, album_id, artist_ranges)) = current_song {
+            if let Some((title, artist, cover_uri, album, artist_ranges)) = current_song {
                 let ctx_menu = self.context_menu.clone();
                 let song_id = cx.global::<Queue>().get_current_song_id();
-                let origin = song_id
-                    .as_ref()
-                    .map(|id| cx.global::<Database>().song_origin(id));
 
                 flex_row()
                     .gap(px(variables.padding_8))
@@ -569,10 +572,10 @@ impl Render for Player {
                                     .font_weight(FontWeight(500.0))
                                     .whitespace_nowrap()
                                     .text_ellipsis()
-                                    .when_some(album_id, |title, album_id| {
+                                    .when_some(album, |title, album| {
                                         title.cursor_pointer().hover(|s| s.underline()).on_click(
                                             move |_event, window, cx| {
-                                                open_album(album_id.clone(), window, cx);
+                                                album.clone().open(window, cx);
                                             },
                                         )
                                     })
@@ -595,15 +598,7 @@ impl Render for Player {
                                                 artist,
                                                 artist_ranges,
                                             )),
-                                    )
-                                    .children(origin.and_then(|origin| {
-                                        source_suffix(
-                                            "player-source",
-                                            &origin,
-                                            variables,
-                                            SourceStyle::IconAndLabel,
-                                        )
-                                    })),
+                                    ),
                             ),
                     )
                     .into_any_element()
@@ -678,14 +673,35 @@ impl Render for Player {
             .get_audio_info()
             .map(|info| describe(&info))
             .unwrap_or_default();
+        let origin = self
+            .cached_song_data
+            .as_ref()
+            .map(|song| cx.global::<Database>().song_origin(&song.id))
+            .filter(Origin::visible);
+        let badges = origin.as_ref().map(Origin::badges).unwrap_or_default();
         let room =
             (f32::from(window.viewport_size().width) - CENTER_SECTION) / 2.0 - VOLUME_SECTION;
         let text_width =
             |text: &str| text.chars().count() as f32 * QUALITY_CHAR + variables.padding_8;
         let full = details.join(" · ");
+        let named = badges_width(badges.iter().map(|badge| badge.name.as_str()));
+        let icons_only = named + text_width(&full) > room;
+        let left = room
+            - if icons_only {
+                badges_width(badges.iter().map(|_| ""))
+            } else {
+                named
+            };
         let quality = std::iter::once(full)
             .chain(details.into_iter().take(2).rev())
-            .find(|text| !text.is_empty() && text_width(text) <= room);
+            .find(|text| !text.is_empty() && text_width(text) <= left);
+        let sources = origin.map(|origin| {
+            if icons_only {
+                source_icons("player-source", &origin, variables).px(px(8.0))
+            } else {
+                source_badges("player-source", &origin, variables).px(px(8.0))
+            }
+        });
 
         let volume_display = flex_row()
             .gap(px(variables.padding_8))
@@ -699,6 +715,7 @@ impl Render for Player {
                     .child(details)
                     .px(px(8.0))
             }))
+            .children(sources)
             .child(lyrics_button)
             .child(queue_button)
             .child(div().pl(px(8.0)).child(icon(volume_icon)))

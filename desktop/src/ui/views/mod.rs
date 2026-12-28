@@ -2,6 +2,7 @@ mod album;
 mod albums;
 mod artist;
 mod artists;
+pub(super) mod catalog;
 mod genres;
 mod home;
 mod missing;
@@ -15,11 +16,12 @@ pub use settings::SettingsView;
 use gpui::*;
 use std::collections::HashMap;
 
+use crate::data::catalog::Item;
 use crate::data::models::Cuid;
 use crate::ui::views::{
     album::AlbumView, albums::AlbumsView, artist::ArtistView, artists::ArtistsView,
-    genres::GenresView, home::HomeView, missing::MissingSongsView, playlist::PlaylistView,
-    playlists::PlaylistsView, songs::SongsView,
+    catalog::CatalogView, genres::GenresView, home::HomeView, missing::MissingSongsView,
+    playlist::PlaylistView, playlists::PlaylistsView, songs::SongsView,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -36,6 +38,10 @@ pub enum AppView {
     Genres,
     Playlists,
     Playlist,
+    CatalogAlbum,
+    CatalogArtist,
+    CatalogPlaylist,
+    CatalogSearch,
 }
 
 impl AppView {
@@ -52,6 +58,10 @@ impl AppView {
             AppView::Genres => "Genres",
             AppView::Playlists => "Playlists",
             AppView::Playlist => "Playlist",
+            AppView::CatalogAlbum => "Album",
+            AppView::CatalogArtist => "Artist",
+            AppView::CatalogPlaylist => "Playlist",
+            AppView::CatalogSearch => "Search",
         }
     }
 }
@@ -98,6 +108,11 @@ pub struct SelectedPlaylist {
 
 impl Global for SelectedPlaylist {}
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SelectedCatalog(pub Option<Item>);
+
+impl Global for SelectedCatalog {}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NavEntry {
     pub view: AppView,
@@ -105,6 +120,7 @@ pub struct NavEntry {
     pub artist: Option<Cuid>,
     pub playlist: Option<Cuid>,
     pub source: Option<String>,
+    pub catalog: Option<Item>,
 }
 
 impl NavEntry {
@@ -123,13 +139,26 @@ impl NavEntry {
             source: (view == AppView::MissingSongs)
                 .then(|| cx.global::<SelectedSource>().0.clone())
                 .flatten(),
+            catalog: matches!(
+                view,
+                AppView::CatalogAlbum | AppView::CatalogArtist | AppView::CatalogPlaylist
+            )
+            .then(|| cx.global::<SelectedCatalog>().0.clone())
+            .flatten(),
         }
     }
 
     pub fn starts_at_top(&self) -> bool {
         matches!(
             self.view,
-            AppView::Album | AppView::Artist | AppView::Playlist | AppView::MissingSongs
+            AppView::Album
+                | AppView::Artist
+                | AppView::Playlist
+                | AppView::MissingSongs
+                | AppView::CatalogAlbum
+                | AppView::CatalogArtist
+                | AppView::CatalogPlaylist
+                | AppView::CatalogSearch
         )
     }
 
@@ -142,6 +171,9 @@ impl NavEntry {
         }
         if let Some(source) = self.source.clone() {
             cx.set_global(SelectedSource(Some(source)));
+        }
+        if let Some(item) = self.catalog.clone() {
+            cx.set_global(SelectedCatalog(Some(item)));
         }
         if let Some(playlist) = self.playlist.clone() {
             cx.update_global::<SelectedPlaylist, _>(|sel, _| {
@@ -168,6 +200,7 @@ impl NavHistory {
                 artist: None,
                 playlist: None,
                 source: None,
+                catalog: None,
             },
             back: Vec::new(),
             forward: Vec::new(),
@@ -263,6 +296,15 @@ impl ViewRegistry {
             AppView::Playlist,
             cx.new(|cx| PlaylistView::new(window, cx)).into(),
         );
+
+        for view in [
+            AppView::CatalogAlbum,
+            AppView::CatalogArtist,
+            AppView::CatalogPlaylist,
+            AppView::CatalogSearch,
+        ] {
+            views.insert(view, cx.new(|cx| CatalogView::new(view, cx)).into());
+        }
 
         views
     }

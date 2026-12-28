@@ -153,8 +153,12 @@ impl Render for GenresView {
 
         let items_per_row = card_columns(self.container_width);
         let items_per_row = items_per_row.max(1);
-        let row_height =
-            card_row_height(self.container_width.unwrap_or(1000.0), items_per_row, true);
+        let row_height = card_row_height(
+            self.container_width.unwrap_or(1000.0),
+            items_per_row,
+            true,
+            false,
+        );
 
         let total_count = self.genres.len();
         let row_count = total_count.div_ceil(items_per_row);

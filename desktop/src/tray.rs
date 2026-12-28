@@ -355,7 +355,7 @@ fn close_to_tray_active(cx: &App) -> bool {
             .is_some_and(|state| state.platform.is_some())
 }
 
-fn show_window(cx: &mut App) {
+pub(crate) fn show_window(cx: &mut App) {
     match cx.windows().first().copied() {
         Some(window) => {
             let _ = window.update(cx, |_, window, _| window.activate_window());

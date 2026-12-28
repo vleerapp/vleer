@@ -8,7 +8,7 @@ use crate::ui::{
     app::MainWindow,
     components::{
         div::flex_row,
-        icons::{HOME, SETTINGS},
+        icons::{HOME, SEARCH, SETTINGS},
         nav_button::NavButton,
         titlebar::{history_buttons, history_in_titlebar},
     },
@@ -76,6 +76,12 @@ impl Render for Navbar {
                     .p(px(variables.padding_16))
                     .gap(px(variables.padding_16))
                     .child(NavButton::new(HOME, Some("Home"), None, AppView::Home))
+                    .child(NavButton::new(
+                        SEARCH,
+                        Some("Search"),
+                        None,
+                        AppView::CatalogSearch,
+                    ))
                     .when(show_history, |this| this.child(history_buttons(cx))),
             )
             .child({
@@ -100,7 +106,7 @@ impl Render for Navbar {
                             }),
                     );
                 }
-                for entry in entries {
+                for entry in entries.into_iter().filter(|entry| !entry.text.is_empty()) {
                     let color = match entry.color {
                         crate::status::StatusColor::Accent => variables.accent,
                         crate::status::StatusColor::Warning => variables.warning,

@@ -3,16 +3,17 @@ use gpui::{Context, Entity, IntoElement, Render, prelude::FluentBuilder as _, *}
 use crate::data::config::{Config, FftSize, ListenbrainzSettings, QualitySetting, UpdateChannel};
 use crate::data::db::Database;
 use crate::data::downloads::DownloadManager;
-use crate::data::models::{Cuid, Server};
+use crate::data::models::{Cuid, Server, ServerKind, SourceBadge};
 use crate::data::scanner::{Scanner, expand_tilde, missing_count_in};
-use crate::data::sync::{ConnectStatus, Login, ServerStatus, SyncManager};
+use crate::data::streaming::APPLE_PLAYABLE;
+use crate::data::sync::{AppleLogin, ConnectStatus, Login, ServerStatus, SyncManager};
 use crate::media::playback::Playback;
 use crate::services::lastfm::{LastfmAuthStatus, LastfmClient};
 use crate::services::listenbrainz::{ListenbrainzClient, ListenbrainzStatus};
 use crate::ui::components::button::{Button, ButtonVariant};
 use crate::ui::components::context_menu::{LibraryDataChanged, QueueChanged, ServersChanged};
 use crate::ui::components::div::{MiddleTruncate, flex_col, flex_row};
-use crate::ui::components::icons::{self, LINK, icon};
+use crate::ui::components::icons::{self, LINK, source_badge};
 use crate::ui::components::input::{InputEvent, TextInput};
 use crate::ui::components::nav::open_missing_songs;
 use crate::ui::components::scrollbar::ScrollableElement;
@@ -30,46 +31,34 @@ const TELEMETRY_DASHBOARD: &str = "https://vleer.app/stats";
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SettingsTab {
     General,
-    Appearance,
+    Library,
     Playback,
-    Servers,
-    Privacy,
     Integrations,
-    About,
 }
 
 impl SettingsTab {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 4] = [
         Self::General,
-        Self::Appearance,
+        Self::Library,
         Self::Playback,
-        Self::Servers,
-        Self::Privacy,
         Self::Integrations,
-        Self::About,
     ];
 
     fn id(self) -> &'static str {
         match self {
             Self::General => "general",
-            Self::Appearance => "appearance",
+            Self::Library => "library",
             Self::Playback => "playback",
-            Self::Servers => "servers",
-            Self::Privacy => "privacy",
             Self::Integrations => "integrations",
-            Self::About => "about",
         }
     }
 
     fn label(self) -> &'static str {
         match self {
             Self::General => "General",
-            Self::Appearance => "Appearance",
+            Self::Library => "Library",
             Self::Playback => "Playback",
-            Self::Servers => "OpenSubsonic",
-            Self::Privacy => "Privacy",
             Self::Integrations => "Integrations",
-            Self::About => "About",
         }
     }
 }
@@ -80,6 +69,7 @@ fn setting(
     description: impl Into<SharedString>,
     control: impl IntoElement,
 ) -> Div {
+    let description: SharedString = description.into();
     flex_row()
         .justify_between()
         .gap(px(variables.padding_16))
@@ -91,13 +81,15 @@ fn setting(
                 .items_start()
                 .gap(px(variables.padding_8))
                 .child(div().text_color(variables.text).child(title.into()))
-                .child(
-                    div()
-                        .text_sm()
-                        .line_height(px(18.0))
-                        .text_color(variables.text_secondary)
-                        .child(description.into()),
-                ),
+                .when(!description.is_empty(), |this| {
+                    this.child(
+                        div()
+                            .text_sm()
+                            .line_height(px(18.0))
+                            .text_color(variables.text_secondary)
+                            .child(description),
+                    )
+                }),
         )
         .child(div().flex_shrink_0().child(control))
 }
@@ -310,6 +302,7 @@ impl RenderOnce for ScanPathsList {
                     .w_full()
                     .p(px(variables.padding_16))
                     .bg(variables.element)
+                    .child(source_badge(&SourceBadge::local(), &variables))
                     .child(
                         div()
                             .flex_1()
@@ -601,53 +594,113 @@ fn start_listenbrainz_connect(cx: &mut App, token: String) {
     .detach();
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LoginMethod {
+    Password,
+    Key,
+}
+
 struct ServerForm {
     name: Entity<TextInput>,
     url: Entity<TextInput>,
     username: Entity<TextInput>,
     password: Entity<TextInput>,
-    api_key: Entity<TextInput>,
+    key: Entity<TextInput>,
+    method: LoginMethod,
     allow_plain_password: bool,
 }
 
 struct OpenServer {
     target: Option<Cuid>,
+    kind: ServerKind,
+    plain_password_offered: bool,
     form: ServerForm,
 }
 
 impl ServerForm {
-    fn new(server: Option<&Server>, cx: &mut Context<SettingsView>) -> Self {
-        let url = server.map(|server| server.url.clone()).unwrap_or_default();
-        let username = server
-            .and_then(|server| server.username.clone())
-            .unwrap_or_default();
-        let uses_api_key = server.is_some_and(|server| server.auth == "apikey");
-        let saved = "Leave empty to keep";
-        let password = if server.is_some() && !uses_api_key {
-            saved
+    fn new(kind: ServerKind, server: Option<&Server>, cx: &mut Context<SettingsView>) -> Self {
+        let apple = kind == ServerKind::Apple;
+        let text = |value: Option<&String>| value.cloned().unwrap_or_default();
+        let username = text(server.and_then(|server| server.username.as_ref()));
+        let method = match server {
+            _ if apple && !APPLE_PLAYABLE => LoginMethod::Key,
+            Some(_) if apple && username.is_empty() => LoginMethod::Key,
+            Some(server) if server.auth == "apikey" => LoginMethod::Key,
+            _ => LoginMethod::Password,
+        };
+        let keeps = |used: LoginMethod| {
+            server.is_some() && method == used && (!apple || used == LoginMethod::Password)
+        };
+        let password = if keeps(LoginMethod::Password) {
+            "Leave empty to keep"
         } else {
             "Password"
         };
-        let api_key = if uses_api_key { saved } else { "API key" };
-        let name = server.map(|server| server.name.clone()).unwrap_or_default();
-        Self {
+        let key = if keeps(LoginMethod::Key) {
+            "Leave empty to keep"
+        } else if apple {
+            "media-user-token"
+        } else {
+            "API key"
+        };
+        let user_hint = if apple { "Email" } else { "Username" };
+        let name = text(server.map(|server| &server.name));
+        let url = text(server.map(|server| &server.url));
+        let form = Self {
             name: cx.new(|cx| TextInput::new(cx, "Defaults to the address").with_text(name)),
             url: cx.new(|cx| TextInput::new(cx, "https://music.example.com").with_text(url)),
-            username: cx.new(|cx| TextInput::new(cx, "Username").with_text(username)),
+            username: cx.new(|cx| TextInput::new(cx, user_hint).with_text(username)),
             password: cx.new(|cx| TextInput::new(cx, password).masked()),
-            api_key: cx.new(|cx| TextInput::new(cx, api_key).masked()),
+            key: cx.new(|cx| TextInput::new(cx, key).masked()),
+            method,
             allow_plain_password: server.is_some_and(|server| server.auth == "password"),
+        };
+        for input in [
+            &form.name,
+            &form.url,
+            &form.username,
+            &form.password,
+            &form.key,
+        ] {
+            cx.observe(input, |_, _, cx| cx.notify()).detach();
+            cx.subscribe(input, |this, _, event, cx| {
+                if let InputEvent::Submit(_) = event {
+                    this.submit_login(cx);
+                }
+            })
+            .detach();
         }
+        form
     }
 
     fn login(&self, cx: &App) -> Login {
+        let text = |input: &Entity<TextInput>| input.read(cx).text().trim().to_string();
+        let (username, password, api_key) = match self.method {
+            LoginMethod::Password => (
+                text(&self.username),
+                self.password.read(cx).text().to_string(),
+                String::new(),
+            ),
+            LoginMethod::Key => (String::new(), String::new(), text(&self.key)),
+        };
         Login {
-            name: self.name.read(cx).text().trim().to_string(),
-            url: self.url.read(cx).text().trim().to_string(),
-            username: self.username.read(cx).text().trim().to_string(),
-            password: self.password.read(cx).text().to_string(),
-            api_key: self.api_key.read(cx).text().trim().to_string(),
-            allow_plain_password: self.allow_plain_password,
+            name: text(&self.name),
+            url: text(&self.url),
+            username,
+            password,
+            api_key,
+            allow_plain_password: self.method == LoginMethod::Password && self.allow_plain_password,
+        }
+    }
+
+    fn apple_login(&self, cx: &App) -> AppleLogin {
+        let login = self.login(cx);
+        match self.method {
+            LoginMethod::Password => AppleLogin::Account {
+                apple_id: login.username,
+                password: login.password,
+            },
+            LoginMethod::Key => AppleLogin::MusicToken(login.api_key),
         }
     }
 }
@@ -756,8 +809,18 @@ fn server_detail(server: &Server, status: Option<ServerStatus>) -> String {
             _ => format!("Syncing: {}", progress.stage.to_lowercase()),
         },
         Some(ServerStatus::Failed(e)) => format!("Error: {e}"),
-        None if server.last_synced.is_none() => format!("{} · Not synced yet", server.url),
-        None => format!("{} · {songs}", server.url),
+        None => {
+            let state = if server.last_synced.is_none() {
+                "Not synced yet".to_string()
+            } else {
+                songs
+            };
+            match &server.username {
+                _ if server.kind.has_address() => format!("{} · {state}", server.url),
+                Some(email) => format!("{email} · {state}"),
+                None => state,
+            }
+        }
     }
 }
 
@@ -785,6 +848,11 @@ impl SettingsView {
         .detach();
         cx.observe_global::<ServersChanged>(|this, cx| {
             let (target, status) = cx.global::<SyncManager>().connect_status();
+            if status.needs_plain_password()
+                && let Some(open) = this.open_server.as_mut()
+            {
+                open.plain_password_offered = true;
+            }
             match status {
                 ConnectStatus::Connected { .. } if this.awaiting_connect => {
                     this.awaiting_connect = false;
@@ -1103,7 +1171,7 @@ impl SettingsView {
                             let syncing = cx
                                 .try_global::<SyncManager>()
                                 .is_some_and(SyncManager::any_syncing);
-                            if syncing && this.tab == SettingsTab::Servers {
+                            if syncing && this.tab == SettingsTab::Library {
                                 cx.notify();
                             }
                         })
@@ -1134,7 +1202,7 @@ impl SettingsView {
         view
     }
 
-    fn show_server(&mut self, target: Option<Cuid>, cx: &mut Context<Self>) {
+    fn show_login(&mut self, kind: ServerKind, target: Option<Cuid>, cx: &mut Context<Self>) {
         let server = self
             .servers
             .iter()
@@ -1144,24 +1212,61 @@ impl SettingsView {
             sync.reset_connect_status();
         }
         self.pending_removal = None;
+        let form = ServerForm::new(kind, server.as_ref(), cx);
         self.open_server = Some(OpenServer {
-            form: ServerForm::new(server.as_ref(), cx),
             target,
+            kind,
+            plain_password_offered: form.allow_plain_password,
+            form,
         });
         cx.notify();
     }
 
-    fn toggle_server(&mut self, target: Option<Cuid>, cx: &mut Context<Self>) {
-        if self
-            .open_server
-            .as_ref()
-            .is_some_and(|open| open.target == target)
-        {
-            self.open_server = None;
-            cx.notify();
-        } else {
-            self.show_server(target, cx);
+    fn close_login(&mut self, cx: &mut Context<Self>) {
+        self.open_server = None;
+        self.awaiting_connect = false;
+        cx.notify();
+    }
+
+    fn login_ready(&self, open: &OpenServer, cx: &App) -> bool {
+        let login = open.form.login(cx);
+        let saved = self
+            .servers
+            .iter()
+            .find(|server| Some(&server.id) == open.target.as_ref());
+        let same_method = saved.is_some_and(|server| match (open.kind, open.form.method) {
+            (ServerKind::Apple, LoginMethod::Key) => false,
+            (ServerKind::Apple, LoginMethod::Password) => {
+                server.username.as_deref() == Some(login.username.as_str())
+            }
+            (ServerKind::Subsonic, LoginMethod::Key) => server.auth == "apikey",
+            (ServerKind::Subsonic, LoginMethod::Password) => server.auth != "apikey",
+        });
+        let secret = match open.form.method {
+            LoginMethod::Password => &login.password,
+            LoginMethod::Key => &login.api_key,
+        };
+        let named = open.form.method == LoginMethod::Key || !login.username.is_empty();
+        let addressed = open.kind == ServerKind::Apple || !login.url.is_empty();
+        addressed && named && (!secret.is_empty() || same_method)
+    }
+
+    fn submit_login(&mut self, cx: &mut Context<Self>) {
+        let Some(open) = self.open_server.as_ref() else {
+            return;
+        };
+        let sync = cx.global::<SyncManager>().clone();
+        if sync.is_connecting() || !self.login_ready(open, cx) {
+            return;
         }
+        let db = cx.global::<Database>().clone();
+        let target = open.target.clone();
+        match open.kind {
+            ServerKind::Apple => sync.connect_apple(db, target, open.form.apple_login(cx)),
+            ServerKind::Subsonic => sync.save_server(db, target, open.form.login(cx)),
+        }
+        self.awaiting_connect = true;
+        cx.notify();
     }
 
     fn reload_servers(&mut self, cx: &mut Context<Self>) {
@@ -1194,46 +1299,42 @@ impl SettingsView {
         cx.notify();
     }
 
-    pub fn show_about(&mut self, cx: &mut Context<Self>) {
-        self.tab = SettingsTab::About;
-        cx.notify();
-    }
-
-    fn general(&self, variables: &Variables, cx: &App) -> Div {
+    fn tray_group(&self, variables: &Variables, cx: &App) -> Group {
         let general = cx.global::<Config>().get().general.clone();
 
+        group(variables, "System tray")
+            .child(setting(
+                variables,
+                "Show tray icon",
+                "Control playback from your system tray",
+                Switch::new("tray-icon-switch", general.tray_icon).on_change(
+                    move |value, _window, cx| {
+                        cx.update_global::<Config, _>(|config, _cx| {
+                            config.set(|s| s.general.tray_icon = value);
+                        });
+                    },
+                ),
+            ))
+            .when(general.tray_icon, |group| {
+                group.child(setting(
+                    variables,
+                    "Close to tray",
+                    "Keep playing in the tray when the window is closed",
+                    Switch::new("close-to-tray-switch", general.close_to_tray).on_change(
+                        move |value, _window, cx| {
+                            cx.update_global::<Config, _>(|config, _cx| {
+                                config.set(|s| s.general.close_to_tray = value);
+                            });
+                        },
+                    ),
+                ))
+            })
+    }
+
+    fn library(&self, variables: &Variables, view: Entity<Self>, cx: &App) -> Div {
         page(variables)
             .child(
-                group(variables, "System tray")
-                    .child(setting(
-                        variables,
-                        "Show tray icon",
-                        "Control playback from your system tray",
-                        Switch::new("tray-icon-switch", general.tray_icon).on_change(
-                            move |value, _window, cx| {
-                                cx.update_global::<Config, _>(|config, _cx| {
-                                    config.set(|s| s.general.tray_icon = value);
-                                });
-                            },
-                        ),
-                    ))
-                    .when(general.tray_icon, |group| {
-                        group.child(setting(
-                            variables,
-                            "Close to tray",
-                            "Keep playing in the tray when the window is closed",
-                            Switch::new("close-to-tray-switch", general.close_to_tray).on_change(
-                                move |value, _window, cx| {
-                                    cx.update_global::<Config, _>(|config, _cx| {
-                                        config.set(|s| s.general.close_to_tray = value);
-                                    });
-                                },
-                            ),
-                        ))
-                    }),
-            )
-            .child(
-                group(variables, "Library")
+                group(variables, "Music folders")
                     .child(
                         related(variables)
                             .child(setting(
@@ -1262,9 +1363,14 @@ impl SettingsView {
                             }),
                     )),
             )
+            .children(
+                [ServerKind::Subsonic, ServerKind::Apple]
+                    .map(|kind| self.source_group(kind, variables, &view, cx)),
+            )
+            .children(self.downloads_group(variables))
     }
 
-    fn appearance(&self, variables: &Variables, cx: &App) -> Div {
+    fn visuals(&self, variables: &Variables, cx: &App) -> Div {
         let appearance = cx.global::<Config>().get().appearance.clone();
         let spectrum = appearance.spectrum;
 
@@ -1347,25 +1453,36 @@ impl SettingsView {
                             ))
                     }),
             )
-            .child(group(variables, "Performance").child(setting(
-                variables,
-                "Limit frame rate in background",
-                "Render at 30 fps while the window is unfocused. Applies after restart",
-                Switch::new("throttle-inactive-switch", appearance.throttle_inactive).on_change(
-                    move |value, _window, cx| {
-                        cx.update_global::<Config, _>(|config, _cx| {
-                            config.set(|s| s.appearance.throttle_inactive = value);
-                        });
-                    },
-                ),
-            )))
+    }
+
+    fn performance_group(&self, variables: &Variables, cx: &App) -> Group {
+        let appearance = cx.global::<Config>().get().appearance.clone();
+
+        group(variables, "Performance").child(setting(
+            variables,
+            "Limit frame rate in background",
+            "Render at 30 fps while the window is unfocused. Applies after restart",
+            Switch::new("throttle-inactive-switch", appearance.throttle_inactive).on_change(
+                move |value, _window, cx| {
+                    cx.update_global::<Config, _>(|config, _cx| {
+                        config.set(|s| s.appearance.throttle_inactive = value);
+                    });
+                },
+            ),
+        ))
     }
 
     fn playback(&self, variables: &Variables, cx: &App) -> Div {
         let eq_enabled = cx.global::<Config>().get().playback.equalizer.enabled;
 
         page(variables)
-            .child(self.quality_group(variables, cx))
+            .when(
+                self.servers
+                    .iter()
+                    .any(|server| server.kind == ServerKind::Subsonic),
+                |page| page.child(self.quality_group(variables, cx)),
+            )
+            .child(self.visuals(variables, cx))
             .child(
                 group(variables, "Equalizer").child(
                     related(variables)
@@ -1391,10 +1508,12 @@ impl SettingsView {
                                 },
                             ),
                         ))
-                        .child(EqSection {
-                            gain_inputs: self.gain_inputs.clone(),
-                            freq_inputs: self.freq_inputs.clone(),
-                            q_inputs: self.q_inputs.clone(),
+                        .when(eq_enabled, |this| {
+                            this.child(EqSection {
+                                gain_inputs: self.gain_inputs.clone(),
+                                freq_inputs: self.freq_inputs.clone(),
+                                q_inputs: self.q_inputs.clone(),
+                            })
                         }),
                 ),
             )
@@ -1404,22 +1523,17 @@ impl SettingsView {
         &self,
         variables: &Variables,
         view: &Entity<Self>,
-        server: Option<&Server>,
+        server: &Server,
         cx: &App,
     ) -> Div {
-        let target = server.map(|server| server.id.clone());
-        let key = target
-            .as_ref()
-            .map_or_else(|| "new".to_string(), Cuid::to_string);
-        let open = self
-            .open_server
-            .as_ref()
-            .filter(|open| open.target == target);
-        let status = server.and_then(|server| {
-            cx.try_global::<SyncManager>()
-                .and_then(|sync| sync.status(&server.id))
-        });
+        let id = server.id.clone();
+        let kind = server.kind;
+        let apple = kind == ServerKind::Apple;
+        let status = cx
+            .try_global::<SyncManager>()
+            .and_then(|sync| sync.status(&id));
         let failed = matches!(status, Some(ServerStatus::Failed(_)));
+        let syncing = matches!(status, Some(ServerStatus::Syncing(_)));
         let ratio = match &status {
             Some(ServerStatus::Syncing(progress)) => progress.ratio.unwrap_or(0.0),
             _ => 0.0,
@@ -1427,22 +1541,25 @@ impl SettingsView {
         let confirming = self
             .pending_removal
             .as_ref()
-            .filter(|(id, _)| Some(id) == target.as_ref())
+            .filter(|(pending, _)| *pending == id)
             .map(|(_, counts)| *counts);
-
-        let title = server.map_or_else(|| "New server".to_string(), |server| server.name.clone());
-        let detail = match (server, confirming) {
-            (_, Some((songs, 0))) => format!("Removing it drops {songs} songs only found here"),
-            (_, Some((songs, used))) => format!(
-                "Removing it drops {songs} songs only found here. {used} are favorites, pinned or in playlists"
+        let detail = match confirming {
+            Some((songs, 0)) => format!("Drops {songs} songs only found here"),
+            Some((songs, used)) => format!(
+                "Drops {songs} songs only found here. {used} are favorites, pinned or in playlists"
             ),
-            (Some(server), None) => server_detail(server, status),
-            (None, None) => "Not connected yet".to_string(),
+            None => server_detail(server, status),
         };
+        let detail_color = if failed && confirming.is_none() {
+            variables.warning
+        } else {
+            variables.text_secondary
+        };
+        let remove_label = if apple { "Sign out" } else { "Remove" };
 
-        let text_action = |id: String, label: &'static str| {
+        let text_action = |action: &str, label: &'static str| {
             div()
-                .id(SharedString::from(id))
+                .id(SharedString::from(format!("{action}-server-{id}")))
                 .cursor_pointer()
                 .text_color(variables.text_secondary)
                 .hover(|s| s.text_color(variables.text))
@@ -1453,93 +1570,89 @@ impl SettingsView {
             .items_center()
             .gap(px(variables.padding_16))
             .flex_shrink_0()
-            .when(failed, |this| {
-                this.child(icon(icons::WARNING).text_color(variables.warning))
-            })
-            .map(|this| match (target.clone(), confirming) {
-                (Some(id), Some(_)) => this
-                    .child(text_action(format!("keep-server-{key}"), "Keep").on_click({
-                        let view = view.clone();
+            .map(|this| {
+                if confirming.is_some() {
+                    return this
+                        .child(text_action("keep", "Cancel").on_click({
+                            let view = view.clone();
+                            move |_event, _window, cx| {
+                                view.update(cx, |this, cx| {
+                                    this.pending_removal = None;
+                                    cx.notify();
+                                });
+                            }
+                        }))
+                        .child(
+                            text_action("confirm-remove", remove_label)
+                                .text_color(variables.warning)
+                                .on_click({
+                                    let view = view.clone();
+                                    let id = id.clone();
+                                    move |_event, _window, cx| {
+                                        let db = cx.global::<Database>().clone();
+                                        cx.global::<SyncManager>()
+                                            .clone()
+                                            .remove_server(db, id.clone());
+                                        view.update(cx, |this, cx| {
+                                            this.pending_removal = None;
+                                            cx.notify();
+                                        });
+                                    }
+                                }),
+                        );
+                }
+                this.when(!syncing, |this| {
+                    this.child(text_action("sync", "Sync").on_click({
+                        let id = id.clone();
                         move |_event, _window, cx| {
-                            cx.stop_propagation();
+                            let db = cx.global::<Database>().clone();
+                            cx.global::<SyncManager>().clone().sync_one(db, id.clone());
+                        }
+                    }))
+                })
+                .when(!apple || APPLE_PLAYABLE || failed, |this| {
+                    let label = match (apple, failed) {
+                        (false, _) => "Edit",
+                        (true, true) => "Sign in again",
+                        (true, false) => "Change login",
+                    };
+                    this.child(text_action("edit", label).on_click({
+                        let view = view.clone();
+                        let id = id.clone();
+                        move |_event, _window, cx| {
                             view.update(cx, |this, cx| {
-                                this.pending_removal = None;
-                                cx.notify();
+                                this.show_login(kind, Some(id.clone()), cx);
                             });
                         }
                     }))
-                    .child(
-                        text_action(format!("confirm-remove-server-{key}"), "Remove")
-                            .text_color(variables.warning)
-                            .on_click({
-                                let view = view.clone();
-                                move |_event, _window, cx| {
-                                    cx.stop_propagation();
-                                    let db = cx.global::<Database>().clone();
-                                    cx.global::<SyncManager>()
-                                        .clone()
-                                        .remove_server(db, id.clone());
-                                    view.update(cx, |this, cx| {
-                                        this.pending_removal = None;
-                                        this.open_server = None;
-                                        cx.notify();
-                                    });
-                                }
-                            }),
-                    ),
-                (Some(id), None) => {
-                    let sync_id = id.clone();
-                    this.child(text_action(format!("sync-server-{key}"), "Sync").on_click(
-                        move |_event, _window, cx| {
-                            cx.stop_propagation();
-                            let db = cx.global::<Database>().clone();
-                            cx.global::<SyncManager>()
-                                .clone()
-                                .sync_one(db, sync_id.clone());
-                        },
-                    ))
-                    .child(
-                        Button::new(format!("remove-server-{key}"))
-                            .icon(icons::X)
-                            .m(px(-8.0))
-                            .on_click({
-                                let view = view.clone();
-                                move |_event, _window, cx| {
-                                    cx.stop_propagation();
-                                    let db = cx.global::<Database>().clone();
-                                    let view = view.clone();
-                                    let id = id.clone();
-                                    cx.spawn(async move |cx| {
-                                        let counted = id.clone();
-                                        let counts = cx
-                                            .background_executor()
-                                            .spawn(async move {
-                                                db.count_songs_only_on_server(&counted)
-                                            })
-                                            .await
-                                            .unwrap_or_default();
-                                        cx.update(|cx| {
-                                            view.update(cx, |this, cx| {
-                                                this.pending_removal = Some((id, counts));
-                                                cx.notify();
-                                            })
-                                        });
-                                    })
-                                    .detach();
-                                }
-                            }),
-                    )
-                }
-                (None, _) => this,
-            })
-            .child(icon(if open.is_some() {
-                icons::ARROW_DOWN
-            } else {
-                icons::ARROW_RIGHT
-            }));
+                })
+                .child(text_action("remove", remove_label).on_click({
+                    let view = view.clone();
+                    let id = id.clone();
+                    move |_event, _window, cx| {
+                        let db = cx.global::<Database>().clone();
+                        let view = view.clone();
+                        let id = id.clone();
+                        cx.spawn(async move |cx| {
+                            let counted = id.clone();
+                            let counts = cx
+                                .background_executor()
+                                .spawn(async move { db.count_songs_only_on_server(&counted) })
+                                .await
+                                .unwrap_or_default();
+                            cx.update(|cx| {
+                                view.update(cx, |this, cx| {
+                                    this.pending_removal = Some((id, counts));
+                                    cx.notify();
+                                })
+                            });
+                        })
+                        .detach();
+                    }
+                }))
+            });
 
-        let header = flex_row()
-            .id(SharedString::from(format!("server-row-{key}")))
+        flex_row()
             .relative()
             .justify_between()
             .items_center()
@@ -1547,27 +1660,23 @@ impl SettingsView {
             .w_full()
             .p(px(variables.padding_16))
             .bg(variables.element)
-            .cursor_pointer()
-            .hover(|s| s.bg(variables.element_hover))
-            .on_click({
-                let view = view.clone();
-                let target = target.clone();
-                move |_event, _window, cx| {
-                    view.update(cx, |this, cx| this.toggle_server(target.clone(), cx));
-                }
-            })
             .child(
                 flex_col()
                     .flex_1()
                     .min_w_0()
                     .items_start()
                     .gap(px(variables.padding_8))
-                    .child(MiddleTruncate::new(title, variables.text))
+                    .child(source_badge(
+                        &SourceBadge::server(
+                            &cx.global::<Database>().source_tag(&server.name, kind),
+                        ),
+                        variables,
+                    ))
                     .child(
                         div()
                             .text_sm()
                             .line_height(px(18.0))
-                            .text_color(variables.text_secondary)
+                            .text_color(detail_color)
                             .child(detail),
                     ),
             )
@@ -1582,17 +1691,211 @@ impl SettingsView {
                         .w(relative(ratio.min(1.0)))
                         .bg(variables.accent),
                 )
-            });
-
-        flex_col()
-            .w_full()
-            .child(header)
-            .when_some(open, |this, open| {
-                this.child(self.server_fields(variables, view, open, cx))
             })
     }
 
+    fn method_row(
+        &self,
+        variables: &Variables,
+        view: &Entity<Self>,
+        open: &OpenServer,
+        [password_label, key_label]: [&'static str; 2],
+        description: &'static str,
+    ) -> Div {
+        setting(
+            variables,
+            "Sign in with",
+            description,
+            flex_row().gap(px(variables.padding_8)).children(
+                [
+                    (LoginMethod::Password, "login-password", password_label),
+                    (LoginMethod::Key, "login-key", key_label),
+                ]
+                .map(|(method, id, label)| {
+                    let view = view.clone();
+                    Button::new(id)
+                        .variant(if method == open.form.method {
+                            ButtonVariant::Active
+                        } else {
+                            ButtonVariant::Default
+                        })
+                        .child(label)
+                        .on_click(move |_event, _window, cx| {
+                            view.update(cx, |this, cx| {
+                                if let Some(open) = this.open_server.as_mut() {
+                                    open.form.method = method;
+                                }
+                                if let Some(sync) = cx.try_global::<SyncManager>()
+                                    && !sync.is_connecting()
+                                {
+                                    sync.reset_connect_status();
+                                }
+                                cx.notify();
+                            });
+                        })
+                }),
+            ),
+        )
+    }
+
+    fn apple_fields(&self, variables: &Variables, view: &Entity<Self>, open: &OpenServer) -> Group {
+        let form = &open.form;
+        group(variables, "Login")
+            .when(APPLE_PLAYABLE, |group| {
+                group.child(self.method_row(
+                    variables,
+                    view,
+                    open,
+                    ["Email", "Music token"],
+                    match form.method {
+                        LoginMethod::Password => "Library, search and playback",
+                        LoginMethod::Key => "Library and search, without playback",
+                    },
+                ))
+            })
+            .map(|group| match form.method {
+                LoginMethod::Password => group
+                    .child(setting(
+                        variables,
+                        "Email",
+                        "The one you use for Apple Music",
+                        input_box(variables, form.username.clone()),
+                    ))
+                    .child(setting(
+                        variables,
+                        "Password",
+                        "Apple may ask you for a verification code",
+                        input_box(variables, form.password.clone()),
+                    )),
+                LoginMethod::Key => group.child(self.apple_token_row(variables)).child(setting(
+                    variables,
+                    "Music token",
+                    "Paste the copied value here",
+                    input_box(variables, form.key.clone()),
+                )),
+            })
+    }
+
+    fn apple_token_row(&self, variables: &Variables) -> impl IntoElement {
+        setting(
+            variables,
+            "Get your token",
+            "Sign in on the website, open your browser's developer tools and copy the media-user-token cookie",
+            Button::new("open-apple-music")
+                .variant(ButtonVariant::Default)
+                .icon(LINK)
+                .child("Open website")
+                .on_click(|_event, _window, cx| cx.open_url("https://music.apple.com")),
+        )
+    }
+
     fn server_fields(
+        &self,
+        variables: &Variables,
+        view: &Entity<Self>,
+        open: &OpenServer,
+        cx: &App,
+    ) -> Div {
+        let form = &open.form;
+        let allow_plain = form.allow_plain_password;
+        let integrations = &cx.global::<Config>().get().integrations;
+        let scrobbling =
+            integrations.lastfm.session_key.is_some() || integrations.listenbrainz.token.is_some();
+        let saved = self
+            .servers
+            .iter()
+            .find(|server| Some(&server.id) == open.target.as_ref());
+
+        page(variables)
+            .child(
+                group(variables, "Server")
+                    .when(saved.is_none(), |group| {
+                        group.child(setting(
+                            variables,
+                            "Address",
+                            "Any Subsonic or OpenSubsonic server",
+                            input_box(variables, form.url.clone()),
+                        ))
+                    })
+                    .child(setting(
+                        variables,
+                        "Name",
+                        "Shown on the source badge",
+                        input_box(variables, form.name.clone()),
+                    ))
+                    .when_some(saved.filter(|_| scrobbling), |group, server| {
+                        let id = server.id.clone();
+                        group.child(setting(
+                            variables,
+                            "Server scrobbles",
+                            "Turn on if this server already forwards your plays, so they are not counted twice",
+                            Switch::new("server-scrobbles", server.scrobbles).on_change(
+                                move |value, _window, cx| {
+                                    let _ = cx
+                                        .global::<Database>()
+                                        .set_server_scrobbles(&id, value);
+                                    crate::ui::core_glue::save_server_config(cx);
+                                    cx.set_global(ServersChanged);
+                                },
+                            ),
+                        ))
+                    }),
+            )
+            .child(
+                group(variables, "Login")
+                    .child(self.method_row(
+                        variables,
+                        view,
+                        open,
+                        ["Password", "API key"],
+                        match form.method {
+                            LoginMethod::Password => "Your account on this server",
+                            LoginMethod::Key => "Only if your server supports it",
+                        },
+                    ))
+                    .map(|group| match form.method {
+                        LoginMethod::Password => group
+                            .child(setting(
+                                variables,
+                                "Username",
+                                "",
+                                input_box(variables, form.username.clone()),
+                            ))
+                            .child(setting(
+                                variables,
+                                "Password",
+                                "",
+                                input_box(variables, form.password.clone()),
+                            ))
+                            .when(open.plain_password_offered, |group| {
+                                group.child(setting(
+                                    variables,
+                                    "Allow plain password login",
+                                    "This server needs your password sent readably, so use https",
+                                    Switch::new("plain-password-switch", allow_plain).on_change({
+                                        let view = view.clone();
+                                        move |value, _window, cx| {
+                                            view.update(cx, |this, cx| {
+                                                if let Some(open) = this.open_server.as_mut() {
+                                                    open.form.allow_plain_password = value;
+                                                }
+                                                cx.notify();
+                                            });
+                                        }
+                                    }),
+                                ))
+                            }),
+                        LoginMethod::Key => group.child(setting(
+                            variables,
+                            "API key",
+                            "",
+                            input_box(variables, form.key.clone()),
+                        )),
+                    }),
+            )
+    }
+
+    fn login_page(
         &self,
         variables: &Variables,
         view: &Entity<Self>,
@@ -1603,223 +1906,187 @@ impl SettingsView {
             .try_global::<SyncManager>()
             .map(|sync| sync.connect_status())
             .unwrap_or_default();
-        let connect_now = status.clone();
-        let status = if status_target == open.target {
-            status
-        } else {
-            ConnectStatus::Idle
+        let connecting = matches!(status, ConnectStatus::Connecting);
+        let ready = !connecting && self.login_ready(open, cx);
+        let (title, action) = match (open.kind, open.target.is_some()) {
+            (ServerKind::Apple, _) => ("Apple Music", "Sign in"),
+            (ServerKind::Subsonic, false) => ("Add server", "Connect"),
+            (ServerKind::Subsonic, true) => ("Edit server", "Save"),
         };
-        let connecting = matches!(connect_now, ConnectStatus::Connecting);
-        let adding = open.target.is_none();
-        let (action, hint) = if adding {
-            ("Connect", "Signs in and downloads the song list")
-        } else {
-            ("Save", "Signs in again and syncs")
+        let failure = match status {
+            ConnectStatus::Failed(e) if status_target == open.target => Some(e),
+            _ => None,
         };
-        let status_text = match status {
-            ConnectStatus::Connecting => "Connecting…".to_string(),
-            ConnectStatus::Failed(e) => format!("Error: {e}"),
-            ConnectStatus::Idle | ConnectStatus::Connected { .. } => hint.to_string(),
-        };
-        let allow_plain = open.form.allow_plain_password;
-        let target = open.target.clone();
-
-        flex_col()
-            .w_full()
-            .gap(px(variables.padding_16))
-            .px(px(variables.padding_16))
-            .pt(px(variables.padding_16))
-            .child(setting(
-                variables,
-                "Name",
-                "Shown in this list and when you hover a song's source icon",
-                input_box(variables, open.form.name.clone()),
-            ))
-            .child(setting(
-                variables,
-                "Address",
-                if adding {
-                    "Any Subsonic or OpenSubsonic server"
-                } else {
-                    "To use another address, remove this server and add it again"
-                },
-                input_box(variables, open.form.url.clone()),
-            ))
-            .child(setting(
-                variables,
-                "Username",
-                "Not needed with an API key",
-                input_box(variables, open.form.username.clone()),
-            ))
-            .child(setting(
-                variables,
-                "Password",
-                "Not needed with an API key",
-                input_box(variables, open.form.password.clone()),
-            ))
-            .child(setting(
-                variables,
-                "API key",
-                "Optional, if your server supports it",
-                input_box(variables, open.form.api_key.clone()),
-            ))
-            .child(setting(
-                variables,
-                "Allow plain password login",
-                "Only for servers without token login. Your password is sent readably, so use https",
-                Switch::new("plain-password-switch", allow_plain).on_change({
-                    let view = view.clone();
-                    move |value, _window, cx| {
-                        view.update(cx, |this, cx| {
-                            if let Some(open) = this.open_server.as_mut() {
-                                open.form.allow_plain_password = value;
-                            }
-                            cx.notify();
-                        });
-                    }
-                }),
-            ))
-            .children(open.target.clone().and_then(|id| {
-                let server = self.servers.iter().find(|server| server.id == id)?;
-                let enabled = server.scrobbles;
-                Some(setting(
-                    variables,
-                    "Server scrobbles",
-                    "Turn on if this server already forwards your plays to Last.fm or ListenBrainz. Vleer then skips its own submissions for songs from this server",
-                    Switch::new("server-scrobbles", enabled).on_change(
-                        move |value, _window, cx| {
-                            let _ = cx
-                                .global::<Database>()
-                                .set_server_scrobbles(&id, value);
-                            crate::ui::core_glue::save_server_config(cx);
-                            cx.set_global(ServersChanged);
-                        },
-                    ),
-                ))
-            }))
-            .child(setting(
-                variables,
-                action,
-                status_text,
-                Button::new("save-server")
-                    .variant(if connecting {
-                        ButtonVariant::Default
-                    } else {
-                        ButtonVariant::Accent
-                    })
-                    .child(action)
-                    .on_click({
-                        let view = view.clone();
-                        move |_event, _window, cx| {
-                            let Some(login) = view
-                                .read(cx)
-                                .open_server
-                                .as_ref()
-                                .map(|open| open.form.login(cx))
-                            else {
-                                return;
-                            };
-                            if cx.global::<SyncManager>().is_connecting() {
-                                return;
-                            }
-                            view.update(cx, |this, _| this.awaiting_connect = true);
-                            let db = cx.global::<Database>().clone();
-                            cx.global::<SyncManager>()
-                                .clone()
-                                .save_server(db, target.clone(), login);
-                        }
-                    }),
-            ))
-    }
-
-    fn server_settings(&self, variables: &Variables, view: Entity<Self>, cx: &App) -> Div {
-        let description = match cx
-            .try_global::<SyncManager>()
-            .map(|sync| sync.connect_status().1)
-        {
-            Some(ConnectStatus::Connected {
-                secret_file: Some(path),
-            }) => format!(
-                "No system keyring found, so your login is saved in {}",
-                path.display()
-            ),
-            _ => {
-                "Mixes songs and playlists from Subsonic and OpenSubsonic servers into your library"
-                    .to_string()
+        let close = |view: &Entity<Self>| {
+            let view = view.clone();
+            move |_event: &ClickEvent, _window: &mut Window, cx: &mut App| {
+                view.update(cx, |this, cx| this.close_login(cx));
             }
         };
-        let adding = self
-            .open_server
-            .as_ref()
-            .is_some_and(|open| open.target.is_none());
 
-        let rows = flex_col()
-            .gap(px(variables.padding_8))
-            .w_full()
-            .children(
-                self.servers
-                    .iter()
-                    .filter(|server| {
-                        cx.try_global::<SyncManager>()
-                            .is_none_or(|sync| !sync.is_removing(&server.id))
-                    })
-                    .map(|server| self.server_row(variables, &view, Some(server), cx)),
+        page(variables)
+            .child(
+                flex_row()
+                    .items_center()
+                    .gap(px(variables.padding_8))
+                    .child(
+                        Button::new("close-login")
+                            .icon(icons::ARROW_LEFT)
+                            .ml(px(-8.0))
+                            .on_click(close(view)),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(18.0))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(variables.text)
+                            .child(title),
+                    ),
             )
-            .when(adding, |this| {
-                this.child(self.server_row(variables, &view, None, cx))
-            });
+            .map(|page| match open.kind {
+                ServerKind::Apple => page.child(self.apple_fields(variables, view, open)),
+                ServerKind::Subsonic => page.child(self.server_fields(variables, view, open, cx)),
+            })
+            .child(
+                flex_row()
+                    .justify_end()
+                    .items_center()
+                    .gap(px(variables.padding_8))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_sm()
+                            .line_height(px(18.0))
+                            .text_color(variables.warning)
+                            .children(failure),
+                    )
+                    .child(
+                        Button::new("cancel-login")
+                            .variant(ButtonVariant::Default)
+                            .child("Cancel")
+                            .on_click(close(view)),
+                    )
+                    .child(
+                        Button::new("submit-login")
+                            .variant(if ready {
+                                ButtonVariant::Accent
+                            } else {
+                                ButtonVariant::Default
+                            })
+                            .disabled(!ready)
+                            .when(!ready, |this| this.opacity(0.5))
+                            .child(if connecting { "Connecting…" } else { action })
+                            .on_click({
+                                let view = view.clone();
+                                move |_event, _window, cx| {
+                                    view.update(cx, |this, cx| this.submit_login(cx));
+                                }
+                            }),
+                    ),
+            )
+    }
 
+    fn downloads_group(&self, variables: &Variables) -> Option<Group> {
         let (count, bytes) = download_usage();
-        let usage = if count == 0 {
-            "Nothing downloaded yet".to_string()
-        } else {
-            format!(
-                "{count} song{} · {:.1} MB",
-                if count == 1 { "" } else { "s" },
-                bytes as f64 / 1_048_576.0
-            )
+        (count > 0).then(|| {
+            group(variables, "Downloads").child(setting(
+                variables,
+                "Downloaded songs",
+                format!(
+                    "{count} song{} · {:.1} MB",
+                    if count == 1 { "" } else { "s" },
+                    bytes as f64 / 1_048_576.0
+                ),
+                Button::new("remove-downloads")
+                    .variant(ButtonVariant::Default)
+                    .child("Remove all")
+                    .on_click(|_event, _window, cx| {
+                        let db = cx.global::<Database>().clone();
+                        cx.global::<DownloadManager>().clone().remove_all(&db);
+                        cx.set_global(LibraryDataChanged);
+                    }),
+            ))
+        })
+    }
+
+    fn source_group(
+        &self,
+        kind: ServerKind,
+        variables: &Variables,
+        view: &Entity<Self>,
+        cx: &App,
+    ) -> Group {
+        let servers: Vec<&Server> = self
+            .servers
+            .iter()
+            .filter(|server| server.kind == kind)
+            .filter(|server| {
+                cx.try_global::<SyncManager>()
+                    .is_none_or(|sync| !sync.is_removing(&server.id))
+            })
+            .collect();
+        let open_login = {
+            let view = view.clone();
+            move |_event: &ClickEvent, _window: &mut Window, cx: &mut App| {
+                view.update(cx, |this, cx| this.show_login(kind, None, cx));
+            }
+        };
+        let (title, add_row) = match kind {
+            ServerKind::Subsonic => {
+                let description = match cx
+                    .try_global::<SyncManager>()
+                    .map(|sync| sync.connect_status().1)
+                {
+                    Some(ConnectStatus::Connected {
+                        secret_file: Some(path),
+                    }) => format!(
+                        "No system keyring found, so your login is saved in {}",
+                        path.display()
+                    ),
+                    _ => "Mixes songs and playlists from Subsonic and OpenSubsonic servers into your library"
+                        .to_string(),
+                };
+                let add_row = setting(
+                    variables,
+                    "Add server",
+                    description,
+                    Button::new("add-server")
+                        .variant(ButtonVariant::Default)
+                        .icon(icons::PLUS)
+                        .child("Add server")
+                        .on_click(open_login),
+                );
+                ("OpenSubsonic", Some(add_row))
+            }
+            ServerKind::Apple => {
+                let sign_in_row = servers.is_empty().then(|| {
+                    setting(
+                        variables,
+                        "Not signed in",
+                        "Adds your Apple Music library, search and recommendations",
+                        Button::new("sign-in-apple")
+                            .variant(ButtonVariant::Default)
+                            .child("Sign in")
+                            .on_click(open_login),
+                    )
+                });
+                ("Apple Music", sign_in_row)
+            }
         };
 
-        page(variables).child(
-            group(variables, "OpenSubsonic")
-                .child(
-                    related(variables)
-                        .child(setting(
-                            variables,
-                            "Add server",
-                            description,
-                            Button::new("add-server")
-                                .variant(ButtonVariant::Default)
-                                .icon(icons::PLUS)
-                                .child("Add server")
-                                .on_click(move |_event, _window, cx| {
-                                    view.update(cx, |this, cx| {
-                                        if !this
-                                            .open_server
-                                            .as_ref()
-                                            .is_some_and(|open| open.target.is_none())
-                                        {
-                                            this.show_server(None, cx);
-                                        }
-                                    });
-                                }),
-                        ))
-                        .child(rows),
+        group(variables, title).child(related(variables).children(add_row).when(
+            !servers.is_empty(),
+            |this| {
+                this.child(
+                    flex_col().gap(px(variables.padding_8)).w_full().children(
+                        servers
+                            .into_iter()
+                            .map(|server| self.server_row(variables, view, server, cx)),
+                    ),
                 )
-                .child(setting(
-                    variables,
-                    "Downloads",
-                    usage,
-                    Button::new("remove-downloads")
-                        .variant(ButtonVariant::Default)
-                        .child("Remove all")
-                        .on_click(|_event, _window, cx| {
-                            let db = cx.global::<Database>().clone();
-                            cx.global::<DownloadManager>().clone().remove_all(&db);
-                            cx.set_global(LibraryDataChanged);
-                        }),
-                )),
-        )
+            },
+        ))
     }
 
     fn quality_group(&self, variables: &Variables, cx: &App) -> Group {
@@ -1851,34 +2118,30 @@ impl SettingsView {
             ))
     }
 
-    fn privacy(&self, variables: &Variables, cx: &App) -> Div {
+    fn privacy_group(&self, variables: &Variables, cx: &App) -> Group {
         let telemetry = cx.global::<Config>().get().privacy.telemetry;
 
-        page(variables).child(
-            group(variables, "Telemetry")
-                .child(setting(
-                    variables,
-                    "Share usage statistics",
-                    "Sends only OS, app version and song count",
-                    Switch::new("telemetry-switch", telemetry).on_change(
-                        move |value, _window, cx| {
-                            cx.update_global::<Config, _>(|config, _cx| {
-                                config.set(|s| s.privacy.telemetry = value);
-                            });
-                        },
-                    ),
-                ))
-                .child(setting(
-                    variables,
-                    "View public dashboard",
-                    "See exactly what is shared",
-                    Button::new("telemetry-dashboard-link")
-                        .variant(ButtonVariant::Default)
-                        .icon(LINK)
-                        .child("Open")
-                        .on_click(|_event, _window, cx| cx.open_url(TELEMETRY_DASHBOARD)),
-                )),
-        )
+        group(variables, "Telemetry")
+            .child(setting(
+                variables,
+                "Share usage statistics",
+                "Sends only OS, app version and song count",
+                Switch::new("telemetry-switch", telemetry).on_change(move |value, _window, cx| {
+                    cx.update_global::<Config, _>(|config, _cx| {
+                        config.set(|s| s.privacy.telemetry = value);
+                    });
+                }),
+            ))
+            .child(setting(
+                variables,
+                "View public dashboard",
+                "See exactly what is shared",
+                Button::new("telemetry-dashboard-link")
+                    .variant(ButtonVariant::Default)
+                    .icon(LINK)
+                    .child("Open")
+                    .on_click(|_event, _window, cx| cx.open_url(TELEMETRY_DASHBOARD)),
+            ))
     }
 
     fn integrations(&self, variables: &Variables, cx: &App) -> Div {
@@ -1968,17 +2231,14 @@ impl SettingsView {
         ));
 
         let listenbrainz_group = group(variables, "ListenBrainz")
-            .child(setting(
-                variables,
-                "Server",
-                "ListenBrainz, Koito or Maloja API URL",
-                div()
-                    .w(px(260.0))
-                    .h(px(variables.padding_32))
-                    .flex_shrink_0()
-                    .overflow_hidden()
-                    .child(self.listenbrainz_url_input.clone()),
-            ))
+            .when(!lb_connected, |group| {
+                group.child(setting(
+                    variables,
+                    "Server",
+                    "ListenBrainz, Koito or Maloja API URL",
+                    input_box(variables, self.listenbrainz_url_input.clone()),
+                ))
+            })
             .child(setting(
                 variables,
                 if lb_connected {
@@ -2012,63 +2272,56 @@ impl SettingsView {
                 },
             ));
 
-        let lastfm_group = group(variables, "Last.fm")
-            .when(!LastfmClient::is_configured(), |group| {
-                group.child(setting(
-                    variables,
-                    "Last.fm unavailable",
-                    "Last.fm is not configured for this build",
-                    div(),
-                ))
-            })
-            .when(LastfmClient::is_configured(), |group| {
-                group.child(setting(
-                    variables,
-                    if connected {
-                        "Disconnect account"
+        let lastfm_group = LastfmClient::is_configured().then(|| {
+            group(variables, "Last.fm").child(setting(
+                variables,
+                if connected {
+                    "Disconnect account"
+                } else {
+                    "Connect account"
+                },
+                status_text,
+                Button::new("lastfm-connect-btn")
+                    .variant(if connected || busy {
+                        ButtonVariant::Default
                     } else {
-                        "Connect account"
-                    },
-                    status_text,
-                    Button::new("lastfm-connect-btn")
-                        .variant(if connected || busy {
-                            ButtonVariant::Default
-                        } else {
-                            ButtonVariant::Accent
-                        })
-                        .child(if connected {
-                            "Log out"
-                        } else if busy {
-                            "Connecting…"
-                        } else {
-                            "Connect"
-                        })
-                        .on_click(move |_event, _window, cx| {
-                            if busy {
-                                return;
-                            }
-                            if connected {
-                                cx.update_global::<Config, _>(|config, _cx| {
-                                    config.set(|s| {
-                                        s.integrations.lastfm.session_key = None;
-                                        s.integrations.lastfm.username = None;
-                                    });
+                        ButtonVariant::Accent
+                    })
+                    .child(if connected {
+                        "Log out"
+                    } else if busy {
+                        "Connecting…"
+                    } else {
+                        "Connect"
+                    })
+                    .on_click(move |_event, _window, cx| {
+                        if busy {
+                            return;
+                        }
+                        if connected {
+                            cx.update_global::<Config, _>(|config, _cx| {
+                                config.set(|s| {
+                                    s.integrations.lastfm.session_key = None;
+                                    s.integrations.lastfm.username = None;
                                 });
-                                return;
-                            }
-                            start_lastfm_connect(cx);
-                        }),
-                ))
-            });
+                            });
+                            return;
+                        }
+                        start_lastfm_connect(cx);
+                    }),
+            ))
+        });
 
         page(variables)
             .child(discord)
-            .child(scrobbling_group)
+            .children(lastfm_group)
             .child(listenbrainz_group)
-            .child(lastfm_group)
+            .when(connected || lb_connected, |page| {
+                page.child(scrobbling_group)
+            })
     }
 
-    fn about(&self, variables: &Variables, cx: &App) -> Div {
+    fn general(&self, variables: &Variables, cx: &App) -> Div {
         let updates = cx.global::<Config>().get().updates.clone();
         let updater = cx.global::<Updater>().clone();
         let managed_externally = is_managed_externally();
@@ -2244,10 +2497,13 @@ impl SettingsView {
         });
 
         page(variables)
-            .child(header)
             .children(available_group)
-            .child(app)
+            .child(self.tray_group(variables, cx))
+            .child(self.performance_group(variables, cx))
             .child(updates_group)
+            .child(self.privacy_group(variables, cx))
+            .child(header)
+            .child(app)
     }
 }
 
@@ -2269,18 +2525,21 @@ impl Render for SettingsView {
                     .child(tab.label())
                     .on_click(cx.listener(move |this, _event, _window, cx| {
                         this.tab = tab;
-                        cx.notify();
+                        this.close_login(cx);
                     }))
             }));
 
+        let view = cx.entity();
+        let login = self
+            .open_server
+            .as_ref()
+            .filter(|_| current == SettingsTab::Library);
         let content = match current {
+            _ if let Some(open) = login => self.login_page(&variables, &view, open, cx),
             SettingsTab::General => self.general(&variables, cx),
-            SettingsTab::Appearance => self.appearance(&variables, cx),
+            SettingsTab::Library => self.library(&variables, view, cx),
             SettingsTab::Playback => self.playback(&variables, cx),
-            SettingsTab::Servers => self.server_settings(&variables, cx.entity(), cx),
-            SettingsTab::Privacy => self.privacy(&variables, cx),
             SettingsTab::Integrations => self.integrations(&variables, cx),
-            SettingsTab::About => self.about(&variables, cx),
         };
 
         div()

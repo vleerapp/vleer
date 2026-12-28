@@ -1,4 +1,5 @@
 use crate::ui::core_glue::{play_playlist_now, play_song_ids_shuffled};
+use crate::ui::views::artist::counted;
 use gpui::*;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -19,7 +20,7 @@ use crate::{
                 ContextMenu, LibraryDataChanged, QueueChanged, playlist_context_menu_items,
             },
             div::{flex_col, flex_row},
-            icons::{self, SourceStyle, source_suffix},
+            icons::{self, source_suffix},
             input::{InputEvent, TextInput},
             song_table::{
                 GetRowCountHandler, GetRowHandler, PlaylistContext, QueueHandler, ReorderHandler,
@@ -72,6 +73,7 @@ fn song_entry_from_track(track: &PlaylistTrack) -> Arc<SongEntry> {
         track_number: song.track_number,
         genre: String::new(),
         entry_id: Some(track.id.clone()),
+        remote_only: None,
     })
 }
 
@@ -424,7 +426,7 @@ impl Render for PlaylistView {
             let origin = cx
                 .global::<Database>()
                 .playlist_origin(&self.playlist_id.clone().unwrap_or_default());
-            let meta_line = format!("{} songs \u{00B7} {}", song_count, duration);
+            let meta_line = format!("{} \u{00B7} {}", counted(song_count, "song"), duration);
 
             let title = div()
                 .font_weight(FontWeight::BOLD)
@@ -453,12 +455,7 @@ impl Render for PlaylistView {
                                 .text_color(variables.text_secondary)
                                 .child(meta_line),
                         )
-                        .children(source_suffix(
-                            "playlist-source",
-                            &origin,
-                            &variables,
-                            SourceStyle::IconAndLabel,
-                        )),
+                        .children(source_suffix("playlist-source", &origin, &variables)),
                 )
                 .child(
                     flex_row()

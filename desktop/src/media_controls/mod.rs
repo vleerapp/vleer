@@ -92,6 +92,13 @@ impl MediaController {
         };
 
         let artwork_data = match image_id.as_deref() {
+            Some(url) if url.starts_with("https://") => {
+                let url = url.to_string();
+                self.inner
+                    .executor
+                    .spawn(async move { crate::data::images::cached_artwork(&url).ok() })
+                    .await
+            }
             Some(id) => db.get_image(id).ok().flatten().map(|i| i.data),
             None => None,
         };

@@ -35,7 +35,6 @@ pub const X: &str = "!bundled:icons/x.svg";
 pub const MAXIMIZE: &str = "!bundled:icons/maximize.svg";
 pub const UNMAXIMIZE: &str = "!bundled:icons/unmaximize.svg";
 pub const MINIMIZE: &str = "!bundled:icons/minimize.svg";
-// pub const PROPERTIES: &str = "!bundled:icons/properties.svg";
 pub const TRASH: &str = "!bundled:icons/trash.svg";
 pub const ERASER: &str = "!bundled:icons/eraser.svg";
 pub const UNLINK: &str = "!bundled:icons/unlink.svg";
@@ -49,11 +48,11 @@ pub const UPLOAD: &str = "!bundled:icons/upload.svg";
 pub const DOWNLOAD_OFF: &str = "!bundled:icons/download-off.svg";
 pub const DOWNLOADED: &str = "!bundled:icons/downloaded.svg";
 pub const LOCAL: &str = "!bundled:icons/local.svg";
+pub const APPLE: &str = "!bundled:icons/apple.svg";
 
-use gpui::prelude::FluentBuilder;
 use gpui::*;
 
-use crate::data::models::{Origin, SourceState};
+use crate::data::models::{BadgeIcon, Origin, SourceBadge};
 use crate::ui::variables::Variables;
 
 struct TooltipText(SharedString);
@@ -75,107 +74,124 @@ impl Render for TooltipText {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum SourceStyle {
-    IconOnly,
-    LabelOnly,
-    IconAndLabel,
+const BADGE_GAP: f32 = 4.0;
+const BADGE_PADDING: f32 = 6.0;
+pub const BADGE_HEIGHT: f32 = 22.0;
+const BADGE_ICON: f32 = 16.0;
+const BADGE_TEXT: f32 = 12.0;
+const BADGE_CHAR: f32 = 7.3;
+const BADGE_NAME_CHARS: usize = 16;
+const BADGE_TINT: f32 = 0.14;
+
+fn badge_path(icon: BadgeIcon) -> &'static str {
+    match icon {
+        BadgeIcon::Local => LOCAL,
+        BadgeIcon::Remote => REMOTE,
+        BadgeIcon::Apple => APPLE,
+        BadgeIcon::Downloaded => DOWNLOADED,
+        BadgeIcon::Unavailable => WARNING,
+    }
 }
 
-fn separator(variables: &Variables) -> Div {
+fn badge_width(name: &str) -> f32 {
+    let chars = name.chars().count().min(BADGE_NAME_CHARS) as f32;
+    BADGE_PADDING * 2.0 + BADGE_ICON + BADGE_GAP + chars * BADGE_CHAR
+}
+
+pub fn badges_width<'a>(names: impl IntoIterator<Item = &'a str>) -> f32 {
+    names
+        .into_iter()
+        .map(|name| badge_width(name) + BADGE_GAP)
+        .sum()
+}
+
+pub fn source_badge(badge: &SourceBadge, variables: &Variables) -> Div {
+    let color = badge_color(badge, variables);
+    badge_box(badge, color).child(
+        div()
+            .max_w(px(BADGE_NAME_CHARS as f32 * BADGE_CHAR))
+            .whitespace_nowrap()
+            .overflow_x_hidden()
+            .text_ellipsis()
+            .text_size(px(BADGE_TEXT))
+            .line_height(px(BADGE_HEIGHT))
+            .text_color(color)
+            .child(badge.name.clone()),
+    )
+}
+
+fn badge_color(badge: &SourceBadge, variables: &Variables) -> Rgba {
+    match (badge.icon, badge.color) {
+        (BadgeIcon::Unavailable, _) => variables.warning,
+        (_, Some(color)) => rgb(color),
+        (_, None) => variables.text_secondary,
+    }
+}
+
+fn badge_box(badge: &SourceBadge, color: Rgba) -> Div {
     div()
+        .flex()
+        .flex_row()
+        .items_center()
         .flex_shrink_0()
-        .text_color(variables.text_secondary)
-        .child("\u{00B7}")
+        .gap(px(BADGE_GAP))
+        .h(px(BADGE_HEIGHT))
+        .px(px(BADGE_PADDING))
+        .bg(Rgba {
+            a: BADGE_TINT,
+            ..color
+        })
+        .child(icon(badge_path(badge.icon)).text_color(color))
 }
 
 pub fn source_suffix(
     id: impl Into<SharedString>,
     origin: &Origin,
     variables: &Variables,
-    style: SourceStyle,
-) -> Option<Div> {
-    if !origin.visible() {
-        return None;
-    }
-    Some(
-        div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(variables.padding_8))
-            .flex_shrink_0()
-            .child(separator(variables))
-            .child(source_marker(id, origin, variables, style)),
-    )
+) -> Option<Stateful<Div>> {
+    origin
+        .visible()
+        .then(|| source_badges(id, origin, variables))
 }
 
-fn state_icon(origin: &Origin) -> Option<&'static str> {
-    if let Some(hosts) = &origin.hosts {
-        return Some(if hosts.is_empty() { LOCAL } else { REMOTE });
-    }
-    if origin.streamed > 0 {
-        Some(REMOTE)
-    } else if origin.downloaded > 0 {
-        Some(DOWNLOADED)
-    } else if origin.local > 0 || origin.has_local_files {
-        Some(LOCAL)
-    } else {
-        None
-    }
-}
-
-pub fn source_marker(
+pub fn source_badges(
     id: impl Into<SharedString>,
     origin: &Origin,
     variables: &Variables,
-    style: SourceStyle,
 ) -> Stateful<Div> {
-    let marker = div().id(ElementId::Name(id.into())).flex_shrink_0();
-    if !origin.visible() {
-        return marker;
-    }
-    let label = if style != SourceStyle::IconOnly {
-        origin.label()
-    } else {
-        None
-    };
-    let icon_path = if style != SourceStyle::LabelOnly {
-        state_icon(origin)
-    } else {
-        None
-    };
-    if label.is_none() && icon_path.is_none() {
-        return marker;
-    }
-    let color = match origin.state {
-        SourceState::OnDevice | SourceState::Remote => variables.text_secondary,
-        SourceState::Unavailable => variables.warning,
-    };
-    let origin = origin.clone();
-    marker
+    badge_row(id, origin, |badge| source_badge(badge, variables))
+}
+
+pub fn source_icons(
+    id: impl Into<SharedString>,
+    origin: &Origin,
+    variables: &Variables,
+) -> Stateful<Div> {
+    badge_row(id, origin, |badge| source_icon(badge, variables))
+}
+
+pub fn source_icon(badge: &SourceBadge, variables: &Variables) -> Div {
+    badge_box(badge, badge_color(badge, variables)).px(px((BADGE_HEIGHT - BADGE_ICON) / 2.0))
+}
+
+fn badge_row(
+    id: impl Into<SharedString>,
+    origin: &Origin,
+    draw: impl Fn(&SourceBadge) -> Div,
+) -> Stateful<Div> {
+    let row = div()
+        .id(ElementId::Name(id.into()))
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(variables.padding_8))
-        .flex_shrink_0()
-        .text_color(color)
-        .when_some(icon_path, |this, path| {
-            this.child(icon(path).text_color(color))
-        })
-        .when(icon_path.is_some() && label.is_some(), |this| {
-            this.child(separator(variables))
-        })
-        .when_some(label, |this, label| {
-            this.child(
-                div()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .child(label),
-            )
-        })
+        .gap(px(BADGE_GAP))
+        .flex_shrink_0();
+    let badges = origin.badges();
+    if badges.is_empty() {
+        return row;
+    }
+    let origin = origin.clone();
+    row.children(badges.iter().map(draw))
         .tooltip(move |_window, cx| {
             let text: SharedString = origin.describe().into();
             cx.new(|_| TooltipText(text)).into()

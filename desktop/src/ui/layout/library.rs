@@ -1,17 +1,19 @@
 use crate::data::db::Database;
-use crate::data::models::{Cuid, PinnedItem};
+use crate::data::models::{Cuid, ItemKind, PinnedItem};
 use crate::media::playback::Playback;
 use crate::media::queue::Queue;
 use crate::ui::assets::image_cache::vleer_cache;
-use crate::ui::assets::{ImageRequest, cover_uri};
+use crate::ui::assets::{ImageRequest, cover_uri, remote_cover_uri};
 use crate::ui::components::context_menu::{
     ContextMenu, PinnedItemsChanged, QueueChanged, album_context_menu_items,
-    artist_context_menu_items, playlist_context_menu_items, song_context_menu_items,
+    artist_context_menu_items, catalog_context_menu_items, playlist_context_menu_items,
+    song_context_menu_items,
 };
 use crate::ui::components::context_menu::{CoversChanged, LibraryDataChanged};
 use crate::ui::components::div::flex_row;
 use crate::ui::components::icons::icon;
 use crate::ui::components::scrollbar::ScrollableElement;
+use crate::ui::core_glue::play_catalog_item;
 use crate::ui::{
     app::MainWindow,
     components::{
@@ -20,11 +22,11 @@ use crate::ui::{
         div::flex_col,
         icons,
         input::{InputEvent, TextInput},
-        nav::{open_album, open_artist},
+        nav::{open_album, open_artist, open_catalog},
         nav_button::NavButton,
     },
     variables::Variables,
-    views::{AppView, SelectedPlaylist},
+    views::{ActiveView, AppView, SelectedPlaylist},
 };
 use gpui::prelude::FluentBuilder;
 use gpui::*;
@@ -35,6 +37,10 @@ const SEARCH_RESULT_LIMIT: i64 = 20;
 #[derive(Default)]
 pub struct Search {
     pub query: SharedString,
+
+    pub reveal: bool,
+
+    pub browsing: bool,
 }
 
 impl Global for Search {}
@@ -47,6 +53,7 @@ pub struct Library {
     search_pending: bool,
     last_query: String,
     _search_task: Option<Task<()>>,
+
     context_menu: Entity<ContextMenu>,
 }
 
@@ -68,8 +75,7 @@ fn reload_pinned_items(cx: &mut Context<Library>) {
 
 impl Library {
     pub fn new(cx: &mut Context<Self>) -> Self {
-        let search_input =
-            cx.new(|cx| TextInput::new(cx, "Search Library").with_icon(icons::SEARCH));
+        let search_input = cx.new(|cx| TextInput::new(cx, "Search").with_icon(icons::SEARCH));
 
         let db = cx.global::<Database>().clone();
         let bg = cx.background_executor().clone();
@@ -88,11 +94,44 @@ impl Library {
         .detach();
 
         cx.subscribe(&search_input, |_, _, event: &InputEvent, cx| {
-            let query = match event {
-                InputEvent::Change(text) | InputEvent::Submit(text) => text.trim().to_string(),
+            let (query, submitted) = match event {
+                InputEvent::Change(text) => (text.trim().to_string(), false),
+                InputEvent::Submit(text) => (text.trim().to_string(), true),
                 InputEvent::Blur => return,
             };
-            cx.update_global::<Search, _>(|s, _| s.query = query.into());
+            let empty = query.is_empty();
+            let apple = cx.global::<Database>().apple_tag().is_some();
+            let view = cx.global::<ActiveView>().0;
+            let filters = matches!(
+                view,
+                AppView::Songs
+                    | AppView::Albums
+                    | AppView::Artists
+                    | AppView::Genres
+                    | AppView::Playlists
+                    | AppView::MissingSongs
+            );
+            let open = apple && !empty && view != AppView::CatalogSearch && (submitted || !filters);
+            let browsing = cx.global::<Search>().browsing;
+            let leave = apple && empty && !browsing && view == AppView::CatalogSearch;
+            cx.update_global::<Search, _>(|s, _| {
+                s.query = query.into();
+                s.reveal = !empty && (s.reveal || open);
+                s.browsing &= !open;
+            });
+            if leave
+                && let Some(window) = cx.active_window().or_else(|| cx.windows().first().copied())
+            {
+                cx.defer(move |cx| {
+                    window
+                        .update(cx, |_, window, cx| {
+                            if let Some(Some(root)) = window.root::<MainWindow>() {
+                                root.update(cx, |main, cx| main.go_back(window, cx));
+                            }
+                        })
+                        .ok();
+                });
+            }
         })
         .detach();
 
@@ -122,8 +161,10 @@ impl Library {
         })
         .detach();
 
-        cx.observe_global::<LibraryDataChanged>(|this, cx| this.refresh(cx))
-            .detach();
+        cx.observe_global::<LibraryDataChanged>(|this, cx| {
+            this.refresh(cx);
+        })
+        .detach();
 
         cx.observe_global::<CoversChanged>(|this, cx| this.refresh(cx))
             .detach();
@@ -138,6 +179,12 @@ impl Library {
             _search_task: None,
             context_menu: cx.new(|_| ContextMenu::new()),
         }
+    }
+
+    pub fn focus_search(&self, window: &mut Window, cx: &mut App) {
+        cx.update_global::<Search, _>(|search, _| search.browsing = true);
+        let focus = self.search_input.focus_handle(cx);
+        window.defer(cx, move |window, cx| window.focus(&focus, cx));
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
@@ -191,6 +238,75 @@ impl Library {
     }
 }
 
+fn result_row(is_artist: bool, variables: &Variables) -> Div {
+    flex_row()
+        .bg(variables.element)
+        .hover(|s| s.bg(variables.element_hover))
+        .gap(px(variables.padding_8))
+        .pr(px(variables.padding_8))
+        .when(is_artist, |this| {
+            this.rounded_tl(px(18.0)).rounded_bl(px(18.0))
+        })
+}
+
+fn result_name(name: String) -> Div {
+    div()
+        .min_w_0()
+        .overflow_x_hidden()
+        .whitespace_nowrap()
+        .text_ellipsis()
+        .font_weight(FontWeight(500.0))
+        .child(name)
+}
+
+fn pinned_catalog_item(
+    id: String,
+    name: String,
+    artwork: Option<String>,
+    kind: ItemKind,
+    variables: &Variables,
+    context_menu: Entity<ContextMenu>,
+) -> impl IntoElement {
+    let is_artist = kind == ItemKind::Artist;
+    let open_id = id.clone();
+    let menu_id = id.clone();
+    let play_id = id;
+
+    result_row(is_artist, variables)
+        .cursor_pointer()
+        .on_mouse_down(MouseButton::Left, move |_event, window, cx| {
+            let Some(item) = cx.global::<Database>().catalog_pin(kind, &open_id) else {
+                return;
+            };
+            if item.is_station() {
+                play_catalog_item(item, cx);
+            } else {
+                open_catalog(item, window, cx);
+            }
+        })
+        .on_mouse_down(MouseButton::Right, move |event, _window, cx| {
+            let Some(item) = cx.global::<Database>().catalog_pin(kind, &menu_id) else {
+                return;
+            };
+            let items = catalog_context_menu_items(item, cx);
+            context_menu.update(cx, |menu, cx| {
+                menu.show(event.position, items, cx);
+            });
+        })
+        .child(cover(
+            36.0,
+            artwork.as_deref().and_then(remote_cover_uri),
+            is_artist,
+            variables,
+            (!is_artist).then_some(move |_window: &mut Window, cx: &mut App| {
+                if let Some(item) = cx.global::<Database>().catalog_pin(kind, &play_id) {
+                    play_catalog_item(item, cx);
+                }
+            }),
+        ))
+        .child(result_name(name))
+}
+
 fn pinned_item(
     id: Cuid,
     name: String,
@@ -214,14 +330,7 @@ fn pinned_item(
         (None, _) => None,
     };
 
-    flex_row()
-        .bg(variables.element)
-        .hover(|s| s.bg(variables.element_hover))
-        .gap(px(variables.padding_8))
-        .pr(px(variables.padding_8))
-        .when(is_artist, |this| {
-            this.rounded_tl(px(18.0)).rounded_bl(px(18.0))
-        })
+    result_row(is_artist, variables)
         .when(is_artist, |div| {
             let artist_id = id.clone();
             div.cursor_pointer()
@@ -315,15 +424,7 @@ fn pinned_item(
                 .detach();
             }),
         ))
-        .child(
-            div()
-                .min_w_0()
-                .overflow_x_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .font_weight(FontWeight(500.0))
-                .child(name),
-        )
+        .child(result_name(name))
 }
 
 impl Render for Library {
@@ -533,6 +634,25 @@ impl Render for Library {
                                                 .pr(px(variables.padding_16))
                                                 .py(px(variables.padding_16))
                                                 .children(displayed_items.iter().map(|item| {
+                                                    let catalog = match item.item_type.as_str() {
+                                                        "CatalogAlbum" => Some(ItemKind::Album),
+                                                        "CatalogArtist" => Some(ItemKind::Artist),
+                                                        "CatalogPlaylist" => {
+                                                            Some(ItemKind::Playlist)
+                                                        }
+                                                        _ => None,
+                                                    };
+                                                    if let Some(kind) = catalog {
+                                                        return pinned_catalog_item(
+                                                            item.id.as_str().to_string(),
+                                                            item.name.clone(),
+                                                            item.image_id.clone(),
+                                                            kind,
+                                                            variables,
+                                                            context_menu.clone(),
+                                                        )
+                                                        .into_any_element();
+                                                    }
                                                     pinned_item(
                                                         item.id.clone(),
                                                         item.name.clone(),
@@ -541,6 +661,7 @@ impl Render for Library {
                                                         variables,
                                                         context_menu.clone(),
                                                     )
+                                                    .into_any_element()
                                                 })),
                                         )
                                         .into_any_element()

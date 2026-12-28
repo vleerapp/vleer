@@ -1,3 +1,4 @@
+use crate::data::catalog;
 use crate::data::config::Config;
 use crate::data::db::Database;
 use crate::data::models::Cuid;
@@ -25,13 +26,31 @@ struct Artwork {
     complete: bool,
 }
 
-async fn artwork_for(db: &Database, id: &Cuid) -> Artwork {
+async fn artwork_for(executor: &Executor, db: &Database, id: &Cuid) -> Artwork {
     let omm = db.get_song_omm_ids(id).unwrap_or_default();
     let ids: Vec<String> = omm.0.iter().chain(omm.1.iter()).cloned().collect();
     let urls = crate::data::omm::fetch_artwork_urls(ids).await;
-    let large = omm.0.as_ref().and_then(|id| urls.get(id).cloned());
-    let small = omm.1.as_ref().and_then(|id| urls.get(id).cloned());
-    let complete = omm.0.is_some() == large.is_some() && omm.1.is_some() == small.is_some();
+    let mut large = omm.0.as_ref().and_then(|id| urls.get(id).cloned());
+    let mut small = omm.1.as_ref().and_then(|id| urls.get(id).cloned());
+    let mut complete = omm.0.is_some() == large.is_some() && omm.1.is_some() == small.is_some();
+    if large.is_none() || small.is_none() {
+        let found = executor
+            .spawn({
+                let (db, id) = (db.clone(), id.clone());
+                async move { catalog::cover_urls(&db, &id) }
+            })
+            .await;
+        match found {
+            Ok((cover, artist)) => {
+                large = large.or(cover);
+                small = small.or(artist);
+            }
+            Err(e) => {
+                tracing::warn!("could not find the Discord pictures: {e:#}");
+                complete = false;
+            }
+        }
+    }
     Artwork {
         omm,
         large,
@@ -113,7 +132,7 @@ impl DiscordPresence {
 
                         let artist_name = Some(song.artists.join(", ")).filter(|s| !s.is_empty());
 
-                        let artwork = artwork_for(&db, &id).await;
+                        let artwork = artwork_for(&bg, &db, &id).await;
                         cached_omm = artwork.omm;
                         retries = if artwork.complete { ARTWORK_RETRIES } else { 0 };
                         retry_at = Instant::now() + ARTWORK_RETRY_DELAY;
@@ -136,7 +155,7 @@ impl DiscordPresence {
                     let changed = current != cached_omm;
                     let due = retries < ARTWORK_RETRIES && Instant::now() >= retry_at;
                     if changed || due {
-                        let artwork = artwork_for(&db, id).await;
+                        let artwork = artwork_for(&bg, &db, id).await;
                         tracing::debug!(
                             "discord artwork refresh for {id}: changed={changed} complete={} large={}",
                             artwork.complete,

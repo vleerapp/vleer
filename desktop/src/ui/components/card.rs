@@ -3,13 +3,13 @@ use gpui::{prelude::FluentBuilder as _, *};
 use std::ops::Range;
 use std::rc::Rc;
 
-use crate::data::models::AlbumListItem;
+use crate::data::models::{AlbumListItem, BadgeIcon, SourceBadge};
 use crate::ui::{
     assets::{ImageRequest, cover_uri, device_size},
     components::{
         context_menu::{ContextMenu, album_context_menu_items},
-        div::flex_col,
-        icons::{self, icon},
+        div::{flex_col, flex_row},
+        icons::{self, BADGE_HEIGHT, badges_width, icon, source_badge, source_icon},
         nav::{ArtistLine, open_album},
         song_table::format_artist_line,
     },
@@ -77,15 +77,24 @@ pub const CARD_TEXT_HEIGHT: f32 = 14.0;
 const CARD_BODY_GAP: f32 = 8.0;
 const CARD_INFO_GAP: f32 = 4.0;
 
-pub fn card_row_height(container_width: f32, columns: usize, subtitle: bool) -> f32 {
+fn card_width(container_width: f32, columns: usize) -> f32 {
     let gaps = columns.saturating_sub(1) as f32 * CARD_GRID_GAP;
-    let width = ((container_width - gaps) / columns.max(1) as f32).max(1.0);
+    ((container_width - gaps) / columns.max(1) as f32).max(1.0)
+}
+
+pub fn card_row_height(container_width: f32, columns: usize, subtitle: bool, badges: bool) -> f32 {
+    let width = card_width(container_width, columns);
+    let badge_line = if badges {
+        CARD_INFO_GAP + BADGE_HEIGHT
+    } else {
+        0.0
+    };
     let info = if subtitle {
         CARD_TEXT_HEIGHT * 2.0 + CARD_INFO_GAP
     } else {
         CARD_TEXT_HEIGHT
     };
-    width + CARD_BODY_GAP + info + CARD_GRID_GAP
+    width + CARD_BODY_GAP + info + badge_line + CARD_GRID_GAP
 }
 
 pub fn card_spacer() -> Div {
@@ -100,8 +109,7 @@ const CARD_SMALL_IMAGE_SIZE: f32 = 256.0;
 
 fn card_image_size(window: &Window, cx: &App) -> u32 {
     let width = content_width(window, cx);
-    let columns = card_columns(Some(width));
-    let card = (width - (columns - 1) as f32 * CARD_GRID_GAP) / columns as f32;
+    let card = card_width(width, card_columns(Some(width)));
     let layout = if card <= CARD_SMALL_IMAGE_SIZE {
         CARD_SMALL_IMAGE_SIZE
     } else {
@@ -125,6 +133,7 @@ pub struct Card {
     image_uri: Option<String>,
     image_shape: CardImageShape,
     on_play: Option<PlayHandler>,
+    badges: Vec<SourceBadge>,
 }
 
 impl Card {
@@ -140,7 +149,13 @@ impl Card {
             image_uri: None,
             image_shape: CardImageShape::Square,
             on_play: None,
+            badges: Vec::new(),
         }
+    }
+
+    pub fn badges(mut self, badges: Vec<SourceBadge>) -> Self {
+        self.badges = dedupe_badges(badges);
+        self
     }
 
     pub fn subtitle(mut self, subtitle: impl Into<SharedString>) -> Self {
@@ -192,12 +207,16 @@ impl RenderOnce for Card {
             image_uri,
             image_shape,
             on_play,
+            badges,
         } = self;
         let variables = *cx.global::<Variables>();
         let tile_id = id.to_string();
         let image_hover_group: SharedString = format!("{tile_id}-image-hover").into();
 
         let image_size = card_image_size(window, cx);
+        let width = content_width(window, cx);
+        let icons_only = badges_width(badges.iter().map(|badge| badge.name.as_str()))
+            > card_width(width, card_columns(Some(width))) + CARD_INFO_GAP;
         let image = image_uri.map(|uri| {
             let element = img(format!("{uri}?size={image_size}"))
                 .id(ElementId::Name(format!("{tile_id}-image").into()))
@@ -314,9 +333,44 @@ impl RenderOnce for Card {
                                     .child(subtitle),
                             )
                         }
+                    })
+                    .when(!badges.is_empty(), |this| {
+                        this.child(
+                            flex_row()
+                                .id(ElementId::Name(format!("{tile_id}-badges").into()))
+                                .gap(px(4.0))
+                                .overflow_hidden()
+                                .children(badges.iter().map(|badge| {
+                                    if icons_only {
+                                        source_icon(badge, &variables)
+                                    } else {
+                                        source_badge(badge, &variables)
+                                    }
+                                })),
+                        )
                     }),
             )
     }
+}
+
+pub fn dedupe_badges(badges: Vec<SourceBadge>) -> Vec<SourceBadge> {
+    let mut out: Vec<SourceBadge> = Vec::with_capacity(badges.len());
+    for badge in badges {
+        if !out.iter().any(|known| known.name == badge.name) {
+            out.push(badge);
+        }
+    }
+    out
+}
+
+pub fn lift_apple_badge(cards: &mut [Vec<SourceBadge>]) -> Option<SourceBadge> {
+    let only_apple = |badges: &Vec<SourceBadge>| matches!(badges.as_slice(), [badge] if badge.icon == BadgeIcon::Apple);
+    if !cards.iter().all(only_apple) {
+        return None;
+    }
+    let apple = cards.first()?.first().cloned();
+    cards.iter_mut().for_each(Vec::clear);
+    apple
 }
 
 pub fn album_card(id: String, album: &AlbumListItem, context_menu: Entity<ContextMenu>) -> Card {

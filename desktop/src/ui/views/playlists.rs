@@ -1,3 +1,4 @@
+use crate::ui::components::nav::open_playlist;
 use crate::ui::components::scrollbar::PageScroll;
 use crate::ui::components::scroller::SmoothScrollable;
 use crate::ui::core_glue::play_playlist_now;
@@ -5,9 +6,11 @@ use gpui::{Context, IntoElement, Render, prelude::FluentBuilder, *};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{
-    data::{db::Database, models::PlaylistListItem},
+    data::{
+        db::Database,
+        models::{PlaylistListItem, SourceBadge},
+    },
     ui::{
-        app::MainWindow,
         components::{
             card::{
                 CARD_GRID_GAP, CARD_TEXT_HEIGHT, Card, ViewportWidth, card_columns,
@@ -19,7 +22,7 @@ use crate::{
         },
         layout::{SidePanel, library::Search},
         variables::Variables,
-        views::{ActiveView, AppView, SelectedPlaylist},
+        views::{ActiveView, AppView},
     },
 };
 
@@ -276,11 +279,12 @@ impl PlaylistsView {
     }
 }
 
-fn playlist_tile(
-    idx: usize,
+pub(super) fn playlist_tile(
+    id: String,
     playlist: &PlaylistListItem,
+    badges: Vec<SourceBadge>,
     context_menu: Entity<ContextMenu>,
-) -> impl IntoElement {
+) -> Card {
     let subtitle = format!(
         "{} song{}",
         playlist.song_count,
@@ -291,7 +295,8 @@ fn playlist_tile(
     let play_id = playlist_id.clone();
     let nav_id = playlist_id.clone();
 
-    Card::new(format!("playlist-item-{}", idx), playlist.name.clone())
+    Card::new(id, playlist.name.clone())
+        .badges(badges)
         .subtitle(subtitle)
         .image_uri(
             playlist
@@ -303,15 +308,7 @@ fn playlist_tile(
             play_playlist_now(play_id.clone(), cx);
         })
         .on_mouse_down(MouseButton::Left, move |_event, window, cx| {
-            cx.update_global::<SelectedPlaylist, _>(|sel, _| {
-                sel.id = Some(nav_id.clone());
-                sel.focus_title = false;
-            });
-            if let Some(Some(root)) = window.root::<MainWindow>() {
-                root.update(cx, |view, cx| {
-                    view.set_current_view(AppView::Playlist, window, cx);
-                });
-            }
+            open_playlist(nav_id.clone(), window, cx);
         })
         .on_mouse_down(MouseButton::Right, move |event, _window, cx| {
             let items = playlist_context_menu_items(playlist_id.clone(), cx);
@@ -343,8 +340,12 @@ impl Render for PlaylistsView {
 
         let items_per_row = self.calculate_layout();
         let items_per_row = items_per_row.max(1);
-        let row_height =
-            card_row_height(self.container_width.unwrap_or(1000.0), items_per_row, true);
+        let row_height = card_row_height(
+            self.container_width.unwrap_or(1000.0),
+            items_per_row,
+            true,
+            cx.global::<Database>().has_servers(),
+        );
 
         let row_count = if self.total_count == 0 {
             0
@@ -385,6 +386,7 @@ impl Render for PlaylistsView {
                                             format!("playlists-row-{}", row_idx).into(),
                                         ))
                                         .w_full()
+                                        .items_start()
                                         .px(px(variables.padding_24))
                                         .gap(px(CARD_GRID_GAP))
                                         .pb(px(CARD_GRID_GAP))
@@ -400,9 +402,14 @@ impl Render for PlaylistsView {
                                             view_handle.read(cx).get_playlist_at(item_idx);
 
                                         if let Some(playlist) = playlist_opt {
+                                            let badges = cx
+                                                .global::<Database>()
+                                                .playlist_origin(&playlist.id)
+                                                .badges();
                                             row = row.child(playlist_tile(
-                                                item_idx,
+                                                format!("playlist-item-{}", item_idx),
                                                 &playlist,
+                                                badges,
                                                 context_menu.clone(),
                                             ));
                                         } else {

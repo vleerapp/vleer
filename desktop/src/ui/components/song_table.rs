@@ -1,20 +1,20 @@
 use crate::data::config::Config;
 use crate::data::db::Database;
 use crate::data::images::priority;
-use crate::data::models::{Cuid, Song};
-use crate::media::playback::Playback;
+use crate::data::models::{Cuid, Origin, ServerKind, Song};
+use crate::data::streaming::APPLE_PLAYABLE;
+use crate::media::playback::{Playback, report_unavailable};
 use crate::media::queue::Queue;
 use crate::ui::assets::image_cache::view_image_cache;
 use crate::ui::assets::{ImageRequest, cover_uri};
-use crate::ui::components::scrollbar::PageScroll;
 
 use crate::ui::components::context_menu::{
     ContextMenu, QueueChanged, song_context_menu_items, song_in_playlist_context_menu_items,
 };
 use crate::ui::components::div::{flex_col, flex_row};
-use crate::ui::components::icons::{self, SourceStyle, icon, source_marker};
-use crate::ui::components::nav::{ArtistLine, open_album};
-use crate::ui::components::scrollbar::{Scrollbar, ScrollbarAxis, ScrollbarHandle};
+use crate::ui::components::icons::{self, badges_width, icon, source_badges};
+use crate::ui::components::nav::{ArtistLine, SongAlbum};
+use crate::ui::components::scrollbar::{PageScroll, Scrollbar, ScrollbarAxis, ScrollbarHandle};
 use crate::ui::components::scroller::{ShiftAnimator, SmoothScrollable, drive_shift};
 use crate::ui::variables::Variables;
 use crate::ui::views::AppView;
@@ -28,7 +28,8 @@ use tracing::debug;
 const ANIMATION_FPS: f32 = 15.0;
 const COVER_SIZE: f32 = 36.0;
 const ROW_PITCH: f32 = COVER_SIZE + 16.0;
-const SOURCE_WIDTH: f32 = 6.0 * 8.5 + 40.0;
+const SOURCE_MIN_WIDTH: f32 = 6.0 * 8.5 + 40.0;
+const SOURCE_MAX_WIDTH: f32 = 360.0;
 const GENRE_HIDE_WIDTH: f32 = 800.0;
 const ALBUM_HIDE_WIDTH: f32 = 600.0;
 
@@ -67,7 +68,7 @@ impl SongColumn {
             SongColumn::Album => ColumnSize::Flex(),
             SongColumn::Duration => ColumnSize::Fixed(duration_width),
             SongColumn::Genre => ColumnSize::Flex(),
-            SongColumn::Source => ColumnSize::Fixed(SOURCE_WIDTH),
+            SongColumn::Source => ColumnSize::Fixed(SOURCE_MIN_WIDTH),
         }
     }
 
@@ -100,6 +101,8 @@ pub struct SongEntry {
     pub track_number: Option<i32>,
     pub genre: String,
     pub entry_id: Option<Cuid>,
+
+    pub remote_only: Option<SharedString>,
 }
 
 impl SongEntry {
@@ -224,21 +227,82 @@ pub fn song_entry_from_song(song: &Song) -> Arc<SongEntry> {
         track_number: song.track_number,
         genre: String::new(),
         entry_id: None,
+        remote_only: None,
     })
+}
+
+fn source_width(db: &Database) -> f32 {
+    let tags = db.source_tags();
+    let local = db.has_local_songs().then_some("Local");
+    badges_width(
+        local
+            .into_iter()
+            .chain(tags.iter().map(|tag| tag.name.as_str())),
+    )
+    .clamp(SOURCE_MIN_WIDTH, SOURCE_MAX_WIDTH)
+}
+
+pub fn is_playable(entry: &SongEntry) -> bool {
+    entry.remote_only.is_none() || APPLE_PLAYABLE
+}
+
+fn queue_following<'a>(cx: &mut App, rows: impl Iterator<Item = &'a Arc<SongEntry>>) {
+    let rest: Vec<Cuid> = rows
+        .filter(|e| is_playable(e))
+        .map(|e| e.id.clone())
+        .collect();
+    if rest.is_empty() {
+        return;
+    }
+    cx.update_global::<Queue, _>(|q, _| q.add_songs(rest));
+    cx.set_global(QueueChanged);
 }
 
 pub fn queue_after_handler(rows: Rc<Vec<Arc<SongEntry>>>) -> QueueHandler {
     Rc::new(move |cx, current_id, index, _sort| {
-        if rows.get(index).map(|e| &e.id) != Some(&current_id) {
-            return;
+        if rows.get(index).map(|e| &e.id) == Some(&current_id) {
+            queue_following(cx, rows.iter().skip(index + 1));
         }
-        let rest: Vec<Cuid> = rows.iter().skip(index + 1).map(|e| e.id.clone()).collect();
-        if rest.is_empty() {
-            return;
-        }
-        cx.update_global::<Queue, _>(|q, _| q.add_songs(rest));
-        cx.set_global(QueueChanged);
     })
+}
+
+pub fn queue_sorted_handler(sorter: Rc<SongSorter>) -> QueueHandler {
+    Rc::new(move |cx, current_id, index, sort| {
+        sorter.with_rows(sort, |rows| {
+            if rows.get(index).map(|e| &e.id) == Some(&current_id) {
+                queue_following(cx, rows.iter().skip(index + 1));
+            }
+        });
+    })
+}
+
+fn play_row(
+    cx: &mut App,
+    data: &SongEntry,
+    get_queue: Option<&QueueHandler>,
+    row_index: usize,
+    sort_method: Option<TableSort>,
+) {
+    if !is_playable(data) {
+        report_unavailable();
+        return;
+    }
+    debug!("Songs play click: song_id={}", data.id);
+
+    cx.update_global::<Queue, _>(|queue, _cx| {
+        queue.clear();
+        queue.add_song(data.id.clone());
+    });
+
+    cx.update_global::<Playback, _>(|playback, _cx| {
+        playback.play_queue();
+    });
+
+    cx.set_global(QueueChanged);
+
+    if let Some(get_queue) = get_queue {
+        get_queue(cx, data.id.clone(), row_index, sort_method);
+    }
 }
 
 pub fn join_artists(artists: &[String]) -> (String, Vec<Range<usize>>) {
@@ -615,6 +679,8 @@ impl Render for SongTableItem {
                 }
                 let size = if matches!(column, SongColumn::Number) && !show_cover {
                     ColumnSize::Fixed(COVER_SIZE)
+                } else if matches!(column, SongColumn::Source) {
+                    ColumnSize::Fixed(source_width(cx.global::<Database>()))
                 } else {
                     column.size(self.number_width, self.duration_width)
                 };
@@ -630,13 +696,16 @@ impl Render for SongTableItem {
                 }
 
                 if matches!(column, SongColumn::Source) {
-                    let origin = cx.global::<Database>().song_origin(&data.id);
-                    row = row.child(column_div.flex().items_center().justify_center().child(
-                        source_marker(
+                    let db = cx.global::<Database>();
+                    let origin = match &data.remote_only {
+                        Some(source) => Origin::remote(db.source_tag(source, ServerKind::Apple)),
+                        None => db.song_origin(&data.id),
+                    };
+                    row = row.child(column_div.flex().items_center().overflow_hidden().child(
+                        source_badges(
                             format!("song-{}-source", self.row_index),
                             &origin,
                             &variables,
-                            SourceStyle::IconOnly,
                         ),
                     ));
                     continue;
@@ -708,24 +777,14 @@ impl Render for SongTableItem {
                                 .cursor_pointer()
                                 .on_mouse_down(MouseButton::Left, {
                                     move |_event, _window, cx| {
-                                        let Some(data) = &row_data_play else {
-                                            return;
-                                        };
-                                        debug!("Songs play click: song_id={}", data.id);
-
-                                        cx.update_global::<Queue, _>(|queue, _cx| {
-                                            queue.clear();
-                                            queue.add_song(data.id.clone());
-                                        });
-
-                                        cx.update_global::<Playback, _>(|playback, _cx| {
-                                            playback.play_queue();
-                                        });
-
-                                        cx.set_global(QueueChanged);
-
-                                        if let Some(get_queue) = &get_queue {
-                                            get_queue(cx, data.id.clone(), row_index, sort_method);
+                                        if let Some(data) = &row_data_play {
+                                            play_row(
+                                                cx,
+                                                data,
+                                                get_queue.as_ref(),
+                                                row_index,
+                                                sort_method,
+                                            );
                                         }
                                     }
                                 }),
@@ -763,7 +822,8 @@ impl Render for SongTableItem {
                             ),
                     );
                 } else if matches!(column, SongColumn::Album) {
-                    let album_id = data.album_id.clone();
+                    let album =
+                        SongAlbum::of(cx.global::<Database>(), &data.id, data.album_id.as_ref());
                     column_div = column_div.flex().flex_row().items_start().child(
                         div()
                             .id(ElementId::Name(
@@ -771,10 +831,10 @@ impl Render for SongTableItem {
                             ))
                             .min_w_0()
                             .text_color(variables.text_secondary)
-                            .when_some(album_id.clone(), |div, album_id| {
+                            .when_some(album, |div, album| {
                                 div.cursor_pointer().hover(|s| s.underline()).on_click(
                                     move |_event, window, cx| {
-                                        open_album(album_id.clone(), window, cx);
+                                        album.clone().open(window, cx);
                                     },
                                 )
                             })
@@ -847,24 +907,8 @@ impl Render for SongTableItem {
                                     ),
                             )
                             .on_mouse_down(MouseButton::Left, move |_event, _window, cx| {
-                                let Some(data) = &row_data_play else {
-                                    return;
-                                };
-                                debug!("Songs play click: song_id={}", data.id);
-
-                                cx.update_global::<Queue, _>(|queue, _cx| {
-                                    queue.clear();
-                                    queue.add_song(data.id.clone());
-                                });
-
-                                cx.update_global::<Playback, _>(|playback, _cx| {
-                                    playback.play_queue();
-                                });
-
-                                cx.set_global(QueueChanged);
-
-                                if let Some(get_queue) = &get_queue {
-                                    get_queue(cx, data.id.clone(), row_index, sort_method);
+                                if let Some(data) = &row_data_play {
+                                    play_row(cx, data, get_queue.as_ref(), row_index, sort_method);
                                 }
                             });
                         row = row.child(number_cell);
@@ -1147,6 +1191,8 @@ impl Render for SongTable {
             }
             let size = if matches!(column_id, SongColumn::Number) && !show_cover {
                 ColumnSize::Fixed(COVER_SIZE)
+            } else if matches!(column_id, SongColumn::Source) {
+                ColumnSize::Fixed(source_width(cx.global::<Database>()))
             } else {
                 column.size(number_width, duration_width)
             };
@@ -1157,10 +1203,7 @@ impl Render for SongTable {
                 .id(ElementId::Name(format!("header-col-{}", i).into()))
                 .gap(px(variables.padding_8))
                 .items_center()
-                .when(
-                    number_no_cover || matches!(column_id, SongColumn::Source),
-                    |this| this.justify_center(),
-                )
+                .when(number_no_cover, |this| this.justify_center())
                 .when(is_sortable, |div| div.cursor_pointer());
 
             match size {

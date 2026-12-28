@@ -4,7 +4,10 @@ use gpui::{Context, IntoElement, Render, prelude::FluentBuilder, *};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{
-    data::{db::Database, models::ArtistListItem},
+    data::{
+        db::Database,
+        models::{ArtistListItem, SourceBadge},
+    },
     ui::{
         components::{
             card::{
@@ -277,15 +280,17 @@ impl ArtistsView {
     }
 }
 
-fn artist_tile(
-    idx: usize,
+pub(super) fn artist_tile(
+    id: String,
     artist: &ArtistListItem,
+    badges: Vec<SourceBadge>,
     context_menu: Entity<ContextMenu>,
-) -> impl IntoElement {
+) -> Card {
     let artist_id = artist.id.clone();
     let nav_artist_id = artist_id.clone();
 
-    Card::new(format!("artist-item-{}", idx), artist.name.clone())
+    Card::new(id, artist.name.clone())
+        .badges(badges)
         .image_uri(
             artist
                 .image_id
@@ -315,8 +320,12 @@ impl Render for ArtistsView {
 
         let items_per_row = self.calculate_layout();
         let items_per_row = items_per_row.max(1);
-        let row_height =
-            card_row_height(self.container_width.unwrap_or(1000.0), items_per_row, false);
+        let row_height = card_row_height(
+            self.container_width.unwrap_or(1000.0),
+            items_per_row,
+            false,
+            cx.global::<Database>().has_servers(),
+        );
 
         let row_count = if self.total_count == 0 {
             0
@@ -357,6 +366,7 @@ impl Render for ArtistsView {
                                             format!("artists-row-{}", row_idx).into(),
                                         ))
                                         .w_full()
+                                        .items_start()
                                         .px(px(variables.padding_24))
                                         .gap(px(CARD_GRID_GAP))
                                         .pb(px(CARD_GRID_GAP))
@@ -372,9 +382,14 @@ impl Render for ArtistsView {
                                             view_handle.read(cx).get_artist_at(item_idx);
 
                                         if let Some(artist) = artist_opt {
+                                            let badges = cx
+                                                .global::<Database>()
+                                                .artist_origin(&artist.id)
+                                                .badges();
                                             row = row.child(artist_tile(
-                                                item_idx,
+                                                format!("artist-item-{}", item_idx),
                                                 &artist,
+                                                badges,
                                                 context_menu.clone(),
                                             ));
                                         } else {

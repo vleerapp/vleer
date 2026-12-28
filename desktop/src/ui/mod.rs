@@ -1,4 +1,5 @@
 pub mod app;
+pub mod apple_prompt;
 pub mod assets;
 pub mod components;
 pub mod core_glue;

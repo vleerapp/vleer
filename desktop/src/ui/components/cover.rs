@@ -1,9 +1,10 @@
+use crate::data::models::SourceBadge;
 use gpui::{prelude::FluentBuilder, *};
 
 use crate::ui::{
     components::{
         div::{flex_col, flex_row},
-        icons::{self, icon},
+        icons::{self, icon, source_badge},
     },
     variables::Variables,
 };
@@ -71,6 +72,7 @@ pub fn avatar(image_id: Option<&str>, size: f32, variables: &Variables) -> Div {
 }
 
 const COVER_SIZE: f32 = 64.0;
+const ROW_ICON: f32 = 16.0;
 
 #[allow(clippy::too_many_arguments)]
 pub fn release_row(
@@ -78,6 +80,7 @@ pub fn release_row(
     cover_uri: Option<String>,
     title: String,
     subtitle: String,
+    badges: Vec<SourceBadge>,
     expanded: bool,
     variables: &Variables,
     on_toggle: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
@@ -96,7 +99,7 @@ pub fn release_row(
                 .id(ElementId::Name(format!("{id}-header").into()))
                 .w_full()
                 .gap(px(variables.padding_8))
-                .pr(px(variables.padding_8))
+                .pr(px((COVER_SIZE - ROW_ICON) / 2.0))
                 .bg(variables.element)
                 .cursor_pointer()
                 .hover(|s| s.bg(variables.element_hover))
@@ -146,6 +149,19 @@ pub fn release_row(
                                 .child(subtitle),
                         ),
                 )
+                .when(!badges.is_empty(), |this| {
+                    this.child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .flex_wrap()
+                            .flex_shrink_0()
+                            .items_center()
+                            .pr(px(variables.padding_8))
+                            .gap(px(4.0))
+                            .children(badges.iter().map(|badge| source_badge(badge, variables))),
+                    )
+                })
                 .child(icon(if expanded {
                     icons::ARROW_DOWN
                 } else {

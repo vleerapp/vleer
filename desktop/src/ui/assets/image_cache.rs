@@ -19,10 +19,10 @@ use tracing::{error, trace};
 use crate::data::images::is_missing_image;
 use crate::ui::assets::{VleerImageLoader, is_vleer_image};
 use crate::ui::components::context_menu::CoversChanged;
-use crate::ui::views::{ActiveView, AppView};
+use crate::ui::views::AppView;
 
-const BUFFER: usize = 10;
-const FRAME_WINDOW: Duration = Duration::from_millis(50);
+const BUFFER: usize = 256;
+const FRAME_WINDOW: Duration = Duration::from_secs(60);
 
 pub fn init(cx: &mut App) {
     cx.observe_global::<CoversChanged>(|cx| {
@@ -38,22 +38,6 @@ pub fn init(cx: &mut App) {
         cx.refresh_windows();
     })
     .detach();
-
-    let mut recent = [AppView::Home; 2];
-    cx.observe_global::<ActiveView>(move |cx| {
-        let view = cx.global::<ActiveView>().0;
-        if view == recent[0] {
-            return;
-        }
-        let stale = recent[1];
-        recent = [view, recent[0]];
-        if !recent.contains(&stale) {
-            cx.default_global::<CacheRegistry>()
-                .0
-                .remove(&view_cache_id(stale));
-        }
-    })
-    .detach();
 }
 
 pub fn vleer_cache(id: impl Into<ElementId>) -> VleerImageCacheProvider {
@@ -64,12 +48,55 @@ pub fn chrome_image_cache() -> VleerImageCacheProvider {
     vleer_cache("vleer-chrome-image-cache")
 }
 
-fn view_cache_id(view: AppView) -> ElementId {
-    ElementId::Name(format!("vleer-view-image-cache-{}", view.title()).into())
+fn view_cache_id() -> ElementId {
+    ElementId::Name("vleer-view-image-cache".into())
 }
 
-pub fn view_image_cache(view: AppView) -> VleerImageCacheProvider {
-    vleer_cache(view_cache_id(view))
+pub fn view_image_cache(_view: AppView) -> VleerImageCacheProvider {
+    vleer_cache(view_cache_id())
+}
+
+fn shared_view_cache(cx: &mut App) -> Entity<VleerImageCache> {
+    let id = view_cache_id();
+    let existing = cx.default_global::<CacheRegistry>().0.get(&id).cloned();
+    if let Some(cache) = existing {
+        return cache;
+    }
+    let cache = VleerImageCache::new(cx);
+    cx.default_global::<CacheRegistry>()
+        .0
+        .insert(id, cache.clone());
+    cache
+}
+
+pub fn preload_view_images(uris: Vec<String>, cx: &mut App) {
+    if uris.is_empty() {
+        return;
+    }
+    let cache = shared_view_cache(cx);
+    cache.update(cx, |cache, cx| {
+        for uri in uris {
+            let resource = Resource::Embedded(uri.into());
+            cache.preload(&resource, cx);
+        }
+    });
+}
+
+pub fn view_images_loaded(uris: &[String], cx: &App) -> bool {
+    if uris.is_empty() {
+        return true;
+    }
+    let cache = cx
+        .try_global::<CacheRegistry>()
+        .and_then(|registry| registry.0.get(&view_cache_id()).cloned());
+    let Some(cache) = cache else {
+        return false;
+    };
+    let cache = cache.read(cx);
+    uris.iter().all(|uri| {
+        let resource = Resource::Embedded(uri.clone().into());
+        cache.is_cached(&resource)
+    })
 }
 
 pub struct VleerImageCacheProvider {
@@ -170,24 +197,21 @@ impl VleerImageCache {
         let cutoff = self.newest.checked_sub(FRAME_WINDOW);
         let is_visible = |used: &Instant| cutoff.is_none_or(|cutoff| *used >= cutoff);
 
-        let mut loading: Vec<u64> = Vec::new();
         let mut stale: Vec<(u64, Instant)> = Vec::new();
         for (hash, (item, _, used)) in &self.cache {
-            if is_visible(used) {
+            if is_visible(used) || item.is_loading() {
                 continue;
             }
-            if item.is_loading() {
-                loading.push(*hash);
-            } else {
-                stale.push((*hash, *used));
-            }
+            stale.push((*hash, *used));
         }
 
         stale.sort_by_key(|(_, used)| *used);
         let overflow = stale.len().saturating_sub(BUFFER);
-        let evict = loading
+        let evict: Vec<u64> = stale
             .into_iter()
-            .chain(stale.into_iter().take(overflow).map(|(hash, _)| hash));
+            .take(overflow)
+            .map(|(hash, _)| hash)
+            .collect();
 
         for hash in evict {
             let Some((item, resource, _)) = self.cache.remove(&hash) else {
@@ -200,6 +224,48 @@ impl VleerImageCache {
 
             ImageSource::Resource(resource).remove_asset(cx);
         }
+    }
+}
+
+impl VleerImageCache {
+    pub fn is_cached(&self, resource: &Resource) -> bool {
+        self.cache
+            .get(&hash(resource))
+            .and_then(|(item, _, _)| item.get())
+            .is_some_and(|result| result.is_ok())
+    }
+
+    fn preload(&mut self, resource: &Resource, cx: &mut App) {
+        let key = hash(resource);
+        if self.cache.contains_key(&key) {
+            return;
+        }
+        let task = load_image_task(resource, cx);
+        let slot = Rc::new(RefCell::new(None));
+        let slot_for_item = slot.clone();
+        let load_task = cx.spawn(async move |cx| {
+            let result = task.await;
+            *slot.borrow_mut() = Some(result.clone());
+            cx.update(|cx| cx.refresh_windows());
+        });
+        self.cache.insert(
+            key,
+            (
+                CacheItem(slot_for_item, load_task),
+                resource.clone(),
+                Instant::now(),
+            ),
+        );
+    }
+}
+
+fn load_image_task(resource: &Resource, cx: &mut App) -> gpui::Task<ImageResult> {
+    if is_vleer_image(resource) {
+        let future = VleerImageLoader::load(resource.clone(), cx);
+        cx.background_executor().spawn(future)
+    } else {
+        let future = AssetLogger::<ImageAssetLoader>::load(resource.clone(), cx);
+        cx.background_executor().spawn(future)
     }
 }
 
@@ -222,13 +288,7 @@ impl ImageCache for VleerImageCache {
 
         self.evict_stale(window, cx);
 
-        let task = if is_vleer_image(resource) {
-            let future = VleerImageLoader::load(resource.clone(), cx);
-            cx.background_executor().spawn(future)
-        } else {
-            let future = AssetLogger::<ImageAssetLoader>::load(resource.clone(), cx);
-            cx.background_executor().spawn(future)
-        };
+        let task = load_image_task(resource, cx);
 
         let slot = Rc::new(RefCell::new(None));
         let slot_for_item = slot.clone();

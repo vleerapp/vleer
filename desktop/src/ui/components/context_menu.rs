@@ -1,20 +1,26 @@
+use crate::data::catalog::{self, HELD_PREFIX, Item, Suggest};
 use crate::data::config::Config;
 use crate::data::db::Database;
 use crate::data::downloads::DownloadManager;
-use crate::data::models::{Album, Artist, Cuid, Origin, Playlist, PlaylistListItem, Song};
+use crate::data::models::{
+    Album, Artist, Cuid, ItemKind, Origin, Playlist, PlaylistListItem, Song,
+};
+use crate::data::streaming::APPLE_PLAYABLE;
 use crate::data::sync::SyncManager;
 use crate::media::queue::Queue;
 use crate::ui::app::MainWindow;
 use crate::ui::assets::image_cache::vleer_cache;
 use crate::ui::components::div::{flex_col, flex_row};
 use crate::ui::components::icons::{self, icon};
-use crate::ui::components::nav::{open_album, open_artist, open_artist_named};
+use crate::ui::components::nav::{SongAlbum, open_artist, open_artist_named};
 use crate::ui::components::scroller::SmoothScrollable;
 use crate::ui::core_glue::{
     play_album_last, play_album_next, play_artist_now, play_playlist_last, play_playlist_next,
+    queue_catalog_item,
 };
 use crate::ui::variables::Variables;
 use crate::ui::views::{AppView, SelectedPlaylist};
+use anyhow::Context as _;
 use gpui::{prelude::*, *};
 use std::rc::Rc;
 use std::time::Duration;
@@ -491,13 +497,248 @@ fn write_and_notify_pinned(cx: &mut App, write: impl FnOnce(&Database)) {
     cx.set_global(PinnedItemsChanged);
 }
 
+fn save_then(
+    catalog_id: String,
+    pins: bool,
+    action: impl FnOnce(&Database, &Cuid) -> anyhow::Result<()> + Send + 'static,
+    cx: &mut App,
+) {
+    let db = cx.global::<Database>().clone();
+    let sync = cx.global::<SyncManager>().clone();
+    let bg = cx.background_executor().clone();
+    cx.spawn(async move |cx: &mut AsyncApp| {
+        let worker = db.clone();
+        let saved = bg
+            .spawn(async move {
+                let server = catalog::source(&worker)?.context("the source was removed")?;
+                let song_id = catalog::save_song(&worker, &server, &catalog_id)?;
+                action(&worker, &song_id)?;
+                anyhow::Ok(server.id)
+            })
+            .await;
+        cx.update(|cx| match saved {
+            Ok(server_id) => {
+                cx.set_global(LibraryDataChanged);
+                if pins {
+                    cx.set_global(PinnedItemsChanged);
+                }
+                sync.sync_one(db, server_id);
+            }
+            Err(e) => sync.report_save_failure(&e),
+        });
+    })
+    .detach();
+}
+
+fn go_to_items(db: &Database, song: Option<&Song>) -> Vec<ContextMenuItem> {
+    let Some(song) = song else {
+        return Vec::new();
+    };
+    let mut items = Vec::new();
+    if let Some(name) = song.artists.first().filter(|name| !name.is_empty()) {
+        let name = name.clone();
+        items.push(ContextMenuItem::entry(
+            "Go to artist",
+            icons::ARTIST,
+            move |window, cx| open_artist_named(&name, window, cx),
+        ));
+    }
+    if let Some(album) = SongAlbum::of(db, &song.id, song.album_id.as_ref()) {
+        items.push(ContextMenuItem::entry(
+            "Go to album",
+            icons::ALBUM,
+            move |window, cx| album.clone().open(window, cx),
+        ));
+    }
+    if !items.is_empty() {
+        items.insert(0, ContextMenuItem::separator());
+    }
+    items
+}
+
+fn suggest_items(db: &Database, song_id: &Cuid) -> Vec<ContextMenuItem> {
+    if !catalog::is_apple_song(db, song_id) {
+        return Vec::new();
+    }
+    let current = catalog::suggested(song_id);
+    [
+        (
+            Suggest::More,
+            icons::ARROW_UP,
+            "Suggest more",
+            "Undo suggest more",
+        ),
+        (
+            Suggest::Less,
+            icons::ARROW_DOWN,
+            "Suggest less",
+            "Undo suggest less",
+        ),
+    ]
+    .into_iter()
+    .map(|(choice, icon, label, undo)| {
+        let active = current == Some(choice);
+        let wanted = (!active).then_some(choice);
+        let song_id = song_id.clone();
+        ContextMenuItem::entry(if active { undo } else { label }, icon, move |_, cx| {
+            suggest(song_id.clone(), wanted, cx)
+        })
+    })
+    .collect()
+}
+
+fn suggest(song_id: Cuid, wanted: Option<Suggest>, cx: &mut App) {
+    let db = cx.global::<Database>().clone();
+    let sync = cx.global::<SyncManager>().clone();
+    cx.background_executor()
+        .spawn(async move { sync.suggest(&db, &song_id, wanted) })
+        .detach();
+}
+
+fn catalog_song_context_menu_items(
+    held: &Cuid,
+    catalog_id: &str,
+    cx: &App,
+) -> Vec<ContextMenuItem> {
+    let db = cx.global::<Database>();
+    let playlists = db.get_playlists("", 0, 1000).unwrap_or_default();
+    let song = db.get_song(held).ok().flatten();
+
+    let mut items = Vec::new();
+    if APPLE_PLAYABLE && song.is_some() {
+        items.extend(queue_menu_items(held.clone()));
+        items.push(ContextMenuItem::separator());
+    }
+    items.extend([
+        ContextMenuItem::entry("Add to Library", icons::PLUS, {
+            let id = catalog_id.to_string();
+            move |_, cx| save_then(id.clone(), false, |_, _| Ok(()), cx)
+        }),
+        ContextMenuItem::with_submenu("Add to Playlist", icons::PLAYLIST, playlists, {
+            let id = catalog_id.to_string();
+            move |playlist_id, cx| {
+                save_then(
+                    id.clone(),
+                    false,
+                    move |db, song_id| db.add_playlist_song(&playlist_id, song_id),
+                    cx,
+                )
+            }
+        }),
+        ContextMenuItem::entry("Favorite", icons::FAVORITE, {
+            let id = catalog_id.to_string();
+            move |_, cx| {
+                save_then(
+                    id.clone(),
+                    false,
+                    |db, song_id| db.set_favorite::<Song>(song_id, true),
+                    cx,
+                )
+            }
+        }),
+        ContextMenuItem::entry("Pin", icons::PIN, {
+            let id = catalog_id.to_string();
+            move |_, cx| {
+                save_then(
+                    id.clone(),
+                    true,
+                    |db, song_id| db.set_pinned::<Song>(song_id, true),
+                    cx,
+                )
+            }
+        }),
+    ]);
+    items.extend(suggest_items(db, held));
+    items.extend(go_to_items(db, song.as_ref()));
+    items
+}
+
+pub fn catalog_context_menu_items(item: Item, cx: &App) -> Vec<ContextMenuItem> {
+    let db = cx.global::<Database>();
+    let pinned = db.catalog_pin(item.kind, &item.id).is_some();
+    if !pinned && !item.is_station() {
+        let owned = catalog::library_matches(db, std::slice::from_ref(&item))
+            .ok()
+            .and_then(|matches| matches.into_iter().next().flatten());
+        if let Some(id) = owned {
+            return match item.kind {
+                ItemKind::Song => song_context_menu_items(id, cx),
+                ItemKind::Album => album_context_menu_items(id, cx),
+                ItemKind::Artist => artist_context_menu_items(id, cx),
+                ItemKind::Playlist => playlist_context_menu_items(id, cx),
+            };
+        }
+    }
+
+    let mut items = Vec::new();
+    let queueable = matches!(item.kind, ItemKind::Album | ItemKind::Playlist) && !item.is_station();
+    if APPLE_PLAYABLE && queueable {
+        for (label, icon, next) in [
+            ("Play next", icons::PLAY_NEXT, true),
+            ("Add to Queue", icons::PLAY_LAST, false),
+        ] {
+            let item = item.clone();
+            items.push(ContextMenuItem::entry(label, icon, move |_, cx| {
+                queue_catalog_item(item.clone(), next, cx)
+            }));
+        }
+        items.push(ContextMenuItem::separator());
+    }
+    let (label, icon) = if pinned {
+        ("Unpin", icons::UNPIN)
+    } else {
+        ("Pin", icons::PIN)
+    };
+    items.push(ContextMenuItem::entry(label, icon, {
+        let item = item.clone();
+        move |_, cx| {
+            if let Err(e) = cx.global::<Database>().set_catalog_pinned(&item, !pinned) {
+                error!("could not change the pin: {e}");
+            }
+            cx.set_global(PinnedItemsChanged);
+        }
+    }));
+    if item.kind == ItemKind::Album && !item.artist.is_empty() {
+        let name = item.artist.clone();
+        items.push(ContextMenuItem::separator());
+        items.push(ContextMenuItem::entry(
+            "Go to artist",
+            icons::ARTIST,
+            move |window, cx| open_artist_named(&name, window, cx),
+        ));
+    }
+    items
+}
+
+fn queue_menu_items(song_id: Cuid) -> [ContextMenuItem; 2] {
+    [
+        ContextMenuItem::entry("Play next", icons::PLAY_NEXT, {
+            let id = song_id.clone();
+            move |_, cx| {
+                cx.update_global::<Queue, _>(|queue, _| {
+                    queue.add_song_next(id.clone());
+                });
+                cx.set_global(QueueChanged);
+            }
+        }),
+        ContextMenuItem::entry("Add to Queue", icons::PLAY_LAST, {
+            let id = song_id;
+            move |_, cx| {
+                cx.update_global::<Queue, _>(|queue, _| {
+                    queue.add_song(id.clone());
+                });
+                cx.set_global(QueueChanged);
+            }
+        }),
+    ]
+}
+
 fn base_song_context_menu_items(song_id: Cuid, cx: &App) -> Vec<ContextMenuItem> {
     let db = cx.global::<Database>().clone();
     let song = db.get_song(&song_id).ok().flatten();
-    let artist_name = song.as_ref().and_then(|s| s.artists.first().cloned());
-    let (favorite, pinned, album_id) = song
-        .map(|s| (s.favorite, s.pinned, s.album_id))
-        .unwrap_or((false, false, None));
+    let (favorite, pinned) = song
+        .as_ref()
+        .map_or((false, false), |song| (song.favorite, song.pinned));
 
     let fav_label = if favorite { "Unfavorite" } else { "Favorite" };
     let fav_icon = if favorite {
@@ -510,25 +751,8 @@ fn base_song_context_menu_items(song_id: Cuid, cx: &App) -> Vec<ContextMenuItem>
 
     let playlists = db.get_playlists("", 0, 1000).unwrap_or_default();
 
-    vec![
-        ContextMenuItem::entry("Play next", icons::PLAY_NEXT, {
-            let id = song_id.clone();
-            move |_, cx| {
-                cx.update_global::<Queue, _>(|queue, _| {
-                    queue.add_song_next(id.clone());
-                });
-                cx.set_global(QueueChanged);
-            }
-        }),
-        ContextMenuItem::entry("Add to Queue", icons::PLAY_LAST, {
-            let id = song_id.clone();
-            move |_, cx| {
-                cx.update_global::<Queue, _>(|queue, _| {
-                    queue.add_song(id.clone());
-                });
-                cx.set_global(QueueChanged);
-            }
-        }),
+    let mut items = Vec::from(queue_menu_items(song_id.clone()));
+    items.extend([
         ContextMenuItem::separator(),
         ContextMenuItem::with_submenu("Add to Playlist", icons::PLAYLIST, playlists, {
             let song_id = song_id.clone();
@@ -563,25 +787,12 @@ fn base_song_context_menu_items(song_id: Cuid, cx: &App) -> Vec<ContextMenuItem>
                 });
             }
         }),
-        ContextMenuItem::separator(),
-        ContextMenuItem::entry("Go to artist", icons::ARTIST, {
-            let name = artist_name.clone();
-            move |window, cx| {
-                if let Some(name) = &name {
-                    open_artist_named(name, window, cx);
-                }
-            }
-        }),
-        ContextMenuItem::entry("Go to album", icons::ALBUM, {
-            let id = album_id.clone();
-            move |window, cx| {
-                if let Some(album_id) = &id {
-                    open_album(album_id.clone(), window, cx);
-                }
-            }
-        }),
-        // to be implemented
-        // ContextMenuItem::entry("Properties", icons::PROPERTIES, move |_, _| {}),
+    ]);
+    if !favorite {
+        items.extend(suggest_items(&db, &song_id));
+    }
+    items.extend(go_to_items(&db, song.as_ref()));
+    items.extend([
         ContextMenuItem::separator(),
         ContextMenuItem::destructive("Remove from library", icons::TRASH, {
             let id = song_id.clone();
@@ -594,7 +805,8 @@ fn base_song_context_menu_items(song_id: Cuid, cx: &App) -> Vec<ContextMenuItem>
                 });
             }
         }),
-    ]
+    ]);
+    items
 }
 
 pub fn song_in_playlist_context_menu_items(
@@ -693,8 +905,6 @@ fn base_album_context_menu_items(album_id: Cuid, cx: &App) -> Vec<ContextMenuIte
                 }
             }
         }),
-        // to be implemented
-        // ContextMenuItem::entry("Properties", icons::PROPERTIES, move |_, _| {}),
         ContextMenuItem::separator(),
         ContextMenuItem::destructive("Remove from library", icons::TRASH, {
             move |_, cx| {
@@ -757,8 +967,6 @@ pub fn artist_context_menu_items(artist_id: Cuid, cx: &App) -> Vec<ContextMenuIt
             let id = artist_id.clone();
             move |window, cx| open_artist(id.clone(), window, cx)
         }),
-        // to be implemented
-        // ContextMenuItem::entry("Properties", icons::PROPERTIES, move |_, _| {}),
     ]
 }
 
@@ -803,8 +1011,6 @@ fn base_playlist_context_menu_items(playlist_id: Cuid, cx: &App) -> Vec<ContextM
                 });
             }
         }),
-        // to be implemented
-        // ContextMenuItem::entry("Properties", icons::PROPERTIES, move |_, _| {}),
         ContextMenuItem::separator(),
         ContextMenuItem::destructive("Delete playlist", icons::TRASH, {
             move |window, cx| {
@@ -904,6 +1110,9 @@ fn with_downloads(
 }
 
 pub fn song_context_menu_items(song_id: Cuid, cx: &App) -> Vec<ContextMenuItem> {
+    if let Some(catalog_id) = song_id.as_str().strip_prefix(HELD_PREFIX) {
+        return catalog_song_context_menu_items(&song_id, catalog_id, cx);
+    }
     let origin = cx.global::<Database>().song_origin(&song_id);
     with_downloads(
         base_song_context_menu_items(song_id.clone(), cx),
@@ -969,6 +1178,9 @@ fn server_playlist_items(playlist_id: &Cuid, cx: &App) -> Vec<ContextMenuItem> {
                 },
             ));
         }
+    }
+    if items.len() == 1 {
+        items.clear();
     }
     items
 }

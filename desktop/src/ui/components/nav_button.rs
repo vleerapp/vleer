@@ -82,7 +82,11 @@ impl RenderOnce for NavButton {
             .on_mouse_down(MouseButton::Left, move |_event, window, cx| {
                 if let Some(Some(root)) = window.root::<MainWindow>() {
                     root.update(cx, |view, cx| {
-                        view.set_current_view(target_view, window, cx);
+                        if target_view == AppView::CatalogSearch {
+                            view.open_search_tab(window, cx);
+                        } else {
+                            view.set_current_view(target_view, window, cx);
+                        }
                     });
                 }
             })

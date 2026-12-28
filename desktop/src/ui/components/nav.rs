@@ -2,10 +2,17 @@ use gpui::{prelude::FluentBuilder, *};
 use std::ops::Range;
 
 use crate::{
-    data::{db::Database, models::Cuid},
+    data::{
+        catalog::{self, Item},
+        db::Database,
+        models::{Cuid, ItemKind},
+    },
     ui::{
         app::MainWindow,
-        views::{AppView, SelectedAlbum, SelectedArtist, SelectedSource},
+        views::{
+            AppView, SelectedAlbum, SelectedArtist, SelectedCatalog, SelectedPlaylist,
+            SelectedSource,
+        },
     },
 };
 
@@ -25,6 +32,69 @@ pub fn open_artist(id: Cuid, window: &mut Window, cx: &mut App) {
     navigate(AppView::Artist, window, cx);
 }
 
+#[derive(Clone)]
+pub enum SongAlbum {
+    Library(Cuid),
+    Catalog(Box<Item>),
+}
+
+impl SongAlbum {
+    pub fn of(db: &Database, song_id: &Cuid, album_id: Option<&Cuid>) -> Option<Self> {
+        match album_id {
+            Some(id) => Some(Self::Library(id.clone())),
+            None => db
+                .held_item(song_id)?
+                .album_page()
+                .map(|album| Self::Catalog(Box::new(album))),
+        }
+    }
+
+    pub fn open(self, window: &mut Window, cx: &mut App) {
+        match self {
+            Self::Library(id) => open_album(id, window, cx),
+            Self::Catalog(album) => open_catalog(*album, window, cx),
+        }
+    }
+}
+
+fn owned(item: &Item, cx: &App) -> Option<Cuid> {
+    if !matches!(item.kind, ItemKind::Album | ItemKind::Artist) {
+        return None;
+    }
+    let db = cx.global::<Database>();
+    catalog::library_matches(db, std::slice::from_ref(item))
+        .ok()
+        .and_then(|matches| matches.into_iter().next().flatten())
+}
+
+pub fn open_playlist(id: Cuid, window: &mut Window, cx: &mut App) {
+    cx.update_global::<SelectedPlaylist, _>(|selected, _| {
+        selected.id = Some(id);
+        selected.focus_title = false;
+    });
+    navigate(AppView::Playlist, window, cx);
+}
+
+pub fn open_search(window: &mut Window, cx: &mut App) {
+    navigate(AppView::CatalogSearch, window, cx);
+}
+
+pub fn open_catalog(item: Item, window: &mut Window, cx: &mut App) {
+    match (owned(&item, cx), item.kind) {
+        (Some(id), ItemKind::Album) => return open_album(id, window, cx),
+        (Some(id), ItemKind::Artist) => return open_artist(id, window, cx),
+        _ => {}
+    }
+    let view = match item.kind {
+        ItemKind::Album => AppView::CatalogAlbum,
+        ItemKind::Artist => AppView::CatalogArtist,
+        ItemKind::Playlist => AppView::CatalogPlaylist,
+        ItemKind::Song => return,
+    };
+    cx.set_global(SelectedCatalog(Some(item)));
+    navigate(view, window, cx);
+}
+
 pub fn open_missing_songs(source: String, window: &mut Window, cx: &mut App) {
     cx.set_global(SelectedSource(Some(source)));
     navigate(AppView::MissingSongs, window, cx);
@@ -38,6 +108,10 @@ pub fn open_artist_named(name: &str, window: &mut Window, cx: &mut App) {
         .flatten();
     if let Some(artist) = artist {
         open_artist(artist.id, window, cx);
+        return;
+    }
+    if cx.global::<Database>().apple_tag().is_some() {
+        open_catalog(Item::artist_named(name), window, cx);
     }
 }
 

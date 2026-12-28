@@ -1,8 +1,15 @@
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 use gpui::*;
 
-use crate::ui::variables::Variables;
+use crate::ui::{
+    variables::Variables,
+    views::{ActiveView, AppView},
+};
 
 type ChangeHandler = dyn FnMut(f32, &mut Window, &mut App);
 type SliderState = (Rc<RefCell<bool>>, Rc<RefCell<bool>>, Rc<RefCell<f32>>);
@@ -383,5 +390,82 @@ pub fn progress_slider() -> ProgressSlider {
         on_seek: None,
         on_scrub: None,
         hitbox: None,
+    }
+}
+
+const PAGE_LOAD_REFRESH: Duration = Duration::from_millis(50);
+const PAGE_LOAD_SECONDS: f32 = 1.2;
+
+thread_local! {
+    static PAGE_LOADS: RefCell<Vec<(u64, AppView, Instant)>> = const { RefCell::new(Vec::new()) };
+    static NEXT_PAGE_LOAD: Cell<u64> = const { Cell::new(0) };
+}
+
+pub struct PageLoad(u64);
+
+impl PageLoad {
+    pub fn start(view: AppView) -> Self {
+        let id = NEXT_PAGE_LOAD.replace(NEXT_PAGE_LOAD.get() + 1);
+        PAGE_LOADS.with_borrow_mut(|loads| loads.push((id, view, Instant::now())));
+        Self(id)
+    }
+}
+
+impl Drop for PageLoad {
+    fn drop(&mut self) {
+        PAGE_LOADS.with_borrow_mut(|loads| loads.retain(|(id, _, _)| *id != self.0));
+    }
+}
+
+fn page_load_ratio(view: AppView) -> Option<f32> {
+    let started = PAGE_LOADS.with_borrow(|loads| {
+        loads
+            .iter()
+            .filter(|(_, loading, _)| *loading == view)
+            .map(|(_, _, started)| *started)
+            .min()
+    })?;
+    let elapsed = started.elapsed().as_secs_f32();
+    Some(0.1 + 0.8 * (1.0 - (-elapsed / PAGE_LOAD_SECONDS).exp()))
+}
+
+pub struct PageLoadBar {
+    ratio: Option<f32>,
+    _refresh_task: Task<()>,
+}
+
+impl PageLoadBar {
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        let task = cx.spawn(async move |this, cx: &mut AsyncApp| {
+            loop {
+                cx.background_executor().timer(PAGE_LOAD_REFRESH).await;
+                let alive = this.update(cx, |this, cx| {
+                    let ratio = page_load_ratio(cx.global::<ActiveView>().0);
+                    if ratio != this.ratio {
+                        this.ratio = ratio;
+                        cx.notify();
+                    }
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        });
+        Self {
+            ratio: None,
+            _refresh_task: task,
+        }
+    }
+}
+
+impl Render for PageLoadBar {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .h(px(2.0))
+            .w(relative(self.ratio.unwrap_or(0.0)))
+            .bg(cx.global::<Variables>().accent)
     }
 }

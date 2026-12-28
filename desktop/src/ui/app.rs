@@ -36,6 +36,7 @@ use crate::{
             div::{flex_col, flex_row},
             input::bind_input_keys,
             pane::pane,
+            progress_bar::PageLoadBar,
             scrollbar::{Scrollbar, ScrollbarAxis, set_vertical_pin},
             scroller::modifier_wheel_horizontal,
             titlebar::{
@@ -55,7 +56,7 @@ use crate::{
         variables::Variables,
         views::{
             ActiveView, AppView, NavEntry, NavHistory, NavState, SelectedAlbum, SelectedArtist,
-            SelectedPlaylist, SelectedSource, SettingsView, ViewRegistry,
+            SelectedCatalog, SelectedPlaylist, SelectedSource, SettingsView, ViewRegistry,
         },
     },
     updater::{UpdateStatus, Updater},
@@ -85,6 +86,7 @@ pub(crate) struct MainWindow {
     library: Entity<Library>,
     navbar: Entity<Navbar>,
     navbar_progress: Entity<NavbarProgressBar>,
+    page_load_bar: Entity<PageLoadBar>,
     player: Entity<Player>,
     queue: Entity<QueuePane>,
     lyrics: Entity<LyricsPane>,
@@ -114,8 +116,14 @@ impl MainWindow {
             && let Some(settings) = self.views.get(&AppView::Settings)
             && let Result::Ok(settings) = settings.clone().downcast::<SettingsView>()
         {
-            settings.update(cx, |settings, cx| settings.show_about(cx));
+            settings.update(cx, |settings, cx| settings.show_general(cx));
         }
+    }
+
+    pub fn open_search_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_current_view(AppView::CatalogSearch, window, cx);
+        self.library
+            .update(cx, |library, cx| library.focus_search(window, cx));
     }
 
     pub fn open_general_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -148,9 +156,9 @@ impl MainWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        cx.global::<PageScroll>().arrive(scroll);
         let view = entry.view;
         entry.restore(cx);
+        cx.global::<PageScroll>().arrive(scroll);
 
         self.current_view = view;
         cx.set_global(self.history.state());
@@ -158,12 +166,12 @@ impl MainWindow {
         if view == AppView::Settings {
             navbar::status().clear("telemetry.consent");
         }
-        if view != AppView::Settings {
-            refresh_servers(cx);
-        }
         cx.update_global::<ActiveView, _>(|active, _cx| {
             active.0 = view;
         });
+        if view != AppView::Settings {
+            refresh_servers(cx);
+        }
         window.refresh();
         cx.notify();
     }
@@ -185,6 +193,8 @@ impl Render for MainWindow {
             AppView::Home
                 | AppView::Albums
                 | AppView::Artist
+                | AppView::CatalogArtist
+                | AppView::CatalogSearch
                 | AppView::Artists
                 | AppView::Genres
                 | AppView::Playlists
@@ -361,7 +371,8 @@ impl Render for MainWindow {
                                                                     )
                                                                     .absolute()
                                                                     .size_0(),
-                                                                ),
+                                                                )
+                                                                .child(self.page_load_bar.clone()),
                                                         ),
                                                 ),
                                         );
@@ -408,6 +419,10 @@ impl Render for MainWindow {
                         ),
                 ),
         );
+
+        if let Some(prompt) = crate::ui::apple_prompt::current(cx) {
+            element = element.child(deferred(prompt).priority(2));
+        }
 
         let text_styles = element.text_style();
         *text_styles = TextStyleRefinement {
@@ -468,6 +483,8 @@ pub async fn run() -> Result<()> {
             cx.set_global(SelectedArtist::default());
             cx.set_global(SelectedPlaylist::default());
             cx.set_global(SelectedSource::default());
+            cx.set_global(SelectedCatalog::default());
+            cx.set_global(PageScroll::default());
             cx.set_global(NavState::default());
             cx.set_global(BackgroundUiNotifier::new(background_ui_tx));
             cx.set_global(PinnedItemsChanged);
@@ -483,7 +500,6 @@ pub async fn run() -> Result<()> {
             let executor = Executor::new();
             cx.set_global(executor.clone());
 
-            cx.set_global(PageScroll::default());
             cx.set_global(Config::load(&config_dir).expect("failed to initialize settings"));
             let db = cx.global::<Database>().clone();
             let config = cx.global::<Config>().clone();
@@ -577,6 +593,7 @@ pub async fn run() -> Result<()> {
             cx.set_cursor_hide_mode(CursorHideMode::Never);
             register_actions(cx);
             bind_input_keys(cx);
+            crate::ui::apple_prompt::init(cx);
 
             cx.spawn(async move |cx: &mut AsyncApp| {
                 while let Some(event) = background_ui_rx.next().await {
@@ -639,6 +656,7 @@ pub async fn run() -> Result<()> {
             let sync = SyncManager::new(executor.clone(), notifier.clone(), db.clone());
             cx.global::<Playback>().set_sync_manager(sync.clone());
             cx.set_global(sync);
+            crate::ui::core_glue::match_apple_library(cx);
             crate::data::streaming::sweep_cache();
             let download_setting = cx.global::<Config>().get().servers.download.clone();
             cx.set_global(crate::data::downloads::DownloadManager::new(
@@ -702,6 +720,7 @@ pub fn open_main_window(cx: &mut App) {
                 let library_entity = cx.new(Library::new);
                 let navbar_entity = cx.new(Navbar::new);
                 let navbar_progress_entity = cx.new(NavbarProgressBar::new);
+                let page_load_bar = cx.new(PageLoadBar::new);
                 let player_entity = cx.new(Player::new);
                 let queue_entity = cx.new(QueuePane::new);
                 let lyrics_entity = cx.new(LyricsPane::new);
@@ -719,6 +738,7 @@ pub fn open_main_window(cx: &mut App) {
                     library: library_entity,
                     navbar: navbar_entity,
                     navbar_progress: navbar_progress_entity,
+                    page_load_bar,
                     player: player_entity,
                     queue: queue_entity,
                     lyrics: lyrics_entity,

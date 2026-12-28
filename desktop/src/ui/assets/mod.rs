@@ -21,6 +21,7 @@ const RENDER_SCALE: u32 = 2;
 const TRACK_NAMESPACE: &str = "track";
 const ALBUM_NAMESPACE: &str = "album";
 const GENRE_NAMESPACE: &str = "genre";
+const REMOTE_NAMESPACE: &str = "remote";
 
 #[derive(Debug, PartialEq)]
 pub enum ImageRequest {
@@ -28,6 +29,33 @@ pub enum ImageRequest {
     Track(Cuid),
     Album(Cuid),
     Genre(Cuid),
+    Remote(String),
+}
+
+pub fn remote_cover_uri(url: &str) -> Option<String> {
+    is_remote_cover_url(url).then(|| format!("!image://{REMOTE_NAMESPACE}/{url}"))
+}
+
+fn is_remote_cover_url(url: &str) -> bool {
+    let Ok(parsed) = Url::parse(url) else {
+        return false;
+    };
+    parsed.scheme() == "https"
+        && parsed.port().is_none()
+        && parsed.username().is_empty()
+        && parsed.password().is_none()
+        && parsed
+            .host_str()
+            .is_some_and(|host| host.ends_with(".mzstatic.com"))
+}
+
+fn fetch_remote_cover(url: &str) -> Result<Vec<u8>, ImageCacheError> {
+    let missing = |message: &str| ImageCacheError::Asset(message.to_string().into());
+    if !is_remote_cover_url(url) {
+        return Err(missing("not a cover url"));
+    }
+    vleer_core::data::images::cached_artwork(url)
+        .map_err(|error| missing(&format!("cover download failed: {error}")))
 }
 
 pub enum VleerImageLoader {}
@@ -72,6 +100,10 @@ impl Asset for VleerImageLoader {
                         ImageRequest::Genre(genre_id) => resolve_genre_cover(db, genre_id)
                             .await
                             .map_err(|e| ImageCacheError::Asset(e.to_string().into()))?,
+                        ImageRequest::Remote(url) => {
+                            let _permit = decode_limit().acquire().await;
+                            return decode_bytes(&fetch_remote_cover(&url)?, target, blur);
+                        }
                     };
 
                     let bytes: Option<Vec<u8>> = {
@@ -105,12 +137,14 @@ pub fn device_size(layout: f32, scale: f32) -> u32 {
 
 pub fn cover_uri(image_id: Option<&str>, fallback: ImageRequest) -> String {
     match image_id {
+        Some(url) if url.starts_with("https://") => format!("!image://{REMOTE_NAMESPACE}/{url}"),
         Some(id) => format!("!image://{id}"),
         None => match fallback {
             ImageRequest::Stored(id) => format!("!image://{id}"),
             ImageRequest::Track(id) => format!("!image://{TRACK_NAMESPACE}/{id}"),
             ImageRequest::Album(id) => format!("!image://{ALBUM_NAMESPACE}/{id}"),
             ImageRequest::Genre(id) => format!("!image://{GENRE_NAMESPACE}/{id}"),
+            ImageRequest::Remote(url) => format!("!image://{REMOTE_NAMESPACE}/{url}"),
         },
     }
 }
@@ -194,6 +228,16 @@ fn parse_image_request(path: &str) -> Option<(ImageRequest, Option<u32>)> {
                 ALBUM_NAMESPACE => ImageRequest::Album(id),
                 _ => ImageRequest::Genre(id),
             }
+        }
+        REMOTE_NAMESPACE => {
+            let url = rest.strip_prefix(REMOTE_NAMESPACE)?.trim_start_matches('/');
+            if before.contains('?') {
+                return None;
+            }
+            let url = ["?size=", "?blur="].iter().fold(url, |url, ours| {
+                url.split_once(ours).map_or(url, |(url, _)| url)
+            });
+            ImageRequest::Remote(url.to_string())
         }
         id => ImageRequest::Stored(id.to_string()),
     };
@@ -296,6 +340,31 @@ mod tests {
             request(&format!("image://{digest}")),
             ImageRequest::Stored(digest)
         );
+    }
+
+    #[test]
+    fn remote_covers_round_trip_and_reject_other_hosts() {
+        let url = "https://is1-ssl.mzstatic.com/image/thumb/a/600x600bb.jpg";
+        let uri = remote_cover_uri(url).unwrap();
+        assert_eq!(
+            parse_image_request(uri.trim_start_matches('!')).unwrap(),
+            (ImageRequest::Remote(url.to_string()), None)
+        );
+        assert_eq!(
+            parse_image_request(&format!("image://{REMOTE_NAMESPACE}/{url}?size=36"))
+                .unwrap()
+                .1,
+            Some(36)
+        );
+        for other in [
+            "http://is1-ssl.mzstatic.com/a.jpg",
+            "https://example.com/a.jpg",
+            "https://mzstatic.com.evil.example/a.jpg",
+            "https://user@is1-ssl.mzstatic.com/a.jpg",
+            "not a url",
+        ] {
+            assert_eq!(remote_cover_uri(other), None, "{other}");
+        }
     }
 
     #[test]

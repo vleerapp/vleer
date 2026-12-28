@@ -1,42 +1,57 @@
 use crate::ui::components::scroller::SmoothScrollable;
-use crate::ui::core_glue::{play_album_now, play_song_ids_shuffled};
+use crate::ui::core_glue::{play_album_now, play_song_ids_now, play_song_ids_shuffled};
+use crate::ui::views::artist::counted;
 use gpui::{prelude::FluentBuilder, *};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
+use tracing::warn;
 
-use crate::ui::assets::{ImageRequest, cover_uri};
+use crate::ui::assets::{ImageRequest, cover_uri, image_cache, remote_cover_uri};
 use crate::{
     data::{
+        catalog::{self, Item},
         db::Database,
         models::{Album, Cuid},
     },
-    media::queue::Queue,
     ui::{
         components::{
             button::Button,
             context_menu::{
-                ContextMenu, LibraryDataChanged, QueueChanged, album_context_menu_items,
+                ContextMenu, LibraryDataChanged, album_context_menu_items,
                 artist_context_menu_items,
             },
             cover::avatar,
             div::{flex_col, flex_row},
-            icons::{self, SourceStyle, source_suffix},
-            nav::open_artist,
+            icons::{self, source_suffix},
+            nav::{open_artist, open_artist_named},
+            progress_bar::PageLoad,
             scrollbar::{Scrollbar, ScrollbarAxis},
             song_table::{
-                GetRowCountHandler, GetRowHandler, QueueHandler, SongEntry, SongSorter, SongTable,
-                SongTableEvent, join_artists, song_entry_from_song,
+                GetRowCountHandler, GetRowHandler, SongEntry, SongSorter, SongTable,
+                SongTableEvent, is_playable, join_artists, queue_sorted_handler,
+                song_entry_from_song,
             },
         },
         variables::Variables,
-        views::{ActiveView, AppView, SelectedAlbum},
+        views::{
+            ActiveView, AppView, SelectedAlbum,
+            catalog::{same_song_rows, track_entries},
+        },
     },
 };
 
 type SongCache = Rc<RefCell<Vec<Arc<SongEntry>>>>;
 
 type ArtistInfo = (Option<Cuid>, String, Option<String>);
+
+#[derive(Clone)]
+struct AppleAlbum {
+    album_id: Cuid,
+    source: SharedString,
+    album: Item,
+    tracks: Arc<Vec<Item>>,
+}
 
 pub struct AlbumView {
     album_id: Option<Cuid>,
@@ -53,6 +68,10 @@ pub struct AlbumView {
     table: Entity<SongTable>,
     context_menu: Entity<ContextMenu>,
     artists_scroll_handle: ScrollHandle,
+    apple: Option<AppleAlbum>,
+    apple_task: Option<Task<()>>,
+    pictures_for: Option<Cuid>,
+    pictures_task: Option<Task<()>>,
 }
 
 impl AlbumView {
@@ -71,33 +90,11 @@ impl AlbumView {
             Rc::new(move |_cx, idx, sort| sorter.with_rows(sort, |rows| rows.get(idx).cloned()))
         };
 
-        let queue_handler: QueueHandler = {
-            let sorter = sorter.clone();
-            Rc::new(move |cx, current_id, index, sort| {
-                let rest: Option<Vec<Cuid>> = sorter.with_rows(sort, |rows| {
-                    if rows.get(index).map(|e| &e.id) != Some(&current_id) {
-                        return None;
-                    }
-                    Some(rows.iter().skip(index + 1).map(|e| e.id.clone()).collect())
-                });
-                let Some(rest) = rest else {
-                    return;
-                };
-                if rest.is_empty() {
-                    return;
-                }
-                cx.update_global::<Queue, _>(|q, _| {
-                    q.add_songs(rest);
-                });
-                cx.set_global(QueueChanged);
-            })
-        };
-
         let table = SongTable::new(
             cx,
             get_row_count,
             get_row,
-            Some(queue_handler),
+            Some(queue_sorted_handler(sorter)),
             None,
             true,
             false,
@@ -121,6 +118,10 @@ impl AlbumView {
             table,
             context_menu: cx.new(|_| ContextMenu::new()),
             artists_scroll_handle: ScrollHandle::new(),
+            apple: None,
+            apple_task: None,
+            pictures_for: None,
+            pictures_task: None,
         };
 
         if cx.global::<ActiveView>().0 == AppView::Album {
@@ -176,10 +177,24 @@ impl AlbumView {
 
         let db = cx.global::<Database>().clone();
         let bg = cx.background_executor().clone();
+        let apple = self
+            .apple
+            .clone()
+            .filter(|apple| apple.album_id == album_id);
 
         let task = cx.spawn(async move |this, cx: &mut AsyncApp| {
             let id_for = album_id.clone();
-            let (album, artist_id, artist_name, artist_image_id, year, songs, artists_data) = bg
+            let (
+                album,
+                artist_id,
+                artist_name,
+                artist_image_id,
+                year,
+                songs,
+                artists_data,
+                rows,
+                total_ms,
+            ) = bg
                 .spawn(async move {
                     let album = db.get_album(&id_for).ok().flatten();
                     let songs = db.get_album_songs(&id_for).unwrap_or_default();
@@ -239,6 +254,22 @@ impl AlbumView {
                         .find_map(|s| s.date.clone())
                         .map(|d| d.chars().take(4).collect::<String>())
                         .filter(|y| !y.is_empty());
+                    let filled = apple.as_ref().and_then(|apple| {
+                        catalog::fill_album(&db, &id_for, &apple.tracks)
+                            .inspect_err(|e| warn!("could not fill the album: {e:#}"))
+                            .ok()
+                            .map(|tracks| (tracks, &apple.source))
+                    });
+                    let (rows, total_ms) = match filled {
+                        Some((tracks, source)) => (
+                            track_entries(&db, &tracks, source),
+                            tracks.iter().map(catalog::Track::duration_ms).sum(),
+                        ),
+                        None => (
+                            songs.iter().map(song_entry_from_song).collect(),
+                            songs.iter().map(|s| i64::from(s.duration)).sum::<i64>(),
+                        ),
+                    };
                     (
                         album,
                         artist_id,
@@ -247,6 +278,8 @@ impl AlbumView {
                         year,
                         songs,
                         artists_data,
+                        rows,
+                        total_ms,
                     )
                 })
                 .await;
@@ -259,10 +292,12 @@ impl AlbumView {
                     this.album = album;
                     this.artist_id = artist_id;
                     this.artist_name = artist_name;
-                    this.artist_image_id = artist_image_id;
+                    if artist_image_id.is_some() || this.artist_image_id.is_none() {
+                        this.artist_image_id = artist_image_id;
+                    }
                     this.artists_data = artists_data;
                     this.year = year;
-                    this.total_duration_secs = songs.iter().map(|s| s.duration).sum::<i32>() / 1000;
+                    this.total_duration_secs = i32::try_from(total_ms / 1000).unwrap_or(i32::MAX);
                     {
                         let mut seen = std::collections::BTreeSet::new();
                         for s in &songs {
@@ -272,14 +307,23 @@ impl AlbumView {
                         }
                         this.genres = seen.into_iter().collect();
                     }
-                    {
-                        let mut cache = this.songs_cache.borrow_mut();
-                        cache.clear();
-                        cache.extend(songs.iter().map(song_entry_from_song));
+                    let rows_changed = { !same_song_rows(&this.songs_cache.borrow(), &rows) };
+                    if rows_changed {
+                        {
+                            let mut cache = this.songs_cache.borrow_mut();
+                            cache.clear();
+                            cache.extend(rows);
+                        }
+                        let table = this.table.clone();
+                        cx.update_entity(&table, |_t, cx| cx.emit(SongTableEvent::NewRows));
                     }
-                    let table = this.table.clone();
-                    cx.update_entity(&table, |_t, cx| cx.emit(SongTableEvent::NewRows));
                     cx.notify();
+                    if this.apple.as_ref().is_none_or(|a| a.album_id != album_id) {
+                        this.load_apple(album_id.clone(), cx);
+                    }
+                    if this.pictures_for.as_ref() != Some(&album_id) {
+                        this.load_pictures(album_id.clone(), cx);
+                    }
                 })
             })
             .ok();
@@ -288,16 +332,96 @@ impl AlbumView {
         self.load_task = Some(task);
     }
 
-    fn total_duration_string(&self) -> String {
-        let total = self.total_duration_secs;
-        let hours = total / 3600;
-        let minutes = (total % 3600) / 60;
-        let seconds = total % 60;
-        if hours > 0 {
-            format!("{}h {}m", hours, minutes)
-        } else {
-            format!("{}m {}s", minutes, seconds)
+    fn load_pictures(&mut self, album_id: Cuid, cx: &mut Context<Self>) {
+        let missing: Vec<Cuid> = self
+            .artists_data
+            .iter()
+            .filter(|(_, _, image)| image.is_none())
+            .filter_map(|(id, _, _)| id.clone())
+            .collect();
+        self.pictures_for = Some(album_id.clone());
+        if missing.is_empty() {
+            return;
         }
+        let db = cx.global::<Database>().clone();
+        let bg = cx.background_executor().clone();
+        self.pictures_task = Some(cx.spawn(async move |this, cx: &mut AsyncApp| {
+            let filled = bg
+                .spawn(async move { catalog::fill_artist_images(&db, &missing) })
+                .await;
+
+            cx.update(|cx| {
+                this.update(cx, |this, cx| {
+                    if this.album_id.as_ref() != Some(&album_id) {
+                        return;
+                    }
+                    match filled {
+                        Ok(true) => this.reload(cx),
+                        Ok(false) => {}
+                        Err(e) => warn!("could not load the artist pictures: {e:#}"),
+                    }
+                })
+            })
+            .ok();
+        }));
+    }
+
+    fn load_apple(&mut self, album_id: Cuid, cx: &mut Context<Self>) {
+        let db = cx.global::<Database>().clone();
+        let bg = cx.background_executor().clone();
+        let loading = PageLoad::start(AppView::Album);
+        self.apple_task = Some(cx.spawn(async move |this, cx: &mut AsyncApp| {
+            let id = album_id.clone();
+            let found = bg
+                .spawn(async move {
+                    let Some(server) = catalog::source(&db)? else {
+                        return anyhow::Ok(None);
+                    };
+                    Ok(catalog::album_page(&db, &id)?.map(|page| (server.name, page)))
+                })
+                .await;
+            drop(loading);
+
+            cx.update(|cx| {
+                this.update(cx, |this, cx| {
+                    if this.album_id.as_ref() != Some(&album_id) {
+                        return;
+                    }
+                    match found {
+                        Ok(Some((source, (album, tracks)))) => {
+                            if let Some(base) = album.artwork.as_deref().and_then(remote_cover_uri)
+                            {
+                                image_cache::preload_view_images(
+                                    vec![format!("{base}?size=220")],
+                                    cx,
+                                );
+                            }
+                            this.apple = Some(AppleAlbum {
+                                album_id,
+                                source: source.into(),
+                                album,
+                                tracks: Arc::new(tracks),
+                            });
+                            this.reload(cx);
+                        }
+                        Ok(None) => {}
+                        Err(e) => warn!("could not load the album from apple music: {e:#}"),
+                    }
+                })
+            })
+            .ok();
+        }));
+    }
+}
+
+pub(super) fn total_duration_string(total_secs: i32) -> String {
+    let hours = total_secs / 3600;
+    let minutes = (total_secs % 3600) / 60;
+    let seconds = total_secs % 60;
+    if hours > 0 {
+        format!("{}h {}m", hours, minutes)
+    } else {
+        format!("{}m {}s", minutes, seconds)
     }
 }
 
@@ -313,6 +437,20 @@ impl Render for AlbumView {
 
         let body = if let Some(album) = current_album {
             let cover_size = 220.0_f32;
+            let apple = self
+                .apple
+                .as_ref()
+                .filter(|apple| apple.album_id == album.id)
+                .map(|apple| &apple.album);
+            let apple_cover = apple
+                .and_then(|apple| apple.artwork.as_deref())
+                .and_then(remote_cover_uri)
+                .filter(|base| {
+                    image_cache::view_images_loaded(
+                        &[format!("{base}?size={}", cover_size as u32)],
+                        cx,
+                    )
+                });
             let image: AnyElement = div()
                 .id("album-cover")
                 .size(px(cover_size))
@@ -320,10 +458,10 @@ impl Render for AlbumView {
                 .child(
                     img(format!(
                         "{}?size={}",
-                        cover_uri(
+                        apple_cover.unwrap_or_else(|| cover_uri(
                             album.image_id.as_deref(),
                             ImageRequest::Album(album.id.clone())
-                        ),
+                        )),
                         cover_size as u32
                     ))
                     .size(px(cover_size))
@@ -332,30 +470,59 @@ impl Render for AlbumView {
                 .into_any_element();
 
             let song_count = self.songs_cache.borrow().len();
-            let duration = self.total_duration_string();
-            let year = self.year.clone();
+            let duration = total_duration_string(self.total_duration_secs);
+            let year = apple
+                .and_then(Item::year)
+                .map(str::to_string)
+                .or_else(|| self.year.clone());
+            let missing = self
+                .songs_cache
+                .borrow()
+                .iter()
+                .filter(|entry| entry.remote_only.is_some())
+                .count();
             let album_id_play = album.id.clone();
             let album_id_menu = album.id.clone();
             let menu_for_button = context_menu.clone();
             let songs_for_shuffle = self.songs_cache.clone();
+            let songs_for_play = self.songs_cache.clone();
             let _artist_id = self.artist_id.clone();
 
-            let genres_str = if self.genres.is_empty() {
+            let genres = apple
+                .map(|apple| &apple.genres)
+                .filter(|genres| !genres.is_empty())
+                .unwrap_or(&self.genres);
+            let genres_str = if genres.is_empty() {
                 String::new()
             } else {
-                format!(" \u{00B7} {}", self.genres.join(", "))
+                format!(" \u{00B7} {}", genres.join(", "))
             };
-            let origin = cx.global::<Database>().album_origin(&album.id);
+            let db = cx.global::<Database>();
+            let origin = db.album_origin(&album.id);
             let meta_line = match year {
                 Some(y) => format!(
-                    "{} \u{00B7} {} songs \u{00B7} {}{}",
-                    y, song_count, duration, genres_str
+                    "{} \u{00B7} {} \u{00B7} {}{}",
+                    y,
+                    counted(song_count, "song"),
+                    duration,
+                    genres_str
                 ),
-                None => format!("{} songs \u{00B7} {}{}", song_count, duration, genres_str),
+                None => format!(
+                    "{} \u{00B7} {}{}",
+                    counted(song_count, "song"),
+                    duration,
+                    genres_str
+                ),
+            };
+            let meta_line = if missing > 0 {
+                format!("{meta_line} \u{00B7} {missing} not in your library")
+            } else {
+                meta_line
             };
 
             let header = flex_col()
-                .w_full()
+                .w(px(0.0))
+                .min_w_full()
                 .flex_shrink_0()
                 .gap(px(variables.padding_8))
                 .child(
@@ -382,12 +549,7 @@ impl Render for AlbumView {
                                 .text_color(variables.text_secondary)
                                 .child(meta_line),
                         )
-                        .children(source_suffix(
-                            "album-source",
-                            &origin,
-                            &variables,
-                            SourceStyle::IconAndLabel,
-                        )),
+                        .children(source_suffix("album-source", &origin, &variables)),
                 )
                 .child(
                     flex_row()
@@ -403,7 +565,23 @@ impl Render for AlbumView {
                                 .hover_color(variables.background)
                                 .hover(|s| s.bg(variables.accent_hover))
                                 .on_click(move |_event, _window, cx| {
-                                    play_album_now(album_id_play.clone(), cx);
+                                    let rows = songs_for_play.borrow();
+
+                                    if rows
+                                        .iter()
+                                        .any(|e| e.remote_only.is_some() && is_playable(e))
+                                    {
+                                        let song_ids = rows
+                                            .iter()
+                                            .filter(|e| is_playable(e))
+                                            .map(|e| e.id.clone())
+                                            .collect();
+                                        drop(rows);
+                                        play_song_ids_now(song_ids, cx);
+                                    } else {
+                                        drop(rows);
+                                        play_album_now(album_id_play.clone(), cx);
+                                    }
                                 }),
                         )
                         .child(
@@ -415,6 +593,7 @@ impl Render for AlbumView {
                                     let song_ids: Vec<Cuid> = songs_for_shuffle
                                         .borrow()
                                         .iter()
+                                        .filter(|e| is_playable(e))
                                         .map(|e| e.id.clone())
                                         .collect();
                                     play_song_ids_shuffled(song_ids, cx);
@@ -448,6 +627,14 @@ impl Render for AlbumView {
                             .id(ElementId::Name(tile_id.clone().into()))
                             .gap(px(variables.padding_8))
                             .items_center()
+                            .when(artist_id.is_none(), |this| {
+                                let name = name.clone();
+                                this.cursor_pointer()
+                                    .hover(|s| s.text_color(variables.text_hover).underline())
+                                    .on_click(move |_event, window, cx| {
+                                        open_artist_named(&name, window, cx);
+                                    })
+                            })
                             .when_some(artist_id, |this, artist_id| {
                                 let artist_id_menu = artist_id.clone();
                                 this.cursor_pointer()
@@ -526,6 +713,7 @@ impl Render for AlbumView {
                 .child(
                     flex_col()
                         .size_full()
+                        .min_w_0()
                         .gap(px(variables.padding_24))
                         .child(header)
                         .child(self.table.clone()),
