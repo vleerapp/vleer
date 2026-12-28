@@ -117,6 +117,26 @@ formats = ["dmg", "wix", "appimage"]
 
 [package.metadata.packager.macos]
 signing_identity = "-"
+entitlements = "../assets/macos/entitlements.plist"
+frameworks = [
+  "FairPlay/macos/libBlocksRuntime.framework",
+  "FairPlay/macos/libCoreADI.framework",
+  "FairPlay/macos/libCoreFP.framework",
+  "FairPlay/macos/libCoreFoundation.framework",
+  "FairPlay/macos/libCoreLSKD.framework",
+  "FairPlay/macos/libandroidappmusic.framework",
+  "FairPlay/macos/libcurl.framework",
+  "FairPlay/macos/libcxx_shared.framework",
+  "FairPlay/macos/libdaapkit.framework",
+  "FairPlay/macos/libdispatch.framework",
+  "FairPlay/macos/libicudata_sv_apple.framework",
+  "FairPlay/macos/libicui18n_sv_apple.framework",
+  "FairPlay/macos/libicuuc_sv_apple.framework",
+  "FairPlay/macos/libmedialibrarycore.framework",
+  "FairPlay/macos/libmediaplatform.framework",
+  "FairPlay/macos/libstoreservicescore.framework",
+  "FairPlay/macos/libxml2.framework",
+]
 
 [package.metadata.packager.wix]
 template = "../assets/windows/main.wxs"

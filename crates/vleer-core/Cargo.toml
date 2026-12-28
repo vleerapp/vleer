@@ -50,7 +50,7 @@ ebur128 = { workspace = true }
 serde_json = { workspace = true }
 serde-saphyr = { workspace = true }
 
-[target.'cfg(any(all(any(target_os = "linux", target_os = "android"), any(target_arch = "x86_64", target_arch = "aarch64")), all(target_os = "ios", target_arch = "aarch64")))'.dependencies]
+[target.'cfg(any(all(any(target_os = "linux", target_os = "android"), any(target_arch = "x86_64", target_arch = "aarch64")), all(any(target_os = "ios", target_os = "macos"), target_arch = "aarch64")))'.dependencies]
 vleer-fairplay = { path = "../vleer-fairplay" }
 
 [target.'cfg(not(any(target_os = "ios", target_os = "android")))'.dependencies]

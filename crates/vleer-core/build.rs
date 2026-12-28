@@ -6,7 +6,7 @@ fn main() {
     let android_hosts =
         matches!(os.as_str(), "linux" | "android") && matches!(arch.as_str(), "x86_64" | "aarch64");
 
-    if android_hosts || (os == "ios" && arch == "aarch64") {
+    if android_hosts || (matches!(os.as_str(), "ios" | "macos") && arch == "aarch64") {
         println!("cargo::rustc-cfg=apple_playback");
     }
 }

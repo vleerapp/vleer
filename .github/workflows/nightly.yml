@@ -343,6 +343,11 @@ jobs:
             "https://github.com/tauri-apps/binary-releases/releases/download/apprun-old/AppRun-${{ matrix.arch }}"
           chmod 755 "$TOOLS/AppRun-${{ matrix.arch }}"
 
+      - name: Prepare Apple Music libraries (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: scripts/macos-fairplay.sh ${{ matrix.arch }}
+
       - name: Build and Package
         id: package
         shell: bash
