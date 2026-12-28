@@ -90,9 +90,11 @@ struct AccountButton: View {
             await engine.refreshServers()
         }
         .task {
+            let core = engine.core
             while !Task.isCancelled {
-                folders = engine.core.scanFolders()
-                messages = engine.core.statusMessages()
+                let next = await Task.detached { (core.scanFolders(), core.statusMessages()) }.value
+                if Task.isCancelled { return }
+                (folders, messages) = next
                 try? await Task.sleep(for: .seconds(1))
             }
         }
