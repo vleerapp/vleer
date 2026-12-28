@@ -216,24 +216,15 @@ struct CatalogSongsView: View {
     var body: some View {
         List {
             VStack(spacing: 16) {
+                let names = credits.map(\.name)
                 DetailHeader(
                     imageId: item.artwork,
                     title: item.title,
+                    artist: names.first,
+                    artistNames: names,
                     subtitle: subtitle,
                     badges: engine.catalogBadges
                 )
-                if !credits.isEmpty {
-                    VStack(spacing: Theme.gapSmall) {
-                        ForEach(Array(credits.enumerated()), id: \.offset) { _, credit in
-                            Button {
-                                engine.openArtist(credit.name)
-                            } label: {
-                                NavigationRow(imageId: credit.artwork, showsArt: true, title: credit.name, circular: true)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                }
                 PlayShuffleBar(
                     onPlay: { engine.playTracks(tracks) },
                     onShuffle: { engine.playTracks(tracks, shuffled: true) }

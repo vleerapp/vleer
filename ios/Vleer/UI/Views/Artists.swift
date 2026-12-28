@@ -36,18 +36,16 @@ struct ArtistsView: View {
             )
             .padding(.horizontal, Theme.margin)
             .padding(.top, Theme.gapSmall)
-            .padding(.bottom, Theme.gap)
+            .padding(.bottom, order.groups(visible).first?.letter == nil ? Theme.gap - Theme.rowPadding : Theme.gap)
             ForEach(Array(order.groups(visible).enumerated()), id: \.offset) { section, group in
                 if let letter = group.letter {
-                    LetterHeader(letter: letter, top: section == 0 ? Theme.gapSmall : Theme.margin + 4)
-                } else if section == 0 {
-                    Color.clear.frame(height: 4)
+                    LetterHeader(letter: letter, top: section == 0 ? 0 : Theme.margin + Theme.rowPadding)
                 }
                 ForEach(group.items, id: \.index) { entry in
                     NavigationLink(value: entry.item) {
                         NavigationRow(imageId: entry.item.imageId, showsArt: true, title: entry.item.name, circular: true, badges: engine.badges(.artist, entry.item.id))
                             .padding(.horizontal, Theme.margin)
-                            .padding(.vertical, 4)
+                            .padding(.vertical, Theme.rowPadding)
                     }
                     .buttonStyle(.plain)
                     .menu(.artist(entry.item))

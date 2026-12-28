@@ -28,19 +28,21 @@ struct ArtistDetailView: View {
 
     var body: some View {
         SongCollectionView(songs: songs, showsPlayBar: false, more: .artist(artist), sortStoreKey: "artistSongs") {
-            VStack(spacing: Theme.section) {
-                DetailHeader(
-                    imageId: apple?.artwork ?? artist.imageId,
-                    title: artist.name,
-                    subtitle: stats,
-                    circular: true,
-                    badges: engine.badges(.artist, artist.id, apple: apple != nil)
-                )
-                DesktopButton(title: "Play", icon: "play", variant: .accent, height: Theme.controlLabel) {
-                    engine.play(songs, startingAt: 0)
+            VStack(spacing: Theme.gap) {
+                VStack(spacing: Theme.section) {
+                    DetailHeader(
+                        imageId: apple?.artwork ?? artist.imageId,
+                        title: artist.name,
+                        subtitle: stats,
+                        circular: true,
+                        badges: engine.badges(.artist, artist.id, apple: apple != nil)
+                    )
+                    DesktopButton(title: "Play", icon: "play", variant: .accent, height: Theme.controlLabel) {
+                        engine.play(songs, startingAt: 0)
+                    }
+                    .frame(width: 160)
+                    .disabled(songs.isEmpty)
                 }
-                .frame(width: 160)
-                .disabled(songs.isEmpty)
                 if source == nil && !albums.isEmpty {
                     VStack(alignment: .leading, spacing: Theme.gap) {
                         let shared = engine.sharedApple(albums.map { engine.badges(.album, $0.id) })
@@ -63,7 +65,7 @@ struct ArtistDetailView: View {
                     }
                 }
             }
-            .padding(.bottom, Theme.gap)
+            .padding(.bottom, source == nil && !albums.isEmpty ? Theme.gap : 0)
         } sections: {
             if source != nil {
                 catalogSections

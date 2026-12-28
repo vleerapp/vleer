@@ -2,7 +2,7 @@ import SwiftUI
 import VleerKit
 
 extension EdgeInsets {
-    static let row = EdgeInsets(top: 4, leading: Theme.margin, bottom: 4, trailing: Theme.margin)
+    static let row = EdgeInsets(top: Theme.rowPadding, leading: Theme.margin, bottom: Theme.rowPadding, trailing: Theme.margin)
 }
 
 extension View {

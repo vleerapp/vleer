@@ -49,7 +49,7 @@ extension DetailHeader {
 
     func artistText(_ value: String) -> some View {
         Text(value)
-            .font(Theme.sectionTitle)
+            .font(Theme.sectionCredit)
             .foregroundStyle(Theme.text)
             .multilineTextAlignment(.center)
             .balanced()

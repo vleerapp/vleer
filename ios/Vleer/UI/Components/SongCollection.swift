@@ -85,7 +85,7 @@ struct SongCollectionView<Header: View, Sections: View>: View {
                     .disabled(songs.isEmpty && (tracks?.isEmpty ?? true))
                 }
             }
-            .barRow(bottom: Theme.gap)
+            .barRow(bottom: showsPlayBar ? Theme.gap : Theme.gapSmall)
 
             sections()
 

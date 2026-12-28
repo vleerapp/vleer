@@ -72,7 +72,7 @@ struct MissingSongsView: View {
                     }
                 }
             }
-            .barRow()
+            .barRow(bottom: Theme.gap - Theme.rowPadding)
 
             if files.isEmpty {
                 EmptyState(icon: "songs", title: "No missing songs")

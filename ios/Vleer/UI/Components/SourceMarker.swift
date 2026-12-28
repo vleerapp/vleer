@@ -51,9 +51,8 @@ struct SourceBadgeView: View {
                 .lineLimit(1)
         }
         .padding(.horizontal, large ? 6 : 4)
-        .padding(.vertical, large ? 2 : 0)
-        .background(badge.tint.opacity(0.14))
         .frame(height: 20)
+        .background(badge.tint.opacity(0.14))
     }
 }
 

@@ -41,12 +41,12 @@ struct SongsView: View {
                 )
                 .padding(.horizontal, Theme.margin)
                 .padding(.top, Theme.gapSmall)
-                .padding(.bottom, 12)
+                .padding(.bottom, order.groups(rows).first?.letter == nil ? Theme.gap - Theme.rowPadding : Theme.gap)
                 .disabled(rows.isEmpty)
 
-                ForEach(Array(order.groups(rows).enumerated()), id: \.offset) { _, group in
+                ForEach(Array(order.groups(rows).enumerated()), id: \.offset) { section, group in
                     if let letter = group.letter {
-                        LetterHeader(letter: letter)
+                        LetterHeader(letter: letter, top: section == 0 ? 0 : Theme.margin + Theme.rowPadding)
                     }
                     ForEach(group.items, id: \.index) { entry in
                         SongRow(song: entry.item, queue: rows, index: entry.index, inList: false)

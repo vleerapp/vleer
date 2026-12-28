@@ -35,7 +35,7 @@ struct SetupView: View {
                         SettingsRow(icon: "local", title: "Add music folder", subtitle: folderSummary)
                     }
                     .buttonStyle(SettingsRowStyle())
-                    SettingsDivider()
+                    SettingsDivider(inset: SettingsDivider.iconInset)
                     Button {
                         addingServer = true
                     } label: {

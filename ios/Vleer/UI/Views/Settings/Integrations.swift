@@ -44,34 +44,35 @@ private struct ScrobblePointSection: View {
 
     var body: some View {
         SettingsSection(title: "Scrobbling") {
-            SettingsControlRow(title: "Scrobble point", detail: "How much of a song must play before it scrobbles") {
-                HStack(spacing: 4) {
-                    TextField("", text: $text)
-                        .keyboardType(.numbersAndPunctuation)
-                        .submitLabel(.done)
-                        .multilineTextAlignment(.trailing)
-                        .focused($focused)
-                        .onSubmit { focused = false }
-                        .frame(width: 44)
-                    Text("%")
+            VStack(spacing: Theme.gap) {
+                HStack(spacing: Theme.gap) {
+                    SettingsLabel(title: "Scrobble point", detail: "How much of a song must play before it scrobbles")
+                    HStack(spacing: 4) {
+                        TextField("", text: $text)
+                            .keyboardType(.numbersAndPunctuation)
+                            .submitLabel(.done)
+                            .multilineTextAlignment(.trailing)
+                            .focused($focused)
+                            .onSubmit { focused = false }
+                            .frame(width: 44)
+                        Text("%")
+                    }
+                    .font(Theme.body)
+                    .foregroundStyle(Theme.textSecondary)
+                    .padding(Theme.gapSmall)
+                    .background(Theme.element, in: Capsule())
+                    .contentShape(Capsule())
+                    .onTapGesture { focused = true }
                 }
-                .font(Theme.body)
-                .foregroundStyle(Theme.textSecondary)
-                .padding(.horizontal, 14)
-                .frame(height: 36)
-                .background(Color(.secondarySystemGroupedBackground), in: Capsule())
-                .contentShape(Capsule())
-                .onTapGesture { focused = true }
-            }
-            Slider(value: $threshold, in: 0.05...1) { editing in
-                if !editing {
-                    engine.core.setScrobbleThreshold(threshold: Float(threshold))
+                Slider(value: $threshold, in: 0.05...1) { editing in
+                    if !editing {
+                        engine.core.setScrobbleThreshold(threshold: Float(threshold))
+                    }
                 }
+                .tint(Theme.accent)
+                .accessibilityLabel("Scrobble point")
             }
-            .tint(Theme.accent)
-            .padding(.horizontal, Theme.gap)
-            .padding(.bottom, 12)
-            .accessibilityLabel("Scrobble point")
+            .padding(Theme.gap)
         }
         .onAppear { text = "\(percent)" }
         .onChange(of: threshold) { _, _ in
@@ -161,40 +162,40 @@ private struct ListenbrainzSection: View {
     @State private var checking = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Theme.gap) {
-            Text("ListenBrainz")
-                .font(Theme.subtextStrong)
-                .foregroundStyle(Theme.text)
-            if info.listenbrainzConnected {
-                SettingsGroup {
-                    SettingsControlRow(
-                        title: "Disconnect account",
-                        detail: info.listenbrainzUsername.map { "Connected as \($0)" } ?? "Connected"
-                    ) {
-                        SettingsTextButton(title: "Log out") {
-                            engine.core.listenbrainzLogout()
-                            reload()
+        VStack(alignment: .leading, spacing: Theme.gapSmall) {
+            SettingsHeader(title: "ListenBrainz")
+            VStack(alignment: .leading, spacing: Theme.gap) {
+                if info.listenbrainzConnected {
+                    SettingsGroup {
+                        SettingsControlRow(
+                            title: "Disconnect account",
+                            detail: info.listenbrainzUsername.map { "Connected as \($0)" } ?? "Connected"
+                        ) {
+                            SettingsTextButton(title: "Log out") {
+                                engine.core.listenbrainzLogout()
+                                reload()
+                            }
                         }
                     }
-                }
-            } else {
-                SettingsField(
-                    title: "Server",
-                    detail: "ListenBrainz, Koito or Maloja API URL",
-                    prompt: "https://api.listenbrainz.org",
-                    text: $url,
-                    keyboard: .URL
-                )
-                .onChange(of: url) { _, value in
-                    engine.core.setListenbrainzUrl(url: value)
-                }
-                SettingsField(title: "User token", prompt: "User token", text: $token, secure: true)
-                DesktopButton(title: checking ? "Checking token…" : "Connect", icon: "link", action: connect)
-                    .disabled(token.isEmpty || checking)
-                if let status {
-                    Text(status)
-                        .font(Theme.subtext)
-                        .foregroundStyle(Theme.destructive)
+                } else {
+                    SettingsField(
+                        title: "Server",
+                        detail: "ListenBrainz, Koito or Maloja API URL",
+                        prompt: "https://api.listenbrainz.org",
+                        text: $url,
+                        keyboard: .URL
+                    )
+                    .onChange(of: url) { _, value in
+                        engine.core.setListenbrainzUrl(url: value)
+                    }
+                    SettingsField(title: "User token", prompt: "User token", text: $token, secure: true)
+                    DesktopButton(title: checking ? "Checking token…" : "Connect", icon: "link", action: connect)
+                        .disabled(token.isEmpty || checking)
+                    if let status {
+                        Text(status)
+                            .font(Theme.subtext)
+                            .foregroundStyle(Theme.destructive)
+                    }
                 }
             }
         }

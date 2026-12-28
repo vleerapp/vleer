@@ -27,16 +27,13 @@ struct EqualizerView: View {
                             .labelsHidden()
                             .tint(Theme.accent)
                     }
-                    .padding(.horizontal, Theme.gap)
-                    .padding(.vertical, 12)
+                    .padding(Theme.gap)
                 }
 
-                if enabled {
-                    bands
+                bands
 
-                    DesktopButton(title: "Reset", icon: "eraser") {
-                        gains = Array(repeating: 0, count: gains.count)
-                    }
+                DesktopButton(title: "Reset", icon: "eraser") {
+                    gains = Array(repeating: 0, count: gains.count)
                 }
             }
             .padding(.horizontal, Theme.margin)

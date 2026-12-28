@@ -16,6 +16,7 @@ enum Theme {
 
     static let pageTitle = Font(mono("FeatureMono-Bold", 34, .largeTitle))
     static let sectionTitle = Font(mono("FeatureMono-Bold", 20, .title3))
+    static let sectionCredit = Font(mono("FeatureMono-Regular", 20, .title3))
     static let body = Font(mono("FeatureMono-Medium", 17, .body))
     static let subtextStrong = Font(mono("FeatureMono-Bold", 13, .caption1))
     static let subtextRegular = Font(mono("FeatureMono-Regular", 13, .caption1))
@@ -23,6 +24,7 @@ enum Theme {
     static let badge = Font(mono("FeatureMono-Medium", 12, .caption1))
 
     static let margin: CGFloat = 20
+    static let searchSpring = Animation.spring(duration: 0.4, bounce: 0.2)
     static let ease = Animation.timingCurve(0.22, 1, 0.36, 1, duration: 0.5)
     static let playerMargin: CGFloat = 32
     static let bottomClearance: CGFloat = 16
@@ -34,6 +36,7 @@ enum Theme {
     static let gapSmall: CGFloat = 8
     static let section: CGFloat = 32
     static let rowArt: CGFloat = 52
+    static let rowPadding: CGFloat = 4
     static let panelShape = RoundedRectangle(cornerRadius: 26, style: .continuous)
     static let icon: CGFloat = 24
 
@@ -83,15 +86,6 @@ enum Theme {
         for state in [UIControl.State.normal, .selected, .highlighted, .focused] {
             UITabBarItem.appearance().setTitleTextAttributes(tabLabel, for: state)
         }
-        let segment = mono("FeatureMono-Medium", 13, .caption1)
-        UISegmentedControl.appearance().setTitleTextAttributes(
-            [.font: segment, .foregroundColor: UIColor(textSecondary)],
-            for: .normal
-        )
-        UISegmentedControl.appearance().setTitleTextAttributes(
-            [.font: segment, .foregroundColor: primary],
-            for: .selected
-        )
         UISearchTextField.appearance().defaultTextAttributes = [
             .font: mono("FeatureMono-Medium", 17, .body),
             .foregroundColor: primary,

@@ -15,13 +15,15 @@ struct SettingsGroup<Content: View>: View {
 }
 
 struct SettingsDivider: View {
-    var inset = Theme.gap + Theme.icon + Theme.gap
+    static let iconInset = Theme.gap + Theme.icon + Theme.gap
+    var inset = Theme.gap
 
     var body: some View {
         Rectangle()
             .fill(Theme.elementHover)
             .frame(height: 1)
             .padding(.leading, inset)
+            .padding(.trailing, Theme.gap)
     }
 }
 
@@ -44,7 +46,7 @@ struct SettingsRow: View {
             if let icon {
                 DIcon(name: icon, color: color)
             }
-            VStack(alignment: .leading, spacing: badges == nil ? 2 : 4) {
+            VStack(alignment: .leading, spacing: 4) {
                 if let badges {
                     ZStack(alignment: .leading) {
                         Text(" ")
@@ -68,9 +70,7 @@ struct SettingsRow: View {
             Spacer(minLength: Theme.gapSmall)
             DIcon(name: "arrow-right", color: Theme.textMuted)
         }
-        .padding(.horizontal, Theme.gap)
-        .padding(.vertical, 12)
-        .frame(minHeight: 56)
+        .padding(Theme.gap)
         .contentShape(Rectangle())
     }
 }
@@ -90,9 +90,7 @@ struct SettingsValueRow: View {
                 .foregroundStyle(Theme.textSecondary)
                 .lineLimit(1)
         }
-        .padding(.horizontal, Theme.gap)
-        .padding(.vertical, 12)
-        .frame(minHeight: 48)
+        .padding(Theme.gap)
     }
 }
 
@@ -126,13 +124,59 @@ struct SettingsSection<Content: View>: View {
     @ViewBuilder let content: () -> Content
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Theme.gap) {
-            Text(title)
-                .font(Theme.subtextStrong)
-                .foregroundStyle(Theme.text)
-                .frame(maxWidth: .infinity, alignment: .leading)
+        VStack(alignment: .leading, spacing: Theme.gapSmall) {
+            SettingsHeader(title: title)
             SettingsGroup(content: content)
         }
+    }
+}
+
+struct SettingsHeader: View {
+    let title: String
+
+    var body: some View {
+        Text(title)
+            .font(Theme.subtextStrong)
+            .foregroundStyle(Theme.text)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+struct SettingsLabel: View {
+    let title: String
+    var detail: String?
+    var badges: SourceBadges?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if let badges {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: Theme.gapSmall) {
+                        name
+                        SourceBadgeRow(sources: badges)
+                    }
+                    VStack(alignment: .leading, spacing: 4) {
+                        name
+                        SourceBadgeRow(sources: badges)
+                    }
+                }
+            } else {
+                name
+            }
+            if let detail, !detail.isEmpty {
+                Text(detail)
+                    .font(Theme.subtext)
+                    .foregroundStyle(Theme.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var name: some View {
+        Text(title)
+            .font(Theme.body)
+            .foregroundStyle(Theme.text)
     }
 }
 
@@ -144,40 +188,10 @@ struct SettingsControlRow<Control: View>: View {
 
     var body: some View {
         HStack(spacing: Theme.gap) {
-            VStack(alignment: .leading, spacing: Theme.gapSmall) {
-                if let badges {
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: Theme.gapSmall) {
-                            name
-                            SourceBadgeRow(sources: badges)
-                        }
-                        VStack(alignment: .leading, spacing: 4) {
-                            name
-                            SourceBadgeRow(sources: badges)
-                        }
-                    }
-                } else {
-                    name
-                }
-                if let detail, !detail.isEmpty {
-                    Text(detail)
-                        .font(Theme.subtext)
-                        .foregroundStyle(Theme.textSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            SettingsLabel(title: title, detail: detail, badges: badges)
             control()
         }
-        .padding(.horizontal, Theme.gap)
-        .padding(.vertical, Theme.gap)
-        .frame(minHeight: 64)
-    }
-
-    private var name: some View {
-        Text(title)
-            .font(Theme.body)
-            .foregroundStyle(Theme.text)
+        .padding(Theme.gap)
     }
 }
 
@@ -288,14 +302,12 @@ struct SettingsField: View {
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
             }
-            .padding(.horizontal, 20)
-            .frame(minHeight: 52)
-            .background(Color(.secondarySystemGroupedBackground), in: Theme.panelShape)
+            .padding(Theme.gap)
+            .background(Theme.element, in: Theme.panelShape)
             if let detail {
                 Text(detail)
                     .font(Theme.subtext)
                     .foregroundStyle(Theme.textSecondary)
-                    .padding(.horizontal, 20)
             }
         }
     }

@@ -24,7 +24,7 @@ struct SettingsView: View {
 
                 SettingsGroup {
                     link(.general, icon: "library", title: "General")
-                    SettingsDivider()
+                    SettingsDivider(inset: SettingsDivider.iconInset)
                     link(.appearance, icon: "note", title: "Appearance")
                 }
             }
@@ -32,7 +32,7 @@ struct SettingsView: View {
             SettingsGroup {
                 if servers.contains(where: { $0.kind == .subsonic }) {
                     link(.playback, icon: "play", title: "Playback")
-                    SettingsDivider()
+                    SettingsDivider(inset: SettingsDivider.iconInset)
                 }
                 link(.equalizer, icon: "settings", title: "Equalizer", subtitle: "Parametric, 10 bands")
             }
@@ -48,7 +48,7 @@ struct SettingsView: View {
 
             SettingsGroup {
                 link(.privacy, icon: "check", title: "Privacy")
-                SettingsDivider()
+                SettingsDivider(inset: SettingsDivider.iconInset)
                 link(.integrations, icon: "link", title: "Integrations")
             }
 
@@ -87,8 +87,7 @@ struct StatusList: View {
                             }
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, Theme.gap)
-                        .padding(.vertical, 12)
+                        .padding(Theme.gap)
                     }
                 }
                 .padding(.bottom, Theme.gap)

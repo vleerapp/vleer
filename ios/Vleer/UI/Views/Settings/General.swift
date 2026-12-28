@@ -113,8 +113,7 @@ struct GeneralView: View {
                 }
             }
         }
-        .padding(.horizontal, Theme.gap)
-        .padding(.vertical, Theme.gap)
+        .padding(Theme.gap)
     }
 
     private func folderDetail(_ folder: ScanFolder) -> String? {

@@ -43,7 +43,6 @@ struct LibraryView: View {
                             RootBar(tab: .library) { AccountButton() }
                         }
                         .barRow
-                            .padding(.bottom, Theme.gapSmall)
                         StatusList()
                         ForEach(LibrarySection.allCases) { section in
                             NavigationLink(value: section) {

@@ -39,7 +39,7 @@ struct GenresView: View {
             .padding(.bottom, Theme.gap)
             ForEach(Array(order.groups(visible).enumerated()), id: \.offset) { section, group in
                 if let letter = group.letter {
-                    LetterHeader(letter: letter, top: section == 0 ? Theme.gapSmall : Theme.margin + 4)
+                    LetterHeader(letter: letter, top: section == 0 ? 0 : Theme.margin + Theme.rowPadding)
                 }
                 LazyVGrid(columns: Theme.gridColumns, spacing: Theme.gap) {
                     ForEach(group.items, id: \.index) { entry in
@@ -51,7 +51,7 @@ struct GenresView: View {
                     }
                 }
                 .padding(.horizontal, Theme.margin)
-                .padding(.top, Theme.gapSmall)
+                .padding(.top, group.letter == nil ? 0 : Theme.gapSmall)
             }
         }
         .screenBackground()

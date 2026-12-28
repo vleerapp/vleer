@@ -30,8 +30,8 @@ struct QualityPicker: View {
     @State private var quality: QualityInfo?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            SettingsControlRow(title: title, detail: detail) {}
+        VStack(alignment: .leading, spacing: Theme.gap) {
+            SettingsLabel(title: title, detail: detail)
             if let quality {
                 HStack(spacing: Theme.gapSmall) {
                     SettingsMenu(
@@ -51,10 +51,9 @@ struct QualityPicker: View {
                         }
                     }
                 }
-                .padding(.horizontal, Theme.gap)
-                .padding(.bottom, 12)
             }
         }
+        .padding(Theme.gap)
         .onAppear { quality = engine.core.quality(kind: kind) }
     }
 

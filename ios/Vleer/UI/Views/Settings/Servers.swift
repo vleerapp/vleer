@@ -21,7 +21,7 @@ struct ServersView: View {
                     }
                 }
                 ForEach(subsonic, id: \.id) { server in
-                    SettingsDivider(inset: Theme.gap)
+                    SettingsDivider()
                     link(server)
                 }
             }
@@ -41,7 +41,7 @@ struct ServersView: View {
                 }
                 ForEach(Array(accounts.enumerated()), id: \.element.id) { index, server in
                     if index > 0 {
-                        SettingsDivider(inset: Theme.gap)
+                        SettingsDivider()
                     }
                     link(server)
                 }
