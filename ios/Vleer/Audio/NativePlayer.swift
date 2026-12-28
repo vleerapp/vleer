@@ -43,6 +43,7 @@ final class NativePlayer {
     @ObservationIgnored private var loadGeneration = 0
     @ObservationIgnored private var gain: Float = 1
     @ObservationIgnored private var prefetched: Prepared?
+    @ObservationIgnored private var remoteTrack = false
     @ObservationIgnored private(set) var scrubbing = false
     private static let prefetchDelay: Duration = .seconds(6)
 
@@ -51,6 +52,7 @@ final class NativePlayer {
         let track: StreamTrack
         let info: AudioInfo
         let gain: Float
+        let remote: Bool
     }
 
     init(core: VleerCore) {
@@ -104,7 +106,11 @@ final class NativePlayer {
     }
 
     func play() {
-        guard current != nil else { return }
+        guard let current else { return }
+        if output.track == nil, !isLoading, failure != nil {
+            load(current, logging: position == 0, from: position)
+            return
+        }
         output.play()
         isPlaying = true
         log(.resume)
@@ -143,8 +149,13 @@ final class NativePlayer {
 
     func seek(to seconds: Double) {
         scrubbing = false
-        guard current != nil, let track = output.track else { return }
         let target = max(0, min(seconds, duration > 0 ? duration : seconds))
+        guard current != nil, let track = output.track else {
+            if failure != nil {
+                position = target
+            }
+            return
+        }
         position = target
         dsp.resetState()
         track.seek(to: target)
@@ -205,11 +216,11 @@ final class NativePlayer {
         nowPlaying.clear()
     }
 
-    private func load(_ song: SongInfo, logging: Bool) {
+    private func load(_ song: SongInfo, logging: Bool, from start: Double = 0) {
         loadGeneration += 1
         let generation = loadGeneration
         current = song
-        position = 0
+        position = start
         failure = nil
         audioInfo = nil
         scrubbing = false
@@ -221,7 +232,7 @@ final class NativePlayer {
 
         if let ready = prefetched, ready.song.id == song.id {
             prefetched = nil
-            activate(ready, generation: generation, logging: logging)
+            activate(ready, generation: generation, logging: logging, from: start)
             return
         }
         discardPrefetch()
@@ -240,7 +251,7 @@ final class NativePlayer {
             }
             switch result {
             case .success(let prepared):
-                activate(prepared, generation: generation, logging: logging)
+                activate(prepared, generation: generation, logging: logging, from: start)
             case .failure(let error):
                 if case VleerError.Failed(let message) = error {
                     fail(message)
@@ -254,11 +265,12 @@ final class NativePlayer {
     nonisolated private static func prepare(_ song: SongInfo, core: VleerCore) throws -> Prepared {
         let source = try core.playbackSource(songId: song.id)
         let stream = try core.openStream(songId: song.id)
-        return Prepared(song: song, track: StreamTrack(songId: song.id, stream: stream), info: stream.info(), gain: source.gain)
+        return Prepared(song: song, track: StreamTrack(songId: song.id, stream: stream), info: stream.info(), gain: source.gain, remote: source.isRemote)
     }
 
-    private func activate(_ prepared: Prepared, generation: Int, logging: Bool) {
+    private func activate(_ prepared: Prepared, generation: Int, logging: Bool, from start: Double) {
         gain = prepared.gain
+        remoteTrack = prepared.remote
         audioInfo = prepared.info
         dsp.setNormalization(prepared.gain, immediately: true)
         dsp.resetState()
@@ -266,15 +278,20 @@ final class NativePlayer {
         track.onFinish = { [weak self, weak track] in
             Task { @MainActor [weak self] in
                 guard let self, let track, self.output.track === track else { return }
-                self.songEnded()
+                self.trackEnded()
             }
+        }
+        if start > 0 {
+            track.seek(to: start)
         }
         output.load(track, playing: isPlaying)
         isLoading = false
         if logging {
             core.logEvent(kind: .play, songId: prepared.song.id, positionMs: 0)
+        } else if start > 0 {
+            log(.resume)
         }
-        nowPlaying.update(position: 0, isPlaying: isPlaying)
+        nowPlaying.update(position: start, isPlaying: isPlaying)
         schedulePrefetch(generation: generation)
     }
 
@@ -315,8 +332,10 @@ final class NativePlayer {
         failure = message
         isLoading = false
         isPlaying = false
-        output.pause()
+        discardPrefetch()
+        output.clear()
         report()
+        nowPlaying.update(position: position, isPlaying: false)
         onFailure?(message)
     }
 
@@ -338,6 +357,16 @@ final class NativePlayer {
                 self.report()
             }
         }
+    }
+
+    private func trackEnded() {
+        let reached = audioTime
+        if remoteTrack, duration > 0, reached < duration - 10 {
+            position = reached
+            fail("The stream was interrupted. Press play to continue.")
+            return
+        }
+        songEnded()
     }
 
     private func songEnded() {
