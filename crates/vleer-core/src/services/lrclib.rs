@@ -4,6 +4,8 @@ use anyhow::{Result, anyhow};
 use serde::Deserialize;
 use ureq::Agent;
 
+use crate::data::lyrics::has_words;
+
 const API_ROOT: &str = "https://lrclib.net/api";
 const USER_AGENT: &str = concat!(
     "vleer/",
@@ -14,6 +16,7 @@ const USER_AGENT: &str = concat!(
 const CLOSE_ENOUGH_SECS: u64 = 3;
 const WAY_OFF_SECS: u64 = 10;
 const SYNCED_SCORE: i64 = 200;
+const WORDS_SCORE: i64 = 300;
 const ALBUM_SCORE: i64 = 15;
 const LYRICSFILE_MAX_BYTES: usize = 1 << 20;
 
@@ -29,6 +32,7 @@ pub struct LrclibHit {
     pub synced: Option<String>,
     pub plain: Option<String>,
     pub instrumental: bool,
+    pub words: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -137,8 +141,9 @@ impl Track {
         non_empty(&self.synced_lyrics).is_some()
     }
 
-    fn into_hit(self) -> LrclibHit {
+    fn into_hit(self, query: &LrclibQuery) -> LrclibHit {
         LrclibHit {
+            words: timed_words(query, &self),
             synced: non_empty(&self.synced_lyrics).map(str::to_owned),
             plain: non_empty(&self.plain_lyrics).map(str::to_owned),
             instrumental: self.instrumental == Some(true),
@@ -178,14 +183,16 @@ impl LrclibClient {
         };
 
         let exact = self.get(query, artist)?.filter(Track::has_lyrics);
-        if exact.as_ref().is_some_and(Track::is_synced) {
-            return Ok(exact.into_iter().map(Track::into_hit).collect());
+        if exact.as_ref().is_some_and(|t| timed_words(query, t)) {
+            return Ok(exact.into_iter().map(|t| t.into_hit(query)).collect());
         }
 
-        let mut ranked = rank(
-            query,
-            self.search(&[("track_name", query.title), ("artist_name", artist)])?,
-        );
+        let found = match self.search(&[("track_name", query.title), ("artist_name", artist)]) {
+            Ok(found) => found,
+            Err(_) if exact.as_ref().is_some_and(Track::is_synced) => Vec::new(),
+            Err(e) => return Err(e),
+        };
+        let mut ranked = rank(query, found);
         if !ranked.iter().any(Track::is_synced) {
             let text = format!("{} {}", query.title, artist);
             if let Ok(extra) = self.search(&[("q", text.as_str())]) {
@@ -197,7 +204,7 @@ impl LrclibClient {
         let mut seen = std::collections::HashSet::new();
         ranked.retain(|track| track.id.is_none_or(|id| seen.insert(id)));
         ranked.sort_by_key(|track| std::cmp::Reverse(score(query, track)));
-        Ok(ranked.into_iter().map(Track::into_hit).collect())
+        Ok(ranked.into_iter().map(|t| t.into_hit(query)).collect())
     }
 
     fn get(&self, query: &LrclibQuery, artist: &str) -> Result<Option<Track>> {
@@ -261,6 +268,11 @@ fn drift(query: &LrclibQuery, track: &Track) -> Option<u64> {
     (query.duration > 0).then(|| (duration.round() as i64).abs_diff(query.duration as i64))
 }
 
+fn timed_words(query: &LrclibQuery, track: &Track) -> bool {
+    non_empty(&track.synced_lyrics).is_some_and(has_words)
+        && drift(query, track).is_none_or(|d| d <= CLOSE_ENOUGH_SECS)
+}
+
 fn matches(query: &LrclibQuery, track: &Track) -> bool {
     let title = track.track_name.as_deref().unwrap_or_default();
     let artist = track.artist_name.as_deref().unwrap_or_default();
@@ -273,6 +285,9 @@ fn score(query: &LrclibQuery, track: &Track) -> i64 {
     let mut score = 0;
     if track.is_synced() {
         score += SYNCED_SCORE;
+    }
+    if timed_words(query, track) {
+        score += WORDS_SCORE;
     }
     if let Some(d) = drift(query, track)
         && d <= CLOSE_ENOUGH_SECS
@@ -473,6 +488,24 @@ plain: |
             ],
         );
         assert!(picked[0].synced_lyrics.is_some());
+    }
+
+    #[test]
+    fn prefers_word_timing_unless_the_length_is_off() {
+        let artists = vec!["Spiritbox".to_string()];
+        let worded = |secs: f64| {
+            let mut t = track("Jaded", "Spiritbox", secs, false);
+            t.lyricsfile = Some(WORD_SYNCED.into());
+            t.adopt_lyricsfile();
+            t
+        };
+        let lined = || track("Jaded", "Spiritbox", 263.0, true);
+
+        let close = rank(&query(&artists), vec![lined(), worded(265.0)]);
+        assert!(timed_words(&query(&artists), &close[0]));
+
+        let off = rank(&query(&artists), vec![worded(270.0), lined()]);
+        assert_eq!(off[0].duration, Some(263.0));
     }
 
     #[test]

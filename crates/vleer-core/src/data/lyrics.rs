@@ -57,6 +57,10 @@ impl Lyrics {
     }
 }
 
+pub fn has_words(content: &str) -> bool {
+    parse_lrc(content).iter().any(|line| !line.words.is_empty())
+}
+
 pub fn is_gap(lines: &[Line], index: usize) -> bool {
     lines[index].text.is_empty()
         && lines
@@ -412,6 +416,16 @@ impl Found {
         }
     }
 
+    fn worded(hits: Vec<LrclibHit>) -> Option<Self> {
+        let hit = hits.into_iter().find(|hit| hit.words)?;
+        Some(Self {
+            source: "lrclib",
+            content: hit.synced?,
+            synced: true,
+            instrumental: false,
+        })
+    }
+
     fn online(hits: Vec<LrclibHit>) -> Option<Self> {
         let source = "lrclib";
         let synced = hits.iter().find_map(|hit| {
@@ -502,6 +516,24 @@ fn server_lyrics(db: &Database, song: &Song) -> Option<Found> {
     Some(Found::server(content, synced))
 }
 
+fn find_online(
+    db: &Database,
+    client: &LrclibClient,
+    song: &Song,
+) -> anyhow::Result<Vec<LrclibHit>> {
+    let album = song
+        .album_id
+        .as_ref()
+        .and_then(|id| db.get_album(id).ok().flatten())
+        .map(|a| a.title);
+    client.find(&LrclibQuery {
+        title: &song.title,
+        artists: &song.artists,
+        album: album.as_deref(),
+        duration: (song.duration.max(0) / 1000) as u32,
+    })
+}
+
 pub fn resolve(db: &Database, client: &LrclibClient, song: &Song) -> Option<Lyrics> {
     let apple = apple_song(db, &song.id);
     if let Ok(Some(stored)) = db.get_lyrics(&song.id, RETRY_DAYS)
@@ -525,7 +557,13 @@ pub fn resolve(db: &Database, client: &LrclibClient, song: &Song) -> Option<Lyri
     if let Some((server, id)) = &apple {
         match catalog::request(db, server, |catalog| catalog.lyrics(id)) {
             Ok(Some(found)) if found.synced => {
-                return store(db, song, Some(Found::apple(found)), false);
+                let worded = if has_words(&found.content) {
+                    None
+                } else {
+                    find_online(db, client, song).ok().and_then(Found::worded)
+                };
+                let chosen = worded.unwrap_or_else(|| Found::apple(found));
+                return store(db, song, Some(chosen), false);
             }
             Ok(found) => {
                 asked_apple = true;
@@ -543,19 +581,7 @@ pub fn resolve(db: &Database, client: &LrclibClient, song: &Song) -> Option<Lyri
         return store(db, song, from_server, asked_apple);
     }
 
-    let album = song
-        .album_id
-        .as_ref()
-        .and_then(|id| db.get_album(id).ok().flatten())
-        .map(|a| a.title);
-    let query = LrclibQuery {
-        title: &song.title,
-        artists: &song.artists,
-        album: album.as_deref(),
-        duration: (song.duration.max(0) / 1000) as u32,
-    };
-
-    let online = match client.find(&query) {
+    let online = match find_online(db, client, song) {
         Ok(hits) => Found::online(hits),
         Err(e) => {
             debug!("lrclib lookup failed: {e}");
