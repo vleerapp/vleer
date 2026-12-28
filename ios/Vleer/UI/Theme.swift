@@ -20,6 +20,7 @@ enum Theme {
     static let subtextStrong = Font(mono("FeatureMono-Bold", 13, .caption1))
     static let subtextRegular = Font(mono("FeatureMono-Regular", 13, .caption1))
     static let subtext = Font(mono("FeatureMono-Medium", 13, .caption1))
+    static let badge = Font(mono("FeatureMono-Medium", 12, .caption1))
 
     static let margin: CGFloat = 20
     static let ease = Animation.timingCurve(0.22, 1, 0.36, 1, duration: 0.5)
@@ -82,6 +83,15 @@ enum Theme {
         for state in [UIControl.State.normal, .selected, .highlighted, .focused] {
             UITabBarItem.appearance().setTitleTextAttributes(tabLabel, for: state)
         }
+        let segment = mono("FeatureMono-Medium", 13, .caption1)
+        UISegmentedControl.appearance().setTitleTextAttributes(
+            [.font: segment, .foregroundColor: UIColor(textSecondary)],
+            for: .normal
+        )
+        UISegmentedControl.appearance().setTitleTextAttributes(
+            [.font: segment, .foregroundColor: primary],
+            for: .selected
+        )
         UISearchTextField.appearance().defaultTextAttributes = [
             .font: mono("FeatureMono-Medium", 17, .body),
             .foregroundColor: primary,

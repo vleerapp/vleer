@@ -15,11 +15,13 @@ struct SettingsGroup<Content: View>: View {
 }
 
 struct SettingsDivider: View {
+    var inset = Theme.gap + Theme.icon + Theme.gap
+
     var body: some View {
         Rectangle()
             .fill(Theme.elementHover)
             .frame(height: 1)
-            .padding(.leading, Theme.gap + Theme.icon + Theme.gap)
+            .padding(.leading, inset)
     }
 }
 
@@ -31,23 +33,35 @@ struct SettingsRowStyle: ButtonStyle {
 }
 
 struct SettingsRow: View {
-    let icon: String
+    var icon: String?
     let title: String
     var subtitle: String?
     var color: Color = Theme.text
+    var badges: SourceBadges?
 
     var body: some View {
         HStack(spacing: Theme.gap) {
-            DIcon(name: icon, color: color)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(Theme.body)
-                    .foregroundStyle(color)
-                    .lineLimit(1)
+            if let icon {
+                DIcon(name: icon, color: color)
+            }
+            VStack(alignment: .leading, spacing: badges == nil ? 2 : 4) {
+                if let badges {
+                    ZStack(alignment: .leading) {
+                        Text(" ")
+                            .font(Theme.body)
+                            .hidden()
+                        SourceBadgeRow(sources: badges, large: true)
+                    }
+                } else {
+                    Text(title)
+                        .font(Theme.body)
+                        .foregroundStyle(color)
+                        .lineLimit(1)
+                }
                 if let subtitle, !subtitle.isEmpty {
                     Text(subtitle)
                         .font(Theme.subtext)
-                        .foregroundStyle(Theme.textSecondary)
+                        .foregroundStyle(badges == nil || color == Theme.text ? Theme.textSecondary : color)
                         .lineLimit(1)
                 }
             }
@@ -112,8 +126,11 @@ struct SettingsSection<Content: View>: View {
     @ViewBuilder let content: () -> Content
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Theme.gapSmall) {
-            SectionTitle(title: title)
+        VStack(alignment: .leading, spacing: Theme.gap) {
+            Text(title)
+                .font(Theme.subtextStrong)
+                .foregroundStyle(Theme.text)
+                .frame(maxWidth: .infinity, alignment: .leading)
             SettingsGroup(content: content)
         }
     }
@@ -122,14 +139,26 @@ struct SettingsSection<Content: View>: View {
 struct SettingsControlRow<Control: View>: View {
     let title: String
     var detail: String?
+    var badges: SourceBadges?
     @ViewBuilder let control: () -> Control
 
     var body: some View {
         HStack(spacing: Theme.gap) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(title)
-                    .font(Theme.body)
-                    .foregroundStyle(Theme.text)
+            VStack(alignment: .leading, spacing: Theme.gapSmall) {
+                if let badges {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: Theme.gapSmall) {
+                            name
+                            SourceBadgeRow(sources: badges)
+                        }
+                        VStack(alignment: .leading, spacing: 4) {
+                            name
+                            SourceBadgeRow(sources: badges)
+                        }
+                    }
+                } else {
+                    name
+                }
                 if let detail, !detail.isEmpty {
                     Text(detail)
                         .font(Theme.subtext)
@@ -141,8 +170,14 @@ struct SettingsControlRow<Control: View>: View {
             control()
         }
         .padding(.horizontal, Theme.gap)
-        .padding(.vertical, 12)
-        .frame(minHeight: 56)
+        .padding(.vertical, Theme.gap)
+        .frame(minHeight: 64)
+    }
+
+    private var name: some View {
+        Text(title)
+            .font(Theme.body)
+            .foregroundStyle(Theme.text)
     }
 }
 

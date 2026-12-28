@@ -104,7 +104,7 @@ struct MissingSongsView: View {
         .environment(\.defaultMinListRowHeight, 0)
         .screenBackground()
         .pageTitle("Missing songs")
-        .task(id: engine.libraryRefresh) {
+        .task(id: engine.libraryVersion) {
             await reload()
         }
     }

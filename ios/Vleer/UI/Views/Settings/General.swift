@@ -11,7 +11,7 @@ struct GeneralView: View {
     var body: some View {
         SettingsPage(title: "General") {
             SettingsSection(title: "Library") {
-                SettingsControlRow(title: "Add music folder", detail: "Vleer scans these folders for songs") {
+                SettingsControlRow(title: "Add music folder") {
                     SettingsTextButton(title: "Add folder") {
                         replacing = nil
                         picking = true
@@ -26,7 +26,7 @@ struct GeneralView: View {
             SettingsGroup {
                 SettingsControlRow(
                     title: "Force full scan",
-                    detail: "Reads every file in your folders again, even if it has not changed. Runs in the background"
+                    detail: "Rechecks every file in your music folders"
                 ) {
                     SettingsTextButton(title: "Scan") {
                         engine.core.forceRescan()
@@ -35,7 +35,7 @@ struct GeneralView: View {
                 SettingsDivider()
                 SettingsControlRow(
                     title: "Refetch metadata",
-                    detail: "Downloads song, album and artist info, genres and artwork from OpenMusicMetadata again for your whole library. Runs in the background and can take a while"
+                    detail: "Refreshes song, album and artist details and artwork"
                 ) {
                     SettingsTextButton(title: "Refetch") {
                         engine.core.refetchMetadata()
@@ -68,34 +68,53 @@ struct GeneralView: View {
     private func row(_ folder: ScanFolder) -> some View {
         let removable = folder.path != LocalFolders.documents
         let available = engine.folders.isAvailable(folder.path)
-        return SettingsControlRow(
-            title: LocalFolders.displayName(folder.path),
-            detail: available ? folderDetail(folder) : "This folder cannot be opened"
-        ) {
-            if folder.missing > 0 && available {
-                NavigationLink(value: SettingsRoute.missing(folder.path)) {
-                    SettingsIconLabel(icon: "warning", color: Theme.warning)
-                }
-                .buttonStyle(.glass)
-                .buttonBorderShape(.circle)
-                .accessibilityLabel("Missing songs")
+        return VStack(alignment: .leading, spacing: Theme.gapSmall) {
+            HStack(spacing: Theme.gap) {
+                SourceBadgeRow(sources: SourceBadges(badges: [localBadge()], label: localBadge().name))
+                Text(LocalFolders.displayName(folder.path))
+                    .font(Theme.body)
+                    .foregroundStyle(Theme.text)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
             }
-            if removable {
-                SettingsTextButton(title: "Replace") {
-                    replacing = folder.path
-                    picking = true
+            if !available {
+                Text("This folder cannot be opened")
+                    .font(Theme.subtext)
+                    .foregroundStyle(Theme.warning)
+            } else if let detail = folderDetail(folder) {
+                Text(detail)
+                    .font(Theme.subtext)
+                    .foregroundStyle(Theme.textSecondary)
+            }
+            HStack(spacing: Theme.gapSmall) {
+                Spacer(minLength: 0)
+                if folder.missing > 0 && available {
+                    NavigationLink(value: SettingsRoute.missing(folder.path)) {
+                        SettingsIconLabel(icon: "warning", color: Theme.warning)
+                    }
+                    .buttonStyle(.glass)
+                    .buttonBorderShape(.circle)
+                    .accessibilityLabel("Missing songs")
                 }
-                Button {
-                    engine.folders.remove(folder.path, core: engine.core)
-                    folders = engine.core.scanFolders()
-                } label: {
-                    SettingsIconLabel(icon: "x")
+                if removable {
+                    SettingsTextButton(title: "Replace") {
+                        replacing = folder.path
+                        picking = true
+                    }
+                    Button {
+                        engine.folders.remove(folder.path, core: engine.core)
+                        folders = engine.core.scanFolders()
+                    } label: {
+                        SettingsIconLabel(icon: "x")
+                    }
+                    .buttonStyle(.glass)
+                    .buttonBorderShape(.circle)
+                    .accessibilityLabel("Remove folder")
                 }
-                .buttonStyle(.glass)
-                .buttonBorderShape(.circle)
-                .accessibilityLabel("Remove folder")
             }
         }
+        .padding(.horizontal, Theme.gap)
+        .padding(.vertical, Theme.gap)
     }
 
     private func folderDetail(_ folder: ScanFolder) -> String? {

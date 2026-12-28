@@ -29,6 +29,10 @@ targets:
       - path: Vleer
     dependencies:
       - package: VleerKit
+    postBuildScripts:
+      - name: Embed Apple Music libraries
+        path: scripts/embed-fairplay.sh
+        basedOnDependencyAnalysis: false
     info:
       path: Vleer/Info.plist
       properties:

@@ -1,7 +1,7 @@
 import SwiftUI
 import VleerKit
 
-struct SongCollectionView<Header: View>: View {
+struct SongCollectionView<Header: View, Sections: View>: View {
     @Environment(Engine.self) private var engine
     let songs: [SongInfo]
     var sortable = true
@@ -11,7 +11,9 @@ struct SongCollectionView<Header: View>: View {
     var onRemoved: (() -> Void)?
     var keys: [SortKey] = [.dateAdded, .name, .artist, .album, .releaseDate]
     var sortStoreKey: String?
+    var tracks: [AlbumTrack]?
     @ViewBuilder let header: () -> Header
+    @ViewBuilder let sections: () -> Sections
 
     @State private var shown: [SongInfo] = []
     @State private var ranks: [String: Int] = [:]
@@ -27,7 +29,9 @@ struct SongCollectionView<Header: View>: View {
         onRemoved: (() -> Void)? = nil,
         keys: [SortKey] = [.dateAdded, .name, .artist, .album, .releaseDate],
         sortStoreKey: String? = nil,
-        @ViewBuilder header: @escaping () -> Header
+        tracks: [AlbumTrack]? = nil,
+        @ViewBuilder header: @escaping () -> Header,
+        @ViewBuilder sections: @escaping () -> Sections
     ) {
         self.songs = songs
         self.sortable = sortable
@@ -37,7 +41,9 @@ struct SongCollectionView<Header: View>: View {
         self.onRemoved = onRemoved
         self.keys = keys
         self.sortStoreKey = sortStoreKey
+        self.tracks = tracks
         self.header = header
+        self.sections = sections
         let fallback = keys.first.map { SortOrder(key: $0, ascending: $0.startsAscending) } ?? SortOrder()
         _order = State(initialValue: sortStoreKey.map { SortOrder.stored($0, fallback: fallback) } ?? fallback)
     }
@@ -60,19 +66,40 @@ struct SongCollectionView<Header: View>: View {
                 header()
                 if showsPlayBar {
                     PlayShuffleBar(
-                        onPlay: { engine.play(displayed, startingAt: 0) },
-                        onShuffle: { engine.shuffle(displayed) },
+                        onPlay: {
+                            if let tracks {
+                                engine.playTracks(tracks)
+                            } else {
+                                engine.play(displayed, startingAt: 0)
+                            }
+                        },
+                        onShuffle: {
+                            if let tracks {
+                                engine.playTracks(tracks, shuffled: true)
+                            } else {
+                                engine.shuffle(displayed)
+                            }
+                        },
                         downloadSongIds: songs.map(\.id)
                     )
-                    .disabled(songs.isEmpty)
-                } else {
-                    SectionTitle(title: "Songs")
+                    .disabled(songs.isEmpty && (tracks?.isEmpty ?? true))
                 }
             }
             .barRow(bottom: Theme.gap)
 
-            ForEach(Array(displayed.enumerated()), id: \.offset) { index, song in
-                SongRow(song: song, queue: displayed, index: index, playlistId: playlistId, topSeparator: true)
+            sections()
+
+            if !showsPlayBar {
+                SectionTitle(title: "Songs")
+                    .barRow(bottom: Theme.gap)
+            }
+
+            if let tracks {
+                TrackRows(tracks: tracks)
+            } else {
+                ForEach(Array(displayed.enumerated()), id: \.offset) { index, song in
+                    SongRow(song: song, queue: displayed, index: index, playlistId: playlistId, topSeparator: true)
+                }
             }
         }
         .listStyle(.plain)
@@ -96,5 +123,34 @@ struct SongCollectionView<Header: View>: View {
                 dates = await engine.songDates()
             }
         }
+    }
+}
+
+extension SongCollectionView where Sections == EmptyView {
+    init(
+        songs: [SongInfo],
+        sortable: Bool = true,
+        playlistId: String? = nil,
+        showsPlayBar: Bool = true,
+        more: MenuTarget? = nil,
+        onRemoved: (() -> Void)? = nil,
+        keys: [SortKey] = [.dateAdded, .name, .artist, .album, .releaseDate],
+        sortStoreKey: String? = nil,
+        tracks: [AlbumTrack]? = nil,
+        @ViewBuilder header: @escaping () -> Header
+    ) {
+        self.init(
+            songs: songs,
+            sortable: sortable,
+            playlistId: playlistId,
+            showsPlayBar: showsPlayBar,
+            more: more,
+            onRemoved: onRemoved,
+            keys: keys,
+            sortStoreKey: sortStoreKey,
+            tracks: tracks,
+            header: header,
+            sections: { EmptyView() }
+        )
     }
 }

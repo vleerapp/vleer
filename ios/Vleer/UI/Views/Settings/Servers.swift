@@ -4,54 +4,71 @@ import VleerKit
 struct ServersView: View {
     @Environment(Engine.self) private var engine
     @State private var showsAddServer = false
+    @State private var showsAddAccount = false
 
     var body: some View {
         let servers = engine.servers
-        SettingsPage(title: "OpenSubsonic") {
-            Text("Mixes songs and playlists from Subsonic and OpenSubsonic servers into your library")
-                .font(Theme.subtext)
-                .foregroundStyle(Theme.textSecondary)
-
-            SettingsGroup {
-                if servers.isEmpty {
-                    Text("No servers connected")
-                        .font(Theme.subtext)
-                        .foregroundStyle(Theme.textSecondary)
-                        .padding(Theme.gap)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+        let subsonic = servers.filter { $0.kind == .subsonic }
+        let accounts = servers.filter { $0.kind == .apple }
+        SettingsPage(title: "Sources") {
+            SettingsSection(title: "OpenSubsonic") {
+                SettingsControlRow(
+                    title: "Add server",
+                    detail: "Mixes songs and playlists from Subsonic and OpenSubsonic servers into your library"
+                ) {
+                    SettingsTextButton(title: "Add") {
+                        showsAddServer = true
+                    }
                 }
-                ForEach(Array(servers.enumerated()), id: \.element.id) { index, server in
-                    NavigationLink(value: server) {
-                        ServerRow(server: server, state: engine.serverStates[server.id])
-                    }
-                    .buttonStyle(SettingsRowStyle())
-                    if index < servers.count - 1 {
-                        SettingsDivider()
-                    }
+                ForEach(subsonic, id: \.id) { server in
+                    SettingsDivider(inset: Theme.gap)
+                    link(server)
                 }
             }
 
-            VStack(spacing: Theme.gapSmall) {
-                DesktopButton(title: "Add server", icon: "plus") {
-                    showsAddServer = true
-                }
-                if !servers.isEmpty {
-                    DesktopButton(title: "Sync All", icon: "download") {
-                        engine.core.syncAll()
+            SettingsSection(title: "Apple Music") {
+                if accounts.isEmpty {
+                    SettingsControlRow(
+                        title: "Not signed in",
+                        detail: engine.core.applePlayable()
+                            ? "Adds your Apple Music library, search and recommendations, and plays its songs"
+                            : "Adds your Apple Music library, search and recommendations. Songs cannot be played on this device"
+                    ) {
+                        SettingsTextButton(title: "Sign in") {
+                            showsAddAccount = true
+                        }
                     }
+                }
+                ForEach(Array(accounts.enumerated()), id: \.element.id) { index, server in
+                    if index > 0 {
+                        SettingsDivider(inset: Theme.gap)
+                    }
+                    link(server)
                 }
             }
 
-            SettingsGroup {
-                SettingsControlRow(title: "Downloads", detail: usageText) {
-                    SettingsTextButton(title: "Remove all") {
-                        engine.core.removeAllDownloads()
+            if !servers.isEmpty {
+                DesktopButton(title: "Sync All", icon: "download") {
+                    engine.core.syncAll()
+                }
+            }
+
+            if let usage = engine.downloadUsage, usage.count > 0 {
+                SettingsGroup {
+                    SettingsControlRow(title: "Downloads", detail: usageText(usage)) {
+                        SettingsTextButton(title: "Remove all") {
+                            engine.core.removeAllDownloads()
+                        }
                     }
                 }
             }
         }
         .sheet(isPresented: $showsAddServer) {
             ServerFormView(server: nil)
+                .environment(engine)
+        }
+        .sheet(isPresented: $showsAddAccount) {
+            AppleFormView(server: nil)
                 .environment(engine)
         }
         .task(id: engine.serversVersion) {
@@ -67,9 +84,14 @@ struct ServersView: View {
         }
     }
 
-    private var usageText: String {
-        guard let usage = engine.downloadUsage else { return "" }
-        guard usage.count > 0 else { return "Nothing downloaded yet" }
+    private func link(_ server: ServerInfo) -> some View {
+        NavigationLink(value: server) {
+            ServerRow(server: server, state: engine.serverStates[server.id])
+        }
+        .buttonStyle(SettingsRowStyle())
+    }
+
+    private func usageText(_ usage: DownloadUsage) -> String {
         let megabytes = String(format: "%.1f", Double(usage.bytes) / 1_048_576)
         return "\(usage.count) song\(usage.count == 1 ? "" : "s") · \(megabytes) MB"
     }
@@ -82,10 +104,11 @@ struct ServerRow: View {
     var body: some View {
         VStack(spacing: 0) {
             SettingsRow(
-                icon: state?.failed == true ? "warning" : "remote",
+                icon: state?.failed == true ? "warning" : nil,
                 title: server.name,
                 subtitle: state?.detail ?? server.url,
-                color: state?.failed == true ? Theme.warning : Theme.text
+                color: state?.failed == true ? Theme.warning : Theme.text,
+                badges: SourceBadges(badges: [server.badge], label: server.name)
             )
             if let ratio = state?.ratio {
                 RatioBar(ratio: Double(ratio))
@@ -100,6 +123,7 @@ struct ServerDetailView: View {
     @State private var removal: ServerOnlySongs?
     @State private var confirmsRemoval = false
     @State private var editing = false
+    @State private var scrobbling = false
 
     private var current: ServerInfo {
         engine.servers.first { $0.id == server.id } ?? server
@@ -107,12 +131,17 @@ struct ServerDetailView: View {
 
     var body: some View {
         let state = engine.serverStates[server.id]
+        let apple = current.kind == .apple
         SettingsPage(title: current.name) {
+            SourceBadgeRow(sources: SourceBadges(badges: [current.badge], label: current.name), large: true)
+
             SettingsGroup {
-                SettingsValueRow(title: "Address", value: current.url)
-                SettingsDivider()
-                SettingsValueRow(title: "User", value: current.username ?? "None")
-                SettingsDivider()
+                if !apple {
+                    SettingsValueRow(title: "Address", value: current.url)
+                    SettingsDivider()
+                    SettingsValueRow(title: "User", value: current.username ?? "None")
+                    SettingsDivider()
+                }
                 SettingsValueRow(title: "Songs", value: "\(current.songCount)")
                 SettingsDivider()
                 SettingsValueRow(title: "Last Synced", value: current.lastSynced ?? "Never")
@@ -131,37 +160,50 @@ struct ServerDetailView: View {
                 DesktopButton(title: "Sync", icon: "download") {
                     engine.core.syncServer(serverId: server.id)
                 }
-                DesktopButton(title: "Edit", icon: "properties") {
-                    editing = true
+                if !apple || state?.failed == true || engine.core.applePlayable() {
+                    DesktopButton(title: apple ? "Sign in again" : "Edit", icon: "properties") {
+                        editing = true
+                    }
                 }
             }
 
-            SettingsGroup {
-                SettingsToggleRow(
-                    title: "Server scrobbles",
-                    detail: "Turn on if this server already forwards your plays to Last.fm or ListenBrainz. Vleer then skips its own submissions for songs from this server",
-                    value: current.scrobbles
-                ) { value in
-                    try? engine.core.setServerScrobbles(serverId: server.id, scrobbles: value)
+            if !apple && (scrobbling || current.scrobbles) {
+                SettingsGroup {
+                    SettingsToggleRow(
+                        title: "Server scrobbles",
+                        detail: "Turn on if this server already sends your plays to Last.fm or ListenBrainz, so they are not counted twice",
+                        value: current.scrobbles
+                    ) { value in
+                        try? engine.core.setServerScrobbles(serverId: server.id, scrobbles: value)
+                    }
                 }
             }
 
-            DesktopButton(title: "Remove Server", icon: "trash", variant: .destructive) {
+            DesktopButton(title: removeLabel, icon: "trash", variant: .destructive) {
                 removal = try? engine.core.songsOnlyOnServer(serverId: server.id)
                 confirmsRemoval = true
             }
         }
-        .confirmationDialog("Remove \(current.name)?", isPresented: $confirmsRemoval, titleVisibility: .visible) {
-            Button("Remove Server", role: .destructive) {
+        .confirmationDialog(removeQuestion, isPresented: $confirmsRemoval, titleVisibility: .visible) {
+            Button(removeLabel, role: .destructive) {
                 engine.core.removeServer(serverId: server.id)
                 engine.pop()
             }
         } message: {
             Text(removalMessage)
         }
+        .onAppear {
+            let integrations = engine.core.integrations()
+            scrobbling = integrations.lastfmConnected || integrations.listenbrainzConnected
+        }
         .sheet(isPresented: $editing) {
-            ServerFormView(server: current)
-                .environment(engine)
+            if apple {
+                AppleFormView(server: current)
+                    .environment(engine)
+            } else {
+                ServerFormView(server: current)
+                    .environment(engine)
+            }
         }
         .task(id: engine.serversVersion) {
             while !Task.isCancelled {
@@ -171,10 +213,19 @@ struct ServerDetailView: View {
         }
     }
 
+    private var removeLabel: String {
+        current.kind == .apple ? "Sign Out" : "Remove Server"
+    }
+
+    private var removeQuestion: String {
+        current.kind == .apple ? "Sign out of Apple Music?" : "Remove \(current.name)?"
+    }
+
     private var removalMessage: String {
-        guard let removal else { return "Songs from this server leave your library." }
-        let base = "Removing it drops \(removal.songs) songs only found here"
+        guard let removal else { return "Songs only found here leave your library" }
+        let songs = "\(removal.songs) \(removal.songs == 1 ? "song" : "songs")"
+        let base = "\(songs) only found here will leave your library"
         guard removal.used > 0 else { return base }
-        return "\(base). \(removal.used) are favorites, pinned or in playlists"
+        return "\(base). \(removal.used) of them are favorites, pinned or in playlists"
     }
 }

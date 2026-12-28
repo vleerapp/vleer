@@ -164,10 +164,7 @@ struct PlayerView: View, Equatable {
             if let song {
                 ForEach(artists, id: \.self) { name in
                     Button {
-                        if let artist = engine.core.artistByName(name: name) {
-                            engine.push(artist)
-                            onClose()
-                        }
+                        engine.openArtist(name) { onClose() }
                     } label: {
                         MenuLabel("Go to \(name)", "artist")
                     }
@@ -197,7 +194,7 @@ struct PlayerView: View, Equatable {
         let song = engine.player.current
         return Menu {
             if let song {
-                MenuItems(target: .song(song), afterNavigate: { onClose() })
+                engine.menuItems(.song(song), afterNavigate: { onClose() })
             }
         } label: {
             DIcon(name: "dots", color: Theme.textSecondary)
@@ -324,36 +321,37 @@ struct PlayerProgress: View {
 }
 
 struct AudioInfoLine: View {
+    @Environment(Engine.self) private var engine
     let info: AudioInfo?
 
     var body: some View {
         HStack(spacing: 6) {
             if let info {
-                DIcon(name: icon(info.origin), color: Theme.textSecondary, size: 14)
-                Text(describe(info))
-                    .font(Theme.subtext)
-                    .foregroundStyle(Theme.textSecondary)
-                    .lineLimit(1)
+                let sources = engine.player.current.map { engine.badges(.song, $0.id) }
+                if let sources {
+                    SourceBadgeRow(sources: sources)
+                }
+                let details = describe(info, origin: sources?.badges.isEmpty ?? true)
+                if !details.isEmpty {
+                    Text(details)
+                        .font(Theme.subtext)
+                        .foregroundStyle(Theme.textSecondary)
+                        .lineLimit(1)
+                }
             }
         }
         .frame(maxWidth: .infinity, minHeight: 18)
         .accessibilityElement(children: .combine)
     }
 
-    private func icon(_ origin: AudioOrigin) -> String {
-        switch origin {
-        case .local: "local"
-        case .downloaded: "downloaded"
-        case .streaming: "remote"
-        }
-    }
-
-    private func describe(_ info: AudioInfo) -> String {
+    private func describe(_ info: AudioInfo, origin: Bool) -> String {
         var parts: [String] = []
-        switch info.origin {
-        case .local: parts.append("Local file")
-        case .downloaded: parts.append("Downloaded")
-        case .streaming: parts.append("Streaming")
+        if origin {
+            switch info.origin {
+            case .local: parts.append("Local file")
+            case .downloaded: parts.append("Downloaded")
+            case .streaming: parts.append("Streaming")
+            }
         }
         if let format = info.format, !format.isEmpty {
             parts.append(format.uppercased())

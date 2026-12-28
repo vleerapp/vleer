@@ -47,7 +47,7 @@ struct PlaylistsView: View {
                     LazyVGrid(columns: Theme.gridColumns, spacing: Theme.gap) {
                         ForEach(group.items, id: \.index) { entry in
                             NavigationLink(value: entry.item) {
-                                MediaCard(imageId: entry.item.imageId, title: entry.item.name, subtitle: "\(entry.item.songCount) songs")
+                                MediaCard(imageId: entry.item.imageId, title: entry.item.name, subtitle: "\(entry.item.songCount) songs", badges: engine.badges(.playlist, entry.item.id))
                             }
                             .buttonStyle(.plain)
                             .menu(.playlist(entry.item))
@@ -72,7 +72,14 @@ struct PlaylistsView: View {
             .routes()
             .sortedTask(playlists, order: order, ranks: ranks, into: $shown)
         }
-        .task(id: engine.libraryRefresh) {
+        .onAppear {
+            guard playlists.isEmpty, let list: ListSnapshot<PlaylistInfo> = engine.snapshot("playlists", order: order) else { return }
+            playlists = list.items
+            shown = list.shown
+            ranks = engine.cachedRanks ?? [:]
+            loaded = !playlists.isEmpty
+        }
+        .task(id: engine.libraryVersion) {
             let core = engine.core
             playlists = (try? await Task.detached { try core.playlists(query: "", offset: 0, limit: 20000) }.value) ?? []
             loaded = true

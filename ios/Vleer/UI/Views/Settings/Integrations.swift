@@ -8,9 +8,13 @@ struct IntegrationsView: View {
     var body: some View {
         SettingsPage(title: "Integrations") {
             if let info {
-                ScrobblePointSection(threshold: Double(info.scrobbleThreshold))
-                LastfmSection(info: info, reload: reload)
+                if info.lastfmConfigured {
+                    LastfmSection(info: info, reload: reload)
+                }
                 ListenbrainzSection(info: info, reload: reload)
+                if info.lastfmConnected || info.listenbrainzConnected {
+                    ScrobblePointSection(threshold: Double(info.scrobbleThreshold))
+                }
             }
         }
         .onAppear(perform: reload)
@@ -94,9 +98,7 @@ private struct LastfmSection: View {
 
     var body: some View {
         SettingsSection(title: "Last.fm") {
-            if !info.lastfmConfigured {
-                SettingsControlRow(title: "Last.fm unavailable", detail: "Last.fm is not configured for this build") {}
-            } else if info.lastfmConnected {
+            if info.lastfmConnected {
                 SettingsControlRow(
                     title: "Disconnect account",
                     detail: info.lastfmUsername.map { "Connected as \($0)" } ?? "Connected"
@@ -159,18 +161,10 @@ private struct ListenbrainzSection: View {
     @State private var checking = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Theme.gapSmall) {
-            SectionTitle(title: "ListenBrainz")
-            SettingsField(
-                title: "Server",
-                detail: "ListenBrainz, Koito or Maloja API URL",
-                prompt: "https://api.listenbrainz.org",
-                text: $url,
-                keyboard: .URL
-            )
-            .onChange(of: url) { _, value in
-                engine.core.setListenbrainzUrl(url: value)
-            }
+        VStack(alignment: .leading, spacing: Theme.gap) {
+            Text("ListenBrainz")
+                .font(Theme.subtextStrong)
+                .foregroundStyle(Theme.text)
             if info.listenbrainzConnected {
                 SettingsGroup {
                     SettingsControlRow(
@@ -184,6 +178,16 @@ private struct ListenbrainzSection: View {
                     }
                 }
             } else {
+                SettingsField(
+                    title: "Server",
+                    detail: "ListenBrainz, Koito or Maloja API URL",
+                    prompt: "https://api.listenbrainz.org",
+                    text: $url,
+                    keyboard: .URL
+                )
+                .onChange(of: url) { _, value in
+                    engine.core.setListenbrainzUrl(url: value)
+                }
                 SettingsField(title: "User token", prompt: "User token", text: $token, secure: true)
                 DesktopButton(title: checking ? "Checking token…" : "Connect", icon: "link", action: connect)
                     .disabled(token.isEmpty || checking)

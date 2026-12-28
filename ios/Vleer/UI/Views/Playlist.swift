@@ -32,9 +32,14 @@ struct PlaylistDetailView: View {
             keys: [.playlistOrder, .dateAdded, .name, .artist, .album, .releaseDate],
             sortStoreKey: "playlistSongs"
         ) {
-            DetailHeader(imageId: current.imageId, title: current.name, subtitle: playlistSubtitle)
+            DetailHeader(
+                imageId: current.imageId,
+                title: current.name,
+                subtitle: playlistSubtitle,
+                badges: engine.badges(.playlist, playlist.id)
+            )
         }
-        .task(id: engine.libraryRefresh) {
+        .task(id: engine.libraryVersion) {
             loaded = await engine.refreshPage("playlist:\(playlist.id)", PlaylistPage.load(playlist.id))
         }
     }

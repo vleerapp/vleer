@@ -5,6 +5,7 @@ struct LibrarySearchField: View {
     var prompt: String
     var reveal: CGFloat
     var focus: FocusState<Bool>.Binding?
+    var onSubmit: () -> Void = {}
     @FocusState private var focused: Bool
 
     @Namespace private var glass
@@ -24,6 +25,7 @@ struct LibrarySearchField: View {
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .submitLabel(.search)
+                        .onSubmit(onSubmit)
                         .focused(focusBinding)
                 }
                 .padding(.horizontal, Theme.gap)

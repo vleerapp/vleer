@@ -8,6 +8,7 @@ extension View {
             .navigationDestination(for: ArtistInfo.self) { ArtistDetailView(artist: $0) }
             .navigationDestination(for: PlaylistInfo.self) { PlaylistDetailView(playlist: $0) }
             .navigationDestination(for: GenreInfo.self) { GenreDetailView(genre: $0) }
+            .navigationDestination(for: CatalogItem.self) { CatalogPageView(item: $0) }
             .navigationDestination(for: LibrarySection.self) { $0.destination }
             .navigationDestination(for: ServerInfo.self) { ServerDetailView(server: $0) }
             .navigationDestination(for: SettingsRoute.self) { route in

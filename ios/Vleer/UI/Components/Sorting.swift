@@ -203,6 +203,12 @@ struct SortMenuButton: View {
     }
 }
 
+struct ListSnapshot<T: Sortable>: Sendable {
+    let items: [T]
+    var order: SortOrder
+    var shown: [T]
+}
+
 private struct SortToken: Hashable {
     let order: SortOrder
     let count: Int

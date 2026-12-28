@@ -25,7 +25,7 @@ struct GenreDetailView: View {
         SongCollectionView(songs: songs, more: .genre(genre), sortStoreKey: "genreSongs") {
             DetailHeader(imageId: genre.imageId, title: genre.name, subtitle: subtitle)
         }
-        .task(id: engine.libraryRefresh) {
+        .task(id: engine.libraryVersion) {
             fresh = await engine.refreshPage("genre:\(genre.id)", GenreDetailView.load(genre.id))
         }
     }

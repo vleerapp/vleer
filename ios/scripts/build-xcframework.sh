@@ -48,3 +48,8 @@ xcodebuild -create-xcframework \
 
 cp "$OUT/bindings/vleer_ffi.swift" "$KIT/Sources/VleerKit/vleer_ffi.swift"
 echo "built $KIT/Frameworks/VleerFFI.xcframework"
+
+for platform in ios ios-simulator; do
+  cargo run -q -p vleer-fairplay --features convert --bin vleer-fairplay-convert --release -- --platform "$platform" "$ROOT/ios/FairPlay/$platform"
+done
+echo "converted Apple's libraries into $ROOT/ios/FairPlay"

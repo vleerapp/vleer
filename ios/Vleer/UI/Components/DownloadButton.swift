@@ -42,6 +42,11 @@ struct DownloadButton: View {
         }
         .buttonStyle(.glass)
         .buttonBorderShape(.circle)
+        .onAppear {
+            if case .unavailable = state {
+                state = engine.core.downloadState(songIds: songIds)
+            }
+        }
         .task(id: token) {
             let core = engine.core
             let ids = songIds

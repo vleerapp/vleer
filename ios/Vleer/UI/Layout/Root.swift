@@ -22,6 +22,12 @@ struct RootView: View {
         }
         .playlistPrompt()
         .coverPicker()
+        .alert(
+            engine.core.unavailableMessage(),
+            isPresented: Binding(get: { engine.showsUnavailable }, set: { engine.showsUnavailable = $0 })
+        ) {
+            Button("OK", role: .cancel) {}
+        }
     }
 
     private func tabLabel(_ title: String, _ icon: String) -> some View {

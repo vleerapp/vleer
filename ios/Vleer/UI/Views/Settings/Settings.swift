@@ -30,8 +30,10 @@ struct SettingsView: View {
             }
 
             SettingsGroup {
-                link(.playback, icon: "play", title: "Playback")
-                SettingsDivider()
+                if servers.contains(where: { $0.kind == .subsonic }) {
+                    link(.playback, icon: "play", title: "Playback")
+                    SettingsDivider()
+                }
                 link(.equalizer, icon: "settings", title: "Equalizer", subtitle: "Parametric, 10 bands")
             }
 
@@ -39,7 +41,7 @@ struct SettingsView: View {
                 link(
                     .servers,
                     icon: "remote",
-                    title: "OpenSubsonic",
+                    title: "Sources",
                     subtitle: servers.isEmpty ? "None connected" : "\(servers.count) connected"
                 )
             }

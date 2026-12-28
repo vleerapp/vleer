@@ -9,6 +9,7 @@ struct NavigationRow: View {
     var subtitle: String?
     var circular = false
     var showsArrow = true
+    var badges: SourceBadges?
 
     var body: some View {
         HStack(spacing: Theme.gap) {
@@ -22,7 +23,9 @@ struct NavigationRow: View {
                     .font(Theme.body)
                     .foregroundStyle(Theme.text)
                     .lineLimit(1)
-                if let subtitle, !subtitle.isEmpty {
+                if let badges {
+                    BadgedLine(text: subtitle ?? "", sources: badges)
+                } else if let subtitle, !subtitle.isEmpty {
                     Text(subtitle)
                         .font(Theme.subtext)
                         .foregroundStyle(Theme.textSecondary)

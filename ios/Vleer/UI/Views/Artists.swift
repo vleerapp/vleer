@@ -45,7 +45,7 @@ struct ArtistsView: View {
                 }
                 ForEach(group.items, id: \.index) { entry in
                     NavigationLink(value: entry.item) {
-                        NavigationRow(imageId: entry.item.imageId, showsArt: true, title: entry.item.name, circular: true)
+                        NavigationRow(imageId: entry.item.imageId, showsArt: true, title: entry.item.name, circular: true, badges: engine.badges(.artist, entry.item.id))
                             .padding(.horizontal, Theme.margin)
                             .padding(.vertical, 4)
                     }
@@ -58,7 +58,14 @@ struct ArtistsView: View {
         .pageTitle("Artists")
         .sortMenu($order, keys: [.dateAdded, .name], storeKey: "artists")
         .sortedTask(artists, order: order, ranks: ranks, into: $shown)
-        .task(id: engine.libraryRefresh) {
+        .onAppear {
+            guard artists.isEmpty, let list: ListSnapshot<ArtistInfo> = engine.snapshot("artists", order: order) else { return }
+            artists = list.items
+            shown = list.shown
+            ranks = engine.cachedRanks ?? [:]
+            loaded = !artists.isEmpty
+        }
+        .task(id: engine.libraryVersion) {
             let core = engine.core
             artists = (try? await Task.detached { try core.artists(query: "", offset: 0, limit: 20000) }.value) ?? []
             loaded = true

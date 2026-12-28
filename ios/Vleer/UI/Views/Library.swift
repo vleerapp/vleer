@@ -67,10 +67,11 @@ struct LibraryView: View {
 
                     if !recent.isEmpty {
                         VStack(alignment: .leading, spacing: Theme.gap) {
-                            SectionTitle(title: "Recently Added")
+                            let shared = engine.sharedApple(recent.map { entryBadges($0) })
+                            SectionTitle(title: "Recently Added", badges: shared)
                             LazyVGrid(columns: Theme.gridColumns, spacing: Theme.gap) {
                                 ForEach(recent, id: \.id) { entry in
-                                    entryCard(entry)
+                                    entryCard(entry, badged: shared == nil)
                                 }
                             }
                         }
@@ -85,19 +86,31 @@ struct LibraryView: View {
             .appMenu()
             .routes()
         }
-        .task(id: engine.libraryRefresh) {
+        .onAppear {
+            guard recent.isEmpty else { return }
+            recent = Self.cards((try? engine.core.libraryRecent(limit: 200)) ?? [])
+        }
+        .task(id: engine.libraryVersion) {
             let core = engine.core
             let entries = (try? await Task.detached { try core.libraryRecent(limit: 200) }.value) ?? []
-            recent = entries.filter { $0.kind == "Album" }.prefix(60).map { $0 }
+            recent = Self.cards(entries)
             let added = (try? await Task.detached { try core.recentlyAdded(limit: 1) }.value) ?? []
             empty = recent.isEmpty && added.isEmpty
         }
     }
 
-    private func entryCard(_ entry: LibraryEntryInfo) -> some View {
+    private static func cards(_ entries: [LibraryEntryInfo]) -> [LibraryEntryInfo] {
+        Array(entries.filter { $0.kind == "Album" }.prefix(60))
+    }
+
+    private func entryBadges(_ entry: LibraryEntryInfo) -> SourceBadges {
+        engine.badges(.album, entry.id)
+    }
+
+    private func entryCard(_ entry: LibraryEntryInfo, badged: Bool) -> some View {
         let album = AlbumInfo(id: entry.id, title: entry.title, artist: entry.subtitle, imageId: entry.imageId, year: nil)
         return NavigationLink(value: album) {
-            MediaCard(imageId: entry.imageId, title: entry.title, subtitle: entry.subtitle)
+            MediaCard(imageId: entry.imageId, title: entry.title, subtitle: entry.subtitle, badges: badged ? entryBadges(entry) : nil)
         }
         .buttonStyle(.plain)
         .menu(.album(album))

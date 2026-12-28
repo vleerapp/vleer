@@ -8,6 +8,7 @@ struct DetailHeader: View {
     var artistNames: [String] = []
     var subtitle: String?
     var circular = false
+    var badges: SourceBadges?
 
     var body: some View {
         VStack(spacing: 16) {
@@ -26,11 +27,11 @@ struct DetailHeader: View {
                     }
                 }
                 if let subtitle, !subtitle.isEmpty {
-                    Text(subtitle)
-                        .font(Theme.subtext)
-                        .foregroundStyle(Theme.textSecondary)
-                        .multilineTextAlignment(.center)
+                    subtitleText(subtitle)
                         .balanced()
+                }
+                if let badges {
+                    SourceBadgeRow(sources: badges, large: true)
                 }
             }
         }
@@ -39,6 +40,13 @@ struct DetailHeader: View {
 }
 
 extension DetailHeader {
+    func subtitleText(_ value: String) -> some View {
+        Text(value)
+            .font(Theme.subtext)
+            .foregroundStyle(Theme.textSecondary)
+            .multilineTextAlignment(.center)
+    }
+
     func artistText(_ value: String) -> some View {
         Text(value)
             .font(Theme.sectionTitle)
@@ -79,8 +87,6 @@ struct ArtistLink<Label: View>: View {
     }
 
     private func open(_ name: String) {
-        if let artist = engine.core.artistByName(name: name) {
-            engine.push(artist)
-        }
+        engine.openArtist(name)
     }
 }

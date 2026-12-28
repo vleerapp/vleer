@@ -58,7 +58,14 @@ struct GenresView: View {
         .pageTitle("Genres")
         .sortMenu($order, keys: [.dateAdded, .name], storeKey: "genres")
         .sortedTask(genres, order: order, ranks: ranks, into: $shown)
-        .task(id: engine.libraryRefresh) {
+        .onAppear {
+            guard genres.isEmpty, let list: ListSnapshot<GenreInfo> = engine.snapshot("genres", order: order) else { return }
+            genres = list.items
+            shown = list.shown
+            ranks = engine.cachedRanks ?? [:]
+            loaded = !genres.isEmpty
+        }
+        .task(id: engine.libraryVersion) {
             let core = engine.core
             genres = (try? await Task.detached { try core.genres(query: "") }.value) ?? []
             loaded = true

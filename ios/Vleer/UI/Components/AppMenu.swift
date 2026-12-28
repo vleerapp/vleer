@@ -86,7 +86,7 @@ struct AccountButton: View {
             ServerFormView(server: nil)
                 .environment(engine)
         }
-        .task(id: engine.libraryRefresh) {
+        .task(id: engine.libraryVersion) {
             await engine.refreshServers()
         }
         .task {
@@ -120,21 +120,20 @@ struct AccountButton: View {
             }
         } label: {
             Text(LocalFolders.displayName(folder.path))
-            if let detail {
-                Text(detail)
-            }
-            Image(uiImage: MenuLabel.image(available ? "local" : "warning", color: available ? Theme.text : Theme.warning))
+            Text(detail ?? localBadge().name)
+            Image(uiImage: MenuLabel.image(available ? localBadge().icon : "warning", color: available ? localBadge().tint : Theme.warning))
         }
     }
 
     private func serverMenu(_ server: ServerInfo) -> some View {
         let state = engine.serverStates[server.id]
         let failed = state?.failed == true
+        let icon = server.kind == .apple ? "apple" : "remote"
         return Menu {
             Button {
                 engine.push(server)
             } label: {
-                MenuLabel("Show Server", "remote")
+                MenuLabel("Show Server", icon)
             }
             Button {
                 engine.core.syncServer(serverId: server.id)
@@ -144,7 +143,7 @@ struct AccountButton: View {
         } label: {
             Text(server.name)
             Text(state?.detail ?? server.url)
-            Image(uiImage: MenuLabel.image(failed ? "warning" : "remote", color: failed ? Theme.warning : Theme.text))
+            Image(uiImage: MenuLabel.image(failed ? "warning" : icon, color: failed ? Theme.warning : server.badge.tint))
         }
     }
 }

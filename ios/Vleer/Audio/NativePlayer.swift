@@ -35,6 +35,7 @@ final class NativePlayer {
     }
 
     @ObservationIgnored let dsp = AudioDSP()
+    @ObservationIgnored var onFailure: ((String) -> Void)?
     @ObservationIgnored private let core: VleerCore
     @ObservationIgnored private let output: StreamEngine
     @ObservationIgnored private let nowPlaying = NowPlayingCenter()
@@ -316,6 +317,7 @@ final class NativePlayer {
         isPlaying = false
         output.pause()
         report()
+        onFailure?(message)
     }
 
     private func endCurrent() {

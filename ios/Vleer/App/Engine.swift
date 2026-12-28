@@ -18,10 +18,10 @@ final class Engine {
     let volume = SystemVolume()
     let folders = LocalFolders()
     private(set) var libraryVersion = 0
-    private(set) var homeVersion = 0
     private(set) var coversVersion = 0
-    var libraryRefresh: Int { libraryVersion + coversVersion }
+    private(set) var homeVersion = 0
     private(set) var serversVersion = 0
+    private(set) var suggestVersion = 0
     private(set) var queueVersion = 0
     private(set) var downloadsVersion = 0
     private(set) var pendingDownloads: Set<String> = []
@@ -30,6 +30,12 @@ final class Engine {
     private(set) var servers: [ServerInfo] = []
     private(set) var serverStates: [String: ServerState] = [:]
     private(set) var downloadUsage: DownloadUsage?
+    private(set) var catalogSource: CatalogSource?
+    private(set) var shelves: [CatalogShelf] = []
+    var showsUnavailable = false
+    @ObservationIgnored private var shelvedSource: String?
+    @ObservationIgnored private var catalogCache: [String: any Sendable] = [:]
+    @ObservationIgnored private var catalogRequests: [String: Task<any Sendable, Error>] = [:]
     @ObservationIgnored private var refreshingServers = false
     @ObservationIgnored private var downloadTracker: Task<Void, Never>?
     private(set) var appearance: AppearanceInfo
@@ -60,9 +66,13 @@ final class Engine {
     @ObservationIgnored private var rankCache: (version: Int, ranks: [String: Int])?
     @ObservationIgnored private var dateCache: (version: Int, dates: [String: String])?
     @ObservationIgnored private var pages: [String: Any] = [:]
+    @ObservationIgnored private var lists: [String: Any] = [:]
+    @ObservationIgnored private var listWarmer: Task<Void, Never>?
+    @ObservationIgnored var menuCache = MenuCache()
 
     init() throws {
         AudioSession.activate()
+        setApplePrompter(prompter: ApplePrompts.shared)
         let directories = AppDirectories.standard()
         let core = try VleerCore(
             dataDir: directories.data.path,
@@ -74,6 +84,10 @@ final class Engine {
         self.appearance = core.appearance()
         self.player = NativePlayer(core: core)
         relay.engine = self
+        player.onFailure = { [weak self] message in
+            guard let self, self.core.isUnavailable(error: message) else { return }
+            self.unavailable()
+        }
         refreshModes()
         AudioSession.observeInterruptions(player: player)
         Self.excludeFromBackup(directories.data.appendingPathComponent("downloads", isDirectory: true))
@@ -89,8 +103,214 @@ final class Engine {
         AutoTest.runIfRequested(engine: self)
         Task {
             await refreshServers()
+            await refreshCatalogSource()
             await refreshDownloadUsage()
         }
+    }
+
+    func refreshCatalogSource() async {
+        let core = core
+        let source = await Task.detached { (try? core.catalogSource()) ?? nil }.value
+        guard source != catalogSource else { return }
+        if source?.id != catalogSource?.id {
+            catalogCache = [:]
+            shelves = []
+            shelvedSource = nil
+        }
+        catalogSource = source
+    }
+
+    func loadShelves() async {
+        guard let source = catalogSource?.id, shelvedSource != source else { return }
+        let core = core
+        guard let loaded = try? await Task.detached(operation: { try core.catalogShelves() }).value,
+              source == catalogSource?.id
+        else { return }
+        shelves = loaded
+        shelvedSource = source
+    }
+
+    private func catalogFetch<T: Sendable>(
+        _ key: String,
+        _ fetch: @escaping @Sendable (VleerCore) throws -> T
+    ) async throws -> T {
+        if let hit = catalogCache[key], let value = hit as? T {
+            return value
+        }
+        let source = catalogSource?.id
+        let requestKey = "\(source ?? ""):\(key)"
+        let core = core
+        let request: Task<any Sendable, Error>
+        if let active = catalogRequests[requestKey] {
+            request = active
+        } else {
+            let started = Task<any Sendable, Error> {
+                try await Task.detached { try fetch(core) }.value
+            }
+            catalogRequests[requestKey] = started
+            request = started
+        }
+        do {
+            let result = try await request.value
+            guard let value = result as? T else {
+                throw CocoaError(.coderInvalidValue)
+            }
+            if source == catalogSource?.id {
+                catalogCache[key] = value
+            }
+            catalogRequests[requestKey] = nil
+            return value
+        } catch {
+            catalogRequests[requestKey] = nil
+            Diagnostics.write("could not load from the catalog: \(error.localizedDescription)")
+            throw error
+        }
+    }
+
+    func catalogTracks(_ item: CatalogItem) async throws -> [CatalogItem] {
+        try await catalogFetch("tracks:\(item.kind):\(item.id)") {
+            try $0.catalogTracks(kind: item.kind, id: item.id)
+        }
+    }
+
+    func catalogArtist(_ item: CatalogItem) async throws -> CatalogArtistPage {
+        try await catalogFetch("artist:\(item.id)") { try $0.catalogArtist(artistId: item.id) }
+    }
+
+    func catalogResults(_ term: String) async throws -> [CatalogItem] {
+        try await catalogFetch("search:\(term)") { try $0.catalogSearch(query: term) }
+    }
+
+    func libraryArtistPage(_ artistId: String) async -> CatalogArtistPage? {
+        (try? await catalogFetch("library-artist:\(artistId)") {
+            try $0.catalogLibraryArtist(artistId: artistId)
+        }) ?? nil
+    }
+
+    func libraryAlbumPage(_ albumId: String) async -> CatalogAlbumPage? {
+        (try? await catalogFetch("library-album:\(albumId)") {
+            try $0.catalogLibraryAlbum(albumId: albumId)
+        }) ?? nil
+    }
+
+    func artistReleases(_ artistId: String, page: CatalogArtistPage?) async -> ArtistReleases? {
+        let core = core
+        return await Task.detached { () -> ArtistReleases? in
+            do {
+                return try core.artistReleases(artistId: artistId, page: page)
+            } catch {
+                Diagnostics.write("could not add the missing releases: \(error.localizedDescription)")
+                return try? core.artistReleases(artistId: artistId, page: nil)
+            }
+        }.value
+    }
+
+    func filledAlbum(_ albumId: String, page: CatalogAlbumPage) async -> [AlbumTrack]? {
+        let core = core
+        return await Task.detached { () -> [AlbumTrack]? in
+            do {
+                return try core.catalogFillAlbum(albumId: albumId, tracks: page.tracks)
+            } catch {
+                Diagnostics.write("could not fill the album: \(error.localizedDescription)")
+                return nil
+            }
+        }.value
+    }
+
+    func matched(_ items: [CatalogItem]) async -> [AlbumTrack] {
+        let core = core
+        return await Task.detached { () -> [AlbumTrack] in
+            let rows: [CatalogRow]
+            do {
+                rows = try core.catalogRows(found: items)
+            } catch {
+                Diagnostics.write("could not compare with the library: \(error.localizedDescription)")
+                rows = items.map { CatalogRow(item: $0, song: nil) }
+            }
+            return rows.map { row in
+                if let song = row.song {
+                    return AlbumTrack.owned(song: song, onApple: true)
+                }
+                return AlbumTrack.missing(item: row.item)
+            }
+        }.value
+    }
+
+    func catalogOwned(_ item: CatalogItem) -> LibraryPage? {
+        guard item.kind == .album || item.kind == .artist else { return nil }
+        return (try? core.catalogOwned(item: item)) ?? nil
+    }
+
+    func openCatalog(_ item: CatalogItem) {
+        if item.kind == .song || item.isStation {
+            playCatalog(item)
+        } else {
+            Task {
+                if item.kind == .artist {
+                    _ = try? await catalogArtist(item)
+                } else {
+                    _ = try? await catalogTracks(item)
+                }
+            }
+            push(item)
+        }
+    }
+
+    func openAlbum(of song: CatalogItem, then: (() -> Void)? = nil) {
+        let core = core
+        Task {
+            do {
+                guard let album = try await Task.detached(operation: { try core.catalogSongAlbum(item: song) }).value
+                else { return }
+                openCatalog(album)
+                then?()
+            } catch {
+                Diagnostics.write("could not look up the album: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    func suggest(_ songId: String, _ wanted: Suggest?) {
+        let core = core
+        Task {
+            await Task.detached { core.suggest(songId: songId, wanted: wanted) }.value
+            suggestVersion += 1
+        }
+    }
+
+    func openArtist(_ name: String, then: (() -> Void)? = nil) {
+        if let artist = core.artistByName(name: name) {
+            push(artist)
+            then?()
+            return
+        }
+        let core = core
+        Task {
+            do {
+                guard let item = try await Task.detached(operation: { try core.catalogArtistNamed(name: name) }).value
+                else { return }
+                push(item)
+                then?()
+            } catch {
+                Diagnostics.write("could not look up the artist: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    func playCatalog(_ item: CatalogItem) {
+        let core = core
+        Task {
+            let songs = (try? await Task.detached { try core.catalogPlayable(item: item) }.value) ?? []
+            if songs.isEmpty {
+                unavailable()
+            } else {
+                play(songs, startingAt: 0)
+            }
+        }
+    }
+
+    func unavailable() {
+        showsUnavailable = true
     }
 
     func finishSetup() {
@@ -213,7 +433,9 @@ final class Engine {
             warm()
         case .homeChanged: homeVersion += 1
         case .coversChanged: coversVersion += 1
-        case .serversChanged: serversVersion += 1
+        case .serversChanged:
+            serversVersion += 1
+            Task { await refreshCatalogSource() }
         case .queueChanged:
             queueVersion += 1
             refreshModes()
@@ -231,6 +453,30 @@ final class Engine {
 
     func shuffle(_ songs: [SongInfo]) {
         player.start(core.queueSetShuffled(songIds: songs.map(\.id)))
+    }
+
+    func playTracks(_ tracks: [AlbumTrack], startingAt index: Int = 0, shuffled: Bool = false) {
+        let core = core
+        Task {
+            let missing = tracks.compactMap(\.missingItem)
+            let streamed: [SongInfo?] = missing.isEmpty
+                ? []
+                : await Task.detached { (try? core.catalogSongs(items: missing)) ?? [] }.value
+            var next = streamed.makeIterator()
+            let songs: [SongInfo?] = tracks.map { track in
+                if let song = track.ownedSong { return song }
+                return next.next() ?? nil
+            }
+            let playable = songs.compactMap { $0 }
+            let chosen: SongInfo? = songs.indices.contains(index) ? songs[index] : nil
+            if playable.isEmpty || (!shuffled && chosen == nil) {
+                unavailable()
+            } else if shuffled {
+                shuffle(playable)
+            } else {
+                play(playable, startingAt: songs.prefix(index).filter { $0 != nil }.count)
+            }
+        }
     }
 
     func page<T>(_ key: String, _ load: (VleerCore) -> T) -> T {
@@ -265,10 +511,47 @@ final class Engine {
     }
 
     func warm() {
-        Task {
-            _ = await addedRanks()
-            _ = await songDates()
+        listWarmer?.cancel()
+        listWarmer = Task {
+            let ranks = await addedRanks()
+            let dates = await songDates()
+            if !lists.isEmpty {
+                try? await Task.sleep(for: .seconds(1))
+            }
+            if Task.isCancelled { return }
+            await warmList("albums", ranks: ranks) { try $0.albums(query: "", offset: 0, limit: 20000) }
+            await warmList("artists", ranks: ranks) { try $0.artists(query: "", offset: 0, limit: 20000) }
+            await warmList("genres", ranks: ranks) { try $0.genres(query: "") }
+            await warmList("playlists", ranks: ranks) { try $0.playlists(query: "", offset: 0, limit: 20000) }
+            await warmList("songs", ranks: ranks, dates: dates) {
+                try $0.songs(query: nil, order: .default, ascending: true, offset: 0, limit: 20000)
+            }
         }
+    }
+
+    private func warmList<T: Sortable>(
+        _ key: String,
+        ranks: [String: Int],
+        dates: [String: String] = [:],
+        _ load: @escaping @Sendable (VleerCore) throws -> [T]
+    ) async {
+        let core = core
+        let order = SortOrder.stored(key)
+        let list = await Task.detached(priority: .utility) { () -> ListSnapshot<T> in
+            let items = (try? load(core)) ?? []
+            return ListSnapshot(items: items, order: order, shown: order.sortedNow(items, ranks: ranks, dates: dates))
+        }.value
+        lists[key] = list
+    }
+
+    func snapshot<T: Sortable>(_ key: String, order: SortOrder) -> ListSnapshot<T>? {
+        guard var list = lists[key] as? ListSnapshot<T>, let ranks = cachedRanks else { return nil }
+        if list.order != order {
+            list.order = order
+            list.shown = order.sortedNow(list.items, ranks: ranks, dates: cachedDates ?? [:])
+            lists[key] = list
+        }
+        return list
     }
 
     func addedRanks() async -> [String: Int] {
