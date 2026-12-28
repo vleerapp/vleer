@@ -111,6 +111,7 @@ pub fn open(db: &Database, remote_id: &str) -> Result<RemoteReader> {
         }),
         cv: Condvar::new(),
         hook: Mutex::new(None),
+        broken: Arc::default(),
     });
     shared.write_at(0, &init, 0)?;
 

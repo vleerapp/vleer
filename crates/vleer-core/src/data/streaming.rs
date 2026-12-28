@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use tracing::{debug, warn};
@@ -127,6 +128,7 @@ pub(crate) struct Shared {
     pub(crate) state: Mutex<State>,
     pub(crate) cv: Condvar,
     pub(crate) hook: Mutex<Option<CompleteHook>>,
+    pub(crate) broken: Arc<AtomicBool>,
 }
 
 impl Shared {
@@ -149,6 +151,7 @@ impl Shared {
 
     pub(crate) fn fail(&self, message: String) {
         self.state.lock().failed = Some(message);
+        self.broken.store(true, Ordering::SeqCst);
         self.cv.notify_all();
     }
 
@@ -218,6 +221,10 @@ impl RemoteReader {
         self.shared.state.lock().failed.is_some()
     }
 
+    pub fn broken(&self) -> Arc<AtomicBool> {
+        self.shared.broken.clone()
+    }
+
     pub fn handle(&self) -> RemoteHandle {
         RemoteHandle {
             shared: self.shared.clone(),
@@ -263,6 +270,7 @@ impl Prefetcher {
         }
         let start = first as u64 * BLOCK;
         let end = ((last as u64 + 1) * BLOCK).min(shared.len) - 1;
+        #[cfg_attr(not(apple_playback), allow(clippy::infallible_destructuring_match))]
         let source = match origin {
             Origin::Http(source) => source,
             #[cfg(apple_playback)]
@@ -580,6 +588,7 @@ fn start_http(source: HttpSource) -> Result<RemoteReader> {
         }),
         cv: Condvar::new(),
         hook: Mutex::new(None),
+        broken: Arc::default(),
     });
     let target = (BLOCK * FIRST_CHUNK_BLOCKS).min(total);
     let mut pos = 0u64;

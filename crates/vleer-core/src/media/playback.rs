@@ -89,12 +89,14 @@ struct PreparedPlayback {
     silence: Option<Silence>,
     signal: Signal,
     audio: AudioInfo,
+    broken: Arc<AtomicBool>,
 }
 
 struct Decoded {
     source: ReadAhead,
     path: String,
     signal: Signal,
+    broken: Arc<AtomicBool>,
 }
 
 struct Ready {
@@ -112,6 +114,7 @@ struct Queued {
     norm: Arc<Normalization>,
     handoff: Arc<HandoffState>,
     played: f32,
+    broken: Arc<AtomicBool>,
 }
 
 enum Upcoming {
@@ -209,6 +212,9 @@ struct State {
     recover_attempt: Option<Instant>,
     recovering: bool,
     resume: Option<(f32, bool)>,
+    broken: Arc<AtomicBool>,
+    interrupted: Option<f32>,
+    start_at: Option<f32>,
 }
 
 struct Shared {
@@ -696,6 +702,7 @@ impl State {
     }
 
     fn decode(input: PlaybackInput) -> Result<Decoded> {
+        let mut broken = Arc::default();
         let (decoder, bit_depth, path, buffering) = match input {
             PlaybackInput::File(path) => (
                 crate::data::metadata::open_decoder(&path)
@@ -706,6 +713,7 @@ impl State {
             ),
             PlaybackInput::Remote(reader, label) => {
                 let header = reader.fork();
+                broken = reader.broken();
                 (
                     crate::data::metadata::open_remote_decoder(reader)
                         .context("Failed to decode the streamed audio")?,
@@ -724,6 +732,7 @@ impl State {
             source,
             path,
             signal,
+            broken,
         })
     }
 
@@ -760,6 +769,7 @@ impl State {
             source,
             path,
             signal,
+            broken,
         } = decoded;
         let silence = Some(source.silence());
         let sample_rate = source.sample_rate();
@@ -821,6 +831,7 @@ impl State {
             silence,
             signal,
             audio: AudioInfo::default(),
+            broken,
         })
     }
 
@@ -875,6 +886,8 @@ impl State {
         let token = self.load_token;
         self.loading = true;
         self.audio = None;
+        let start_at = self.start_at.take();
+        self.interrupted = None;
         let ready = match self.upcoming.take() {
             Some(Upcoming::Ready(ready)) if ready.song.id == song_id => Some(ready),
             _ => None,
@@ -971,6 +984,7 @@ impl State {
                                 sync.await;
                                 let mut playback = sh.state.lock();
                                 if playback.load_token == token {
+                                    playback.start_at = start_at;
                                     playback.load_song(&sh, retry_song, false);
                                 }
                                 return;
@@ -979,6 +993,7 @@ impl State {
                         let mut playback = sh.state.lock();
                         if playback.load_token == token {
                             playback.loading = false;
+                            playback.hold(&sh, start_at.unwrap_or(0.0));
                             match apple {
                                 Some(_) if crate::prompt::dialogs_shown() != dialogs => {
                                     clear_failure()
@@ -1018,12 +1033,21 @@ impl State {
                         playback.current_file = Some(prepared.current_file);
                         playback.current_lufs = prepared.lufs;
                         playback.audio = Some(prepared.audio);
+                        playback.broken = prepared.broken;
                         playback.paused = true;
                         playback.loading = false;
-                        debug!("Calling play()");
-                        playback.play(&sh);
+                        let event = match start_at.filter(|position| *position > 0.0) {
+                            Some(position) => {
+                                playback.resume_at(position, true, &sh);
+                                EventType::Resume
+                            }
+                            None => {
+                                playback.play(&sh);
+                                EventType::Play
+                            }
+                        };
                         debug!("Song applied to playback");
-                        playback.log_event(&sh, EventType::Play, Some(song.id.clone()));
+                        playback.log_event(&sh, event, Some(song.id.clone()));
                         playback.adopt_download(&sh);
                         true
                     }
@@ -1076,6 +1100,9 @@ impl State {
             recover_attempt: None,
             recovering: false,
             resume: None,
+            broken: Arc::default(),
+            interrupted: None,
+            start_at: None,
         })
     }
 
@@ -1168,6 +1195,7 @@ impl State {
                         if let Some(lost) = prepared.device_lost {
                             playback.device_lost = lost;
                         }
+                        playback.broken = prepared.broken;
                         playback.recover_attempt = None;
                         let (position, was_playing) =
                             playback.resume.take().unwrap_or((0.0, false));
@@ -1289,6 +1317,7 @@ impl State {
                 playback.current_file = Some(prepared.current_file);
                 audio.signal = Some(prepared.signal);
                 playback.audio = Some(audio);
+                playback.broken = prepared.broken;
                 playback.resume_at(position, was_playing, &sh);
                 debug!("Switched to the downloaded file at {:.1}s", position);
             })
@@ -1335,7 +1364,23 @@ impl State {
         }
     }
 
+    fn hold(&mut self, sh: &Arc<Shared>, position: f32) {
+        self.retire_sink(sh);
+        self.current_file = None;
+        self.paused = true;
+        self.interrupted = Some(position);
+        sh.report_state(PlaybackState::Paused);
+        sh.notify(BackgroundUiEvent::QueueChanged);
+    }
+
     fn play(&mut self, sh: &Arc<Shared>) {
+        if let Some(position) = self.interrupted {
+            if !self.loading {
+                self.start_at = Some(position);
+                self.play_queue(sh);
+            }
+            return;
+        }
         if self.paused
             && let Some(sink) = &self.sink
         {
@@ -1387,6 +1432,7 @@ impl State {
 
         self.load_token = self.load_token.wrapping_add(1);
         self.loading = false;
+        self.interrupted = None;
 
         self.retire_sink(sh);
         self.current_file = None;
@@ -1432,6 +1478,10 @@ impl State {
     }
 
     fn seek_raw(&mut self, position: f32, resume: bool) -> Result<bool> {
+        if self.interrupted.is_some() {
+            self.interrupted = Some(position.max(0.0));
+            return Ok(false);
+        }
         if self.loading || self.device_lost() {
             return Ok(false);
         }
@@ -1572,7 +1622,9 @@ impl State {
                 .map_or(Duration::ZERO, Silence::elapsed);
             sink.get_pos().saturating_sub(buffering).as_secs_f32()
         } else {
-            self.resume.map_or(0.0, |(position, _)| position)
+            self.interrupted
+                .or(self.resume.map(|(position, _)| position))
+                .unwrap_or(0.0)
         }
     }
 
@@ -1750,6 +1802,7 @@ impl State {
             norm,
             handoff,
             played,
+            broken: decoded.broken,
         }))
     }
 
@@ -1774,6 +1827,7 @@ impl State {
         self.audio = Some(queued.audio);
         self.silence = Some(queued.silence);
         self.norm = Some(queued.norm);
+        self.broken = queued.broken;
         sh.queue
             .set_current_song_cache(song.id.clone(), song.clone());
         self.refresh_normalization(sh);
@@ -1795,6 +1849,7 @@ impl State {
         if let Some(song_id) = pick(&sh.queue) {
             self.load_song_by_id(sh, song_id);
         } else {
+            self.interrupted = None;
             self.retire_sink(sh);
             self.paused = true;
             sh.report_state(PlaybackState::Paused);
@@ -1807,6 +1862,12 @@ impl State {
     }
 
     fn advance_auto(&mut self, sh: &Arc<Shared>) {
+        if self.broken.load(Ordering::SeqCst) {
+            let position = self.get_position();
+            self.hold(sh, position);
+            report_failure("the stream was interrupted");
+            return;
+        }
         self.step(sh, Queue::next);
     }
 
