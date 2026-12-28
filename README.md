@@ -193,4 +193,4 @@ Optional. Every release is signed with [minisign](https://jedisct1.github.io/min
 minisign -Vm <file> -P RWRh5nLZjKooTcjP0/fbHq6xIgU9c+QhLjaVPg6gqWv1MuNRV1RWgu28
 ```
 
-The public key is also available at [vleer.app/minisign.pub](https://vleer.app/minisign.pub). The Linux install script runs this check for you when minisign is installed.
+The public key is also available at [vleer.app/minisign.pub](https://vleer.app/minisign.pub). The Linux install script runs this check for you and needs minisign installed. It stops if the signature cannot be checked, unless you pass `--skip-signature-check`.

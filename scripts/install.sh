@@ -7,6 +7,7 @@ PUBLIC_KEY="RWRh5nLZjKooTcjP0/fbHq6xIgU9c+QhLjaVPg6gqWv1MuNRV1RWgu28"
 CHANNEL="stable"
 PREFIX="${HOME}/.local"
 VERSION=""
+SKIP_SIGNATURE=0
 
 die() {
   echo "error: $*" >&2
@@ -32,6 +33,7 @@ Options:
   --version <version>         Install a specific version instead of the latest
   --prefix <dir>              Install prefix (default: ~/.local)
   --system                    Shorthand for --prefix /usr/local
+  --skip-signature-check      Install even if the signature cannot be checked (unsafe)
   -h, --help                  Show this help
 USAGE
 }
@@ -55,6 +57,10 @@ while [ $# -gt 0 ]; do
       ;;
     --system)
       PREFIX="/usr/local"
+      shift
+      ;;
+    --skip-signature-check)
+      SKIP_SIGNATURE=1
       shift
       ;;
     -h | --help)
@@ -82,6 +88,16 @@ esac
 
 command -v curl >/dev/null 2>&1 || die "curl is required"
 command -v tar >/dev/null 2>&1 || die "tar is required"
+
+unverified() {
+  [ "$SKIP_SIGNATURE" -eq 1 ] ||
+    die "$1 - refusing to install (use --skip-signature-check to install without verification)"
+  warn "$1, installing without verification"
+}
+
+if ! command -v minisign >/dev/null 2>&1; then
+  unverified "minisign is not installed, so the download cannot be verified; install the minisign package"
+fi
 
 fetch() {
   curl -fsSL "$1"
@@ -127,10 +143,8 @@ if command -v minisign >/dev/null 2>&1; then
     minisign -Vqm "$TMP/vleer.tar.gz" -x "$TMP/vleer.tar.gz.minisig" -P "$PUBLIC_KEY" >/dev/null 2>&1 ||
       die "signature verification failed - refusing to install"
   else
-    warn "no signature published for this build, skipping verification"
+    unverified "could not download the signature for this build"
   fi
-else
-  warn "minisign not found, skipping signature verification"
 fi
 
 info "extracting"
