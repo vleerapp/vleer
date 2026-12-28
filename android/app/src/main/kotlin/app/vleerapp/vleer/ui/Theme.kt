@@ -44,6 +44,7 @@ object Vleer {
 
     val margin = 20.dp
     val gap = 16.dp
+    val rowPadding = 4.dp
     val gapSmall = 8.dp
     val section = 32.dp
     val rowArt = 52.dp

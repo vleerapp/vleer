@@ -647,7 +647,6 @@ private fun EqualizerPage() {
                 commit(Bands(it, bands.frequencies, bands.gains, bands.qValues))
             }
         }
-        if (!bands.enabled) return@Page
         Column(
             Modifier.fillMaxWidth().clip(Vleer.panel).background(Vleer.element).padding(Vleer.gap),
             verticalArrangement = Arrangement.spacedBy(Vleer.gapSmall),
@@ -1256,7 +1255,7 @@ fun Missing(folder: String) {
         ) {
             item {
                 Column(
-                    Modifier.padding(horizontal = Vleer.margin).padding(bottom = Vleer.gapSmall),
+                    Modifier.padding(horizontal = Vleer.margin).padding(bottom = Vleer.gap - Vleer.rowPadding),
                     verticalArrangement = Arrangement.spacedBy(Vleer.gapSmall),
                 ) {
                     PageTitle("Missing songs")

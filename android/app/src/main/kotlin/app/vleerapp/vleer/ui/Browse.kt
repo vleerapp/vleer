@@ -2,6 +2,7 @@ package app.vleerapp.vleer.ui
 
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.Velocity
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
@@ -460,14 +461,22 @@ private fun <T : Any> SortedScreen(
         ) {
             full {
                 Column {
-                    PageTitle(title, Modifier.padding(horizontal = inset).padding(bottom = Vleer.gapSmall))
+                    val shownSearch = if (pinned) 1f else reveal
+                    PageTitle(
+                        title,
+                        Modifier.padding(horizontal = inset)
+                            .padding(bottom = if (grid) Vleer.gapSmall * shownSearch.coerceAtLeast(0f) else Vleer.gapSmall),
+                    )
                     if (reveal > 0f || pinned) {
-                        val fraction = if (pinned) 1f else reveal
+                        val fraction = shownSearch
                         SearchField(
                             search,
                             prompt,
                             { search = it },
-                            Modifier.padding(horizontal = inset).padding(vertical = Vleer.gapSmall * fraction),
+                            Modifier.padding(horizontal = inset).padding(
+                                top = Vleer.gapSmall * fraction,
+                                bottom = if (grid) 0.dp else Vleer.gapSmall * fraction,
+                            ),
                             reveal = fraction,
                         ) { focused = it }
                     }
@@ -475,7 +484,15 @@ private fun <T : Any> SortedScreen(
             }
             if (bare) full { EmptyBlock { empty?.invoke() } }
             if (bar != null && !bare) {
-                full { bar(visible, Modifier.padding(horizontal = inset).padding(top = Vleer.gapSmall, bottom = if (grid) 0.dp else 12.dp)) }
+                val below = when {
+                    grid -> 0.dp
+                    grouped.firstOrNull()?.letter != null -> Vleer.gap
+                    else -> Vleer.gap - Vleer.rowPadding
+                }
+                full {
+                    val above = if (grid) 0.dp else Vleer.gapSmall
+                    bar(visible, Modifier.padding(horizontal = inset).padding(top = above, bottom = below))
+                }
             }
             grouped.forEachIndexed { section, group ->
                 group.letter?.let { name ->
@@ -483,7 +500,13 @@ private fun <T : Any> SortedScreen(
                         Text(
                             name,
                             Modifier.fillMaxWidth().padding(horizontal = inset)
-                                .padding(top = if (section == 0 && bar == null) Vleer.gapSmall else 24.dp)
+                                .padding(
+                                    top = when {
+                                        section > 0 -> 24.dp
+                                        !grid && bar == null -> Vleer.gapSmall
+                                        else -> 0.dp
+                                    },
+                                )
                                 .padding(bottom = Vleer.gapSmall).separator().padding(bottom = Vleer.gapSmall),
                             color = Vleer.text,
                             style = Type.sectionTitle,
@@ -1049,7 +1072,7 @@ private fun DetailHeader(
                             if (artists.size == 1) open(artists.first()) else choosing = true
                         },
                         color = Vleer.text,
-                        style = heading,
+                        style = heading.copy(fontWeight = FontWeight.Normal),
                         textAlign = TextAlign.Center,
                     )
                     DropdownMenu(choosing, { choosing = false }, Modifier.flush(), containerColor = Vleer.element) {
@@ -1112,7 +1135,7 @@ private fun SongCollection(
         LazyColumn(Modifier.fillMaxSize(), state, contentPadding = padding) {
             item {
                 Column(
-                    Modifier.padding(bottom = Vleer.gap),
+                    Modifier.padding(bottom = if (!playBar && sections != null) 0.dp else Vleer.gap),
                     verticalArrangement = Arrangement.spacedBy(Vleer.gap),
                 ) {
                     header()
@@ -1344,18 +1367,23 @@ fun Artist(id: String, name: String) {
     }
     SongCollection(name, songs, Target.Artist(artist, ownPage = true), sort, playBar = false, sections = sections) {
         Column(
-            verticalArrangement = Arrangement.spacedBy(Vleer.section),
+            verticalArrangement = Arrangement.spacedBy(Vleer.gap),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            DetailHeader(
-                apple?.artwork ?: artist.imageId,
-                name,
-                "${count(songs.size, "song")} · ${count(albums.size, "album")}",
-                circular = true,
-                badges = Store.watch { Store.badges(ItemKind.ARTIST, id, apple != null) },
-            )
-            VButton("Play", R.drawable.ic_play, Modifier.width(160.dp), Variant.ACCENT, songs.isNotEmpty()) {
-                Engine.player.play(songs, 0)
+            Column(
+                verticalArrangement = Arrangement.spacedBy(Vleer.section),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                DetailHeader(
+                    apple?.artwork ?: artist.imageId,
+                    name,
+                    "${count(songs.size, "song")} · ${count(albums.size, "album")}",
+                    circular = true,
+                    badges = Store.watch { Store.badges(ItemKind.ARTIST, id, apple != null) },
+                )
+                VButton("Play", R.drawable.ic_play, Modifier.width(160.dp), Variant.ACCENT, songs.isNotEmpty()) {
+                    Engine.player.play(songs, 0)
+                }
             }
             if (albums.isNotEmpty() && source == null) {
                 val own = albums.map { album -> Store.watch { Store.badges(ItemKind.ALBUM, album.id) } }
@@ -1465,22 +1493,9 @@ private fun CatalogSongs(item: CatalogItem, items: List<CatalogItem>, status: St
                         item.artwork,
                         item.title,
                         subtitle,
+                        credits.map { it.name },
                         badges = Store.watch { Store.catalogBadges() },
                     )
-                    if (credits.isNotEmpty()) {
-                        Column {
-                            credits.forEach { credit ->
-                                NavigationRow(
-                                    credit.name,
-                                    Modifier.padding(horizontal = Vleer.margin, vertical = 4.dp),
-                                    imageId = credit.artwork,
-                                    showsArt = true,
-                                    circular = true,
-                                    onClick = { Engine.openArtist(credit.name) { navigation.open(*it) } },
-                                )
-                            }
-                        }
-                    }
                     Row(
                         Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(Vleer.gap, Alignment.CenterHorizontally),
