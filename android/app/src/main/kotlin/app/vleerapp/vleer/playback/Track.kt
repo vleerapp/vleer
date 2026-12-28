@@ -9,7 +9,6 @@ import uniffi.vleer_ffi.AudioStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.concurrent.thread
-import kotlin.math.pow
 
 val Attributes: AudioAttributes = AudioAttributes.Builder()
     .setUsage(AudioAttributes.USAGE_MEDIA)
@@ -17,9 +16,6 @@ val Attributes: AudioAttributes = AudioAttributes.Builder()
     .build()
 
 private const val CHUNK_FRAMES = 2048
-
-fun gain(lufs: Float?): Float =
-    if (lufs == null) 1f else 10f.pow((-14f - lufs).coerceIn(-12f, 0f) / 20f)
 
 class Track(
     private val stream: AudioStream,

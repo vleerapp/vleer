@@ -388,7 +388,7 @@ enum AutoTest {
                     if let title = environment["VLEER_AUTOTEST_TITLE"], !song.title.contains(title) {
                         return false
                     }
-                    return format == nil || source.info.format?.lowercased() == format
+                    return format == nil || (try? core.openStream(songId: song.id))?.info().format?.lowercased() == format
                 }
             }.value
             let flags = environment.filter { $0.key.hasPrefix("VLEER_") }.map { "\($0.key)=\($0.value)" }.sorted()

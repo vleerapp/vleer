@@ -8,12 +8,12 @@ use parking_lot::{Condvar, Mutex};
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use tracing::{debug, warn};
 
-const BLOCK: u64 = 64 * 1024;
+pub(crate) const BLOCK: u64 = 64 * 1024;
 const FIRST_CHUNK_BLOCKS: u64 = 4;
 const CHUNK_BLOCKS: u64 = 32;
 const JUMP_BLOCKS: u64 = 1;
@@ -26,6 +26,39 @@ const LOSSLESS: [&str; 7] = ["flac", "alac", "wav", "aiff", "ape", "wavpack", "m
 pub struct StreamQuality {
     pub format: String,
     pub bitrate: u32,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AudioInfo {
+    pub format: Option<String>,
+    pub bitrate: Option<i32>,
+    pub transcoded: bool,
+    pub signal: Option<Signal>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Signal {
+    pub sample_rate: u32,
+    pub bit_depth: Option<u8>,
+}
+
+impl AudioInfo {
+    pub fn quality(&self) -> Option<String> {
+        let lossless = self
+            .format
+            .as_deref()
+            .is_some_and(|format| LOSSLESS.contains(&format));
+        if let Some(signal) = self.signal.filter(|_| lossless) {
+            let rate = format!("{} kHz", f64::from(signal.sample_rate) / 1000.0);
+            return Some(match signal.bit_depth {
+                Some(bits) => format!("{bits}-bit / {rate}"),
+                None => rate,
+            });
+        }
+        self.bitrate
+            .filter(|bitrate| *bitrate > 0)
+            .map(|bitrate| format!("{bitrate} kbps"))
+    }
 }
 
 struct State {
@@ -591,6 +624,54 @@ pub fn stream_plan(db: &Database, song_id: &Cuid, setting: &QualitySetting) -> O
     )
 }
 
+pub fn audio_info(
+    db: &Database,
+    song_id: &Cuid,
+    setting: &QualitySetting,
+    local: Option<&Path>,
+    downloaded: Option<&Path>,
+) -> AudioInfo {
+    if let Some(path) = local {
+        let (format, bitrate) = db
+            .local_audio_format(&path.to_string_lossy())
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        return AudioInfo {
+            format,
+            bitrate,
+            transcoded: false,
+            signal: None,
+        };
+    }
+    if let Some(path) = downloaded {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let (source, bitrate) = db
+            .downloaded_audio_format(&name)
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        let stored = path
+            .extension()
+            .map(|extension| extension.to_string_lossy().into_owned())
+            .filter(|extension| !matches!(extension.as_str(), "m4a" | "ogg" | "audio"));
+        return AudioInfo {
+            format: stored.or(source),
+            bitrate,
+            transcoded: false,
+            signal: None,
+        };
+    }
+    stream_plan(db, song_id, setting)
+        .map(|plan| AudioInfo {
+            format: plan.format,
+            bitrate: plan.bitrate,
+            transcoded: plan.transcoded,
+            signal: None,
+        })
+        .unwrap_or_default()
+}
+
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct ClientKey {
     server_id: Cuid,
@@ -761,6 +842,33 @@ mod tests {
     use super::*;
     fn client(url: &str) -> Client {
         Client::new(url, AuthKind::Token, "me", "pw", ServerInfo::default()).unwrap()
+    }
+
+    #[test]
+    fn lossless_shows_bits_and_rate_while_lossy_shows_the_bitrate() {
+        let info = |format: &str, sample_rate, bit_depth| {
+            AudioInfo {
+                format: Some(format.to_string()),
+                bitrate: Some(320),
+                transcoded: false,
+                signal: Some(Signal {
+                    sample_rate,
+                    bit_depth,
+                }),
+            }
+            .quality()
+        };
+        assert_eq!(
+            info("flac", 96_000, Some(24)).as_deref(),
+            Some("24-bit / 96 kHz")
+        );
+        assert_eq!(
+            info("alac", 44_100, Some(16)).as_deref(),
+            Some("16-bit / 44.1 kHz")
+        );
+        assert_eq!(info("flac", 48_000, None).as_deref(), Some("48 kHz"));
+        assert_eq!(info("mp3", 44_100, None).as_deref(), Some("320 kbps"));
+        assert_eq!(AudioInfo::default().quality(), None);
     }
 
     #[test]

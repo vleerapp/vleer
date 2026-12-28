@@ -21,7 +21,6 @@ fn soft_limit(x: f32) -> f32 {
 
 pub struct GainControl {
     volume: AtomicU32,
-    norm: AtomicU32,
     muted: AtomicBool,
     silent: AtomicBool,
 }
@@ -30,7 +29,6 @@ impl GainControl {
     pub fn new(volume: f32, muted: bool) -> Arc<Self> {
         Arc::new(Self {
             volume: AtomicU32::new(volume.to_bits()),
-            norm: AtomicU32::new(1.0f32.to_bits()),
             muted: AtomicBool::new(muted),
             silent: AtomicBool::new(muted),
         })
@@ -38,14 +36,6 @@ impl GainControl {
 
     pub fn set_volume(&self, volume: f32) {
         self.volume.store(volume.to_bits(), Ordering::Relaxed);
-    }
-
-    pub fn set_norm(&self, norm: f32) {
-        self.norm.store(norm.to_bits(), Ordering::Relaxed);
-    }
-
-    fn norm(&self) -> f32 {
-        f32::from_bits(self.norm.load(Ordering::Relaxed))
     }
 
     pub fn set_muted(&self, muted: bool) {
@@ -68,11 +58,31 @@ impl GainControl {
     }
 }
 
+pub struct Normalization(AtomicU32);
+
+impl Normalization {
+    pub fn new(gain: f32) -> Arc<Self> {
+        Arc::new(Self(AtomicU32::new(gain.to_bits())))
+    }
+
+    pub fn set(&self, gain: f32) {
+        self.0.store(gain.to_bits(), Ordering::Relaxed);
+    }
+
+    fn get(&self) -> f32 {
+        f32::from_bits(self.0.load(Ordering::Relaxed))
+    }
+}
+
 pub struct GainSource<I> {
     input: I,
     control: Arc<GainControl>,
+    normalization: Arc<Normalization>,
+    continuing: bool,
     current: f32,
+    target: f32,
     step: f32,
+    ramp_frames: f32,
     norm_current: f32,
     norm_step: f32,
     channels: usize,
@@ -83,15 +93,19 @@ pub struct GainSource<I> {
 }
 
 impl<I: Source<Item = f32>> GainSource<I> {
-    pub fn new(input: I, control: Arc<GainControl>) -> Self {
+    pub fn new(input: I, control: Arc<GainControl>, normalization: Arc<Normalization>) -> Self {
         let rate = input.sample_rate().get() as f32;
         let channels = input.channels().get() as usize;
-        let norm = control.norm();
+        let norm = normalization.get();
         Self {
             input,
             control,
+            normalization,
+            continuing: false,
             current: 0.0,
-            step: 1.0 / (rate * RAMP_SECS).max(1.0),
+            target: 0.0,
+            step: 0.0,
+            ramp_frames: (rate * RAMP_SECS).max(1.0),
             norm_current: norm,
             norm_step: 1.0 / (rate * NORM_RAMP_SECS).max(1.0),
             channels,
@@ -101,6 +115,11 @@ impl<I: Source<Item = f32>> GainSource<I> {
             blend_left: 0,
         }
     }
+
+    pub fn continuing(mut self) -> Self {
+        self.continuing = true;
+        self
+    }
 }
 
 impl<I: Source<Item = f32>> Iterator for GainSource<I> {
@@ -109,13 +128,23 @@ impl<I: Source<Item = f32>> Iterator for GainSource<I> {
     fn next(&mut self) -> Option<f32> {
         if self.channel == 0 {
             let target = self.control.target();
+
+            if self.continuing {
+                self.continuing = false;
+                self.current = target;
+                self.target = target;
+            }
+            if target != self.target {
+                self.target = target;
+                self.step = (target - self.current).abs() / self.ramp_frames;
+            }
             let delta = target - self.current;
             if delta.abs() <= self.step {
                 self.current = target;
             } else {
                 self.current += self.step * delta.signum();
             }
-            let norm_target = self.control.norm();
+            let norm_target = self.normalization.get();
             let norm_delta = norm_target - self.norm_current;
             if norm_delta.abs() <= self.norm_step {
                 self.norm_current = norm_target;
@@ -166,5 +195,148 @@ impl<I: Source<Item = f32>> Source for GainSource<I> {
         self.input.try_seek(pos)?;
         self.blend_left = self.blend_total;
         Ok(())
+    }
+}
+
+#[derive(Default)]
+pub struct HandoffState {
+    started: AtomicBool,
+    cancelled: AtomicBool,
+}
+
+impl HandoffState {
+    pub fn started(&self) -> bool {
+        self.started.load(Ordering::SeqCst)
+    }
+
+    pub fn cancel(&self) -> bool {
+        self.cancelled.store(true, Ordering::SeqCst);
+        !self.started()
+    }
+}
+
+pub struct Handoff<I> {
+    input: I,
+    state: Arc<HandoffState>,
+}
+
+impl<I: Source<Item = f32>> Handoff<I> {
+    pub fn new(input: I, state: Arc<HandoffState>) -> Self {
+        Self { input, state }
+    }
+}
+
+impl<I: Source<Item = f32>> Iterator for Handoff<I> {
+    type Item = f32;
+
+    fn next(&mut self) -> Option<f32> {
+        if !self.state.started() {
+            if self.state.cancelled.load(Ordering::SeqCst) {
+                return None;
+            }
+            self.state.started.store(true, Ordering::SeqCst);
+        }
+        self.input.next()
+    }
+}
+
+impl<I: Source<Item = f32>> Source for Handoff<I> {
+    fn current_span_len(&self) -> Option<usize> {
+        self.input.current_span_len()
+    }
+
+    fn channels(&self) -> NonZero<u16> {
+        self.input.channels()
+    }
+
+    fn sample_rate(&self) -> NonZero<u32> {
+        self.input.sample_rate()
+    }
+
+    fn total_duration(&self) -> Option<Duration> {
+        self.input.total_duration()
+    }
+
+    fn try_seek(&mut self, pos: Duration) -> Result<(), SeekError> {
+        self.input.try_seek(pos)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rodio::buffer::SamplesBuffer;
+
+    #[test]
+    fn a_fade_takes_the_same_time_at_a_low_volume() {
+        let rate = NonZero::new(1000).unwrap();
+        let input = SamplesBuffer::new(NonZero::new(1).unwrap(), rate, vec![1.0; 100]);
+        let control = GainControl::new(0.01, false);
+        let mut source = GainSource::new(input, control.clone(), Normalization::new(1.0));
+
+        let fade_in: Vec<f32> = source.by_ref().take(20).collect();
+        control.set_muted(true);
+        let fade_out: Vec<f32> = source.take(20).collect();
+
+        let ramping = |samples: &[f32]| {
+            samples
+                .iter()
+                .filter(|sample| **sample > 0.0 && **sample < 0.0099)
+                .count()
+        };
+        assert!(ramping(&fade_in) >= 10, "{fade_in:?}");
+        assert!(ramping(&fade_out) >= 10, "{fade_out:?}");
+        assert_eq!(fade_in[19], 0.01);
+        assert_eq!(fade_out[19], 0.0);
+    }
+
+    fn queued(cancel: bool) -> (Vec<f32>, bool) {
+        let mono = NonZero::new(1).unwrap();
+        let rate = NonZero::new(1000).unwrap();
+        let (mixer, output) = rodio::mixer::mixer(mono, rate);
+        let player = rodio::Player::connect_new(&mixer);
+        let control = GainControl::new(0.5, false);
+        let first = SamplesBuffer::new(mono, rate, vec![1.0; 100]);
+        let second = SamplesBuffer::new(mono, rate, vec![1.0; 100]);
+        let state = Arc::new(HandoffState::default());
+        player.append(GainSource::new(
+            first,
+            control.clone(),
+            Normalization::new(1.0),
+        ));
+        player.append(Handoff::new(
+            GainSource::new(second, control, Normalization::new(0.5)).continuing(),
+            state.clone(),
+        ));
+        if cancel {
+            state.cancel();
+        }
+        let samples = output.take(200).collect();
+        (samples, state.started())
+    }
+
+    #[test]
+    fn a_queued_song_follows_without_a_gap_or_fade() {
+        let (samples, started) = queued(false);
+
+        assert!(started);
+        assert!(
+            samples[20..].iter().all(|sample| *sample > 0.0),
+            "{samples:?}"
+        );
+        assert_eq!(samples[99], 0.5);
+        assert_eq!(samples[100], 0.25, "{samples:?}");
+        assert_eq!(samples[199], 0.25);
+    }
+
+    #[test]
+    fn a_cancelled_queued_song_is_never_heard() {
+        let (samples, started) = queued(true);
+
+        assert!(!started);
+        assert!(
+            samples[100..].iter().all(|sample| *sample == 0.0),
+            "{samples:?}"
+        );
     }
 }

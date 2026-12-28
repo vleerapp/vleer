@@ -158,7 +158,7 @@ class VleerPlayer(private val context: Context) : SimpleBasePlayer(Looper.getMai
         scope.launch {
             val song = playback.value.song ?: return@launch
             val source = withContext(Dispatchers.IO) { runCatching { core.playbackSource(song.id) }.getOrNull() }
-            if (source != null && playback.value.song?.id == song.id) track?.gain = gain(source.lufs)
+            if (source != null && playback.value.song?.id == song.id) track?.gain = source.gain
         }
     }
 
@@ -282,13 +282,13 @@ class VleerPlayer(private val context: Context) : SimpleBasePlayer(Looper.getMai
             artwork = image
             Store.lyrics(song.id)
             prepared.onSuccess { (source, stream) ->
-                track = Track(stream, gain(source.lufs), playback.value.playing) { finished, error ->
+                track = Track(stream, source.gain, playback.value.playing) { finished, error ->
                     handler.post {
                         if (track !== finished) return@post
                         if (error == null) songEnded() else fail(error)
                     }
                 }
-                mutable.update { it.copy(loading = false, favorite = favorite, info = source.info) }
+                mutable.update { it.copy(loading = false, favorite = favorite, info = stream.info()) }
                 core.logEvent(EventKind.PLAY, song.id, 0)
                 prefetch()
             }.onFailure { error ->

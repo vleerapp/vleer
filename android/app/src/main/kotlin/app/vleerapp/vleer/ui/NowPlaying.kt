@@ -218,7 +218,7 @@ private fun describe(info: AudioInfo) = listOfNotNull(
         AudioOrigin.STREAMING -> "Streaming"
     },
     info.format?.takeIf { it.isNotEmpty() }?.uppercase(),
-    info.bitrate?.takeIf { it > 0 }?.let { "$it kbps" },
+    info.quality,
     "transcoded".takeIf { info.transcoded },
 ).joinToString(" · ")
 

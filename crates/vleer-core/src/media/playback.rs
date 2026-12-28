@@ -1,10 +1,12 @@
 use super::equalizer::{Equalizer, EqualizerSource};
-use super::gain::{GainControl, GainSource};
+use super::gain::{GainControl, GainSource, Handoff, HandoffState, Normalization};
 use super::queue::Queue;
 use super::read_ahead::{Buffering, ReadAhead, Silence};
-use crate::data::config::{Config, EqualizerSettings};
+use crate::data::config::{Config, EqualizerSettings, QualitySetting};
 use crate::data::db::Database;
-use crate::data::models::{Cuid, EventType};
+use crate::data::loudness::normalization_gain;
+use crate::data::models::{Cuid, EventType, Song};
+use crate::data::streaming::{AudioInfo, Signal, audio_info};
 use crate::data::sync::SyncManager;
 use crate::events::{BackgroundUiEvent, BackgroundUiNotifier};
 use crate::executor::Executor;
@@ -33,7 +35,8 @@ enum PlaybackInput {
     Remote(crate::data::streaming::RemoteReader, String),
 }
 
-const DEFAULT_TARGET_LUFS: f32 = -14.0;
+const PRELOAD_AFTER: f32 = 5.0;
+const QUEUE_WINDOW: f32 = 5.0;
 const SILENCE_POLL: Duration = Duration::from_millis(5);
 const SILENCE_TIMEOUT: Duration = Duration::from_millis(250);
 const SCRUB_INTERVAL: Duration = Duration::from_millis(40);
@@ -62,10 +65,53 @@ struct PreparedPlayback {
     mixer: Mixer,
     sink: Arc<Sink>,
     gain: Arc<GainControl>,
+    norm: Arc<Normalization>,
     current_file: String,
     lufs: Option<f32>,
     device_lost: Option<Arc<AtomicBool>>,
     silence: Option<Silence>,
+    signal: Signal,
+    audio: AudioInfo,
+}
+
+struct Decoded {
+    source: ReadAhead,
+    path: String,
+    signal: Signal,
+}
+
+struct Ready {
+    song: Song,
+    decoded: Decoded,
+    audio: AudioInfo,
+}
+
+struct Queued {
+    song: Song,
+    current_file: String,
+    lufs: Option<f32>,
+    audio: AudioInfo,
+    silence: Silence,
+    norm: Arc<Normalization>,
+    handoff: Arc<HandoffState>,
+    played: f32,
+}
+
+enum Upcoming {
+    Preparing(Cuid),
+    Failed(Cuid),
+    Ready(Box<Ready>),
+    Queued(Box<Queued>),
+}
+
+impl Upcoming {
+    fn id(&self) -> &Cuid {
+        match self {
+            Self::Preparing(id) | Self::Failed(id) => id,
+            Self::Ready(ready) => &ready.song.id,
+            Self::Queued(queued) => &queued.song.id,
+        }
+    }
 }
 
 type PendingSeek = Arc<Mutex<Option<(u64, f32)>>>;
@@ -126,11 +172,14 @@ struct State {
     pending_seek: PendingSeek,
     seek_generation: u64,
     gain: Option<Arc<GainControl>>,
+    norm: Option<Arc<Normalization>>,
+    upcoming: Option<Upcoming>,
     equalizer: Arc<Mutex<Equalizer>>,
     volume: f32,
     paused: bool,
     current_file: Option<String>,
     current_lufs: Option<f32>,
+    audio: Option<AudioInfo>,
     pause_token: u64,
     last_scrub: Option<Instant>,
     scrubbing: bool,
@@ -287,7 +336,8 @@ impl Playback {
                     }
 
                     let should_advance = {
-                        let state = playback.shared.state.lock();
+                        let mut state = playback.shared.state.lock();
+                        state.follow_upcoming(&playback.shared);
                         state.output_ready()
                             && state.empty()
                             && state.get_playing()
@@ -397,6 +447,10 @@ impl Playback {
 
     pub fn get_position(&self) -> f32 {
         self.shared.state.lock().get_position()
+    }
+
+    pub fn get_audio_info(&self) -> Option<AudioInfo> {
+        self.shared.state.lock().audio.clone()
     }
 
     pub fn output_ready(&self) -> bool {
@@ -570,14 +624,79 @@ fn playlist_song_ids(db: &Database, playlist_id: &Cuid) -> Vec<Cuid> {
 }
 
 impl State {
-    fn compute_normalization_gain_for(current_lufs: Option<f32>) -> f32 {
-        if let Some(lufs) = current_lufs {
-            let gain_db = (DEFAULT_TARGET_LUFS - lufs).clamp(-12.0, 12.0);
-            let linear_gain = 10.0f32.powf(gain_db / 20.0);
-            debug!("Normalization: LUFS {:.2}, gain {:.2} dB", lufs, gain_db);
-            return linear_gain;
-        }
-        1.0
+    fn open_input(
+        db: &Database,
+        song: &Song,
+        quality: &QualitySetting,
+        notifier: Option<BackgroundUiNotifier>,
+    ) -> Result<(PlaybackInput, AudioInfo)> {
+        let local = song
+            .file_path
+            .clone()
+            .filter(|path| std::path::Path::new(path).exists());
+        let downloaded = db
+            .downloaded_file(&song.id)
+            .ok()
+            .flatten()
+            .map(|name| crate::data::downloads::downloads_dir().join(name))
+            .filter(|path| path.exists());
+        let audio = audio_info(
+            db,
+            &song.id,
+            quality,
+            local.as_deref().map(std::path::Path::new),
+            downloaded.as_deref(),
+        );
+        let input = match (local, downloaded) {
+            (Some(path), _) => PlaybackInput::File(path),
+            (None, Some(path)) => PlaybackInput::File(path.to_string_lossy().into_owned()),
+            (None, None) => {
+                let reader = crate::data::streaming::open_remote(db, &song.id, quality)
+                    .context(STREAM_FAILED)?;
+                if song.lufs.is_none() {
+                    crate::data::loudness::measure_when_streamed(
+                        &reader,
+                        db.clone(),
+                        song.id.clone(),
+                        notifier,
+                    );
+                }
+                PlaybackInput::Remote(reader, format!("remote:{}", song.id))
+            }
+        };
+        Ok((input, audio))
+    }
+
+    fn decode(input: PlaybackInput) -> Result<Decoded> {
+        let (decoder, bit_depth, path, buffering) = match input {
+            PlaybackInput::File(path) => (
+                crate::data::metadata::open_decoder(&path)
+                    .with_context(|| format!("Failed to decode audio file: {:?}", path))?,
+                crate::data::metadata::file_bit_depth(&path),
+                path,
+                Buffering::LOCAL,
+            ),
+            PlaybackInput::Remote(reader, label) => {
+                let header = reader.fork();
+                (
+                    crate::data::metadata::open_remote_decoder(reader)
+                        .context("Failed to decode the streamed audio")?,
+                    crate::data::metadata::remote_bit_depth(header),
+                    label,
+                    Buffering::REMOTE,
+                )
+            }
+        };
+        let source = ReadAhead::new(decoder, buffering).context("could not buffer the audio")?;
+        let signal = Signal {
+            sample_rate: source.sample_rate().get(),
+            bit_depth,
+        };
+        Ok(Decoded {
+            source,
+            path,
+            signal,
+        })
     }
 
     fn prepare_playback(
@@ -589,21 +708,31 @@ impl State {
         visualizer_state: VisualizerState,
         existing_mixer: Option<ExistingMixer>,
     ) -> Result<PreparedPlayback> {
-        let (decoder, path, buffering) = match input {
-            PlaybackInput::File(path) => (
-                crate::data::metadata::open_decoder(&path)
-                    .with_context(|| format!("Failed to decode audio file: {:?}", path))?,
-                path,
-                Buffering::LOCAL,
-            ),
-            PlaybackInput::Remote(reader, label) => (
-                crate::data::metadata::open_remote_decoder(reader)
-                    .context("Failed to decode the streamed audio")?,
-                label,
-                Buffering::REMOTE,
-            ),
-        };
-        let source = ReadAhead::new(decoder, buffering).context("could not buffer the audio")?;
+        Self::connect(
+            Self::decode(input)?,
+            lufs,
+            volume,
+            eq_settings,
+            equalizer,
+            visualizer_state,
+            existing_mixer,
+        )
+    }
+
+    fn connect(
+        decoded: Decoded,
+        lufs: Option<f32>,
+        volume: f32,
+        eq_settings: EqualizerSettings,
+        equalizer: Arc<Mutex<Equalizer>>,
+        visualizer_state: VisualizerState,
+        existing_mixer: Option<ExistingMixer>,
+    ) -> Result<PreparedPlayback> {
+        let Decoded {
+            source,
+            path,
+            signal,
+        } = decoded;
         let silence = Some(source.silence());
         let sample_rate = source.sample_rate();
         let channels = source.channels();
@@ -646,8 +775,8 @@ impl State {
         let eq_source = EqualizerSource::new(source, equalizer.clone());
         let visualized = VisualizerSource::new(eq_source, visualizer_state);
         let gain_control = GainControl::new(Self::compute_log_volume(volume), true);
-        gain_control.set_norm(Self::compute_normalization_gain_for(lufs));
-        let smoothed = GainSource::new(visualized, gain_control.clone());
+        let norm = Normalization::new(normalization_gain(lufs));
+        let smoothed = GainSource::new(visualized, gain_control.clone(), norm.clone());
 
         sink.append(smoothed);
         sink.pause();
@@ -657,10 +786,13 @@ impl State {
             mixer,
             sink: Arc::new(sink),
             gain: gain_control,
+            norm,
             current_file: path,
             lufs,
             device_lost: lost,
             silence,
+            signal,
+            audio: AudioInfo::default(),
         })
     }
 
@@ -681,7 +813,7 @@ impl State {
         if self.current_lufs.is_some() {
             return;
         }
-        let (Some(gain), Some(id)) = (self.gain.clone(), sh.queue.get_current_song_id()) else {
+        let (Some(norm), Some(id)) = (self.norm.clone(), sh.queue.get_current_song_id()) else {
             return;
         };
         let lufs = sh
@@ -692,7 +824,7 @@ impl State {
             .and_then(|song| song.lufs);
         if let Some(lufs) = lufs {
             self.current_lufs = Some(lufs);
-            gain.set_norm(Self::compute_normalization_gain_for(Some(lufs)));
+            norm.set(normalization_gain(Some(lufs)));
         }
     }
 
@@ -714,6 +846,11 @@ impl State {
         self.load_token = self.load_token.wrapping_add(1);
         let token = self.load_token;
         self.loading = true;
+        self.audio = None;
+        let ready = match self.upcoming.take() {
+            Some(Upcoming::Ready(ready)) if ready.song.id == song_id => Some(ready),
+            _ => None,
+        };
         self.retire_sink(sh);
         let existing_mixer = if self.device_lost() {
             None
@@ -726,7 +863,6 @@ impl State {
             .clone()
             .spawn(async move {
                 let stream_db = db.clone();
-                let stream_song = song_id.clone();
                 let stream_quality = stream_quality.clone();
                 let retry_song = song_id.clone();
                 let song = executor.spawn(async move { db.get_song(&song_id) }).await;
@@ -748,51 +884,34 @@ impl State {
                 };
 
                 let lufs = song.lufs;
-                let local = song
-                    .file_path
-                    .clone()
-                    .filter(|path| std::path::Path::new(path).exists());
+                let opening = song.clone();
 
                 let prepared = executor
                     .spawn(async move {
-                        let downloaded = stream_db
-                            .downloaded_file(&stream_song)
-                            .ok()
-                            .flatten()
-                            .map(|name| crate::data::downloads::downloads_dir().join(name))
-                            .filter(|path| path.exists());
-                        let input = match (local, downloaded) {
-                            (Some(path), _) => PlaybackInput::File(path),
-                            (None, Some(path)) => {
-                                PlaybackInput::File(path.to_string_lossy().into_owned())
-                            }
-                            (None, None) => {
-                                let reader = crate::data::streaming::open_remote(
+                        let (decoded, mut audio) = match ready {
+                            Some(ready) => (ready.decoded, ready.audio),
+                            None => {
+                                let (input, audio) = State::open_input(
                                     &stream_db,
-                                    &stream_song,
+                                    &opening,
                                     &stream_quality,
-                                )
-                                .context(STREAM_FAILED)?;
-                                if lufs.is_none() {
-                                    crate::data::loudness::measure_when_streamed(
-                                        &reader,
-                                        stream_db.clone(),
-                                        stream_song.clone(),
-                                        notifier,
-                                    );
-                                }
-                                PlaybackInput::Remote(reader, format!("remote:{stream_song}"))
+                                    notifier,
+                                )?;
+                                (State::decode(input)?, audio)
                             }
                         };
-                        State::prepare_playback(
-                            input,
+                        let mut prepared = State::connect(
+                            decoded,
                             lufs,
                             volume,
                             eq_settings,
                             equalizer,
                             visualizer_state,
                             existing_mixer,
-                        )
+                        )?;
+                        audio.signal = Some(prepared.signal);
+                        prepared.audio = audio;
+                        anyhow::Ok(prepared)
                     })
                     .await;
 
@@ -860,8 +979,10 @@ impl State {
                         playback.silence = prepared.silence;
                         *playback.pending_seek.lock() = None;
                         playback.gain = Some(prepared.gain);
+                        playback.norm = Some(prepared.norm);
                         playback.current_file = Some(prepared.current_file);
                         playback.current_lufs = prepared.lufs;
+                        playback.audio = Some(prepared.audio);
                         playback.paused = true;
                         playback.loading = false;
                         debug!("Calling play()");
@@ -900,11 +1021,14 @@ impl State {
             pending_seek: Arc::default(),
             seek_generation: 0,
             gain: None,
+            norm: None,
+            upcoming: None,
             equalizer,
             volume: 0.5,
             paused: true,
             current_file: None,
             current_lufs: None,
+            audio: None,
             pause_token: 0,
             last_scrub: None,
             scrubbing: false,
@@ -938,6 +1062,8 @@ impl State {
             self.resume = Some((self.get_position(), !self.paused));
         }
         self.gain = None;
+        self.norm = None;
+        self.upcoming = None;
         self.silence = None;
         let old = (self._device.take(), self.mixer.take(), self.sink.take());
         let executor = sh.executor.clone();
@@ -1003,6 +1129,7 @@ impl State {
                         playback.sink = Some(prepared.sink);
                         playback.silence = prepared.silence;
                         playback.gain = Some(prepared.gain);
+                        playback.norm = Some(prepared.norm);
                         if let Some(lost) = prepared.device_lost {
                             playback.device_lost = lost;
                         }
@@ -1054,6 +1181,13 @@ impl State {
             return;
         };
 
+        let mut audio = audio_info(
+            &sh.db,
+            &Cuid::from(id.to_string()),
+            &sh.config.get().servers.stream,
+            None,
+            Some(&path),
+        );
         let input = PlaybackInput::File(path.to_string_lossy().into_owned());
         let token = self.load_token;
         let lufs = self.current_lufs;
@@ -1113,12 +1247,13 @@ impl State {
                 prepared
                     .gain
                     .set_volume(Self::compute_log_volume(playback.volume));
-                prepared
-                    .gain
-                    .set_norm(Self::compute_normalization_gain_for(playback.current_lufs));
+                prepared.norm.set(normalization_gain(playback.current_lufs));
                 playback.sink = Some(prepared.sink);
                 playback.gain = Some(prepared.gain);
+                playback.norm = Some(prepared.norm);
                 playback.current_file = Some(prepared.current_file);
+                audio.signal = Some(prepared.signal);
+                playback.audio = Some(audio);
                 playback.resume_at(position, was_playing, &sh);
                 debug!("Switched to the downloaded file at {:.1}s", position);
             })
@@ -1146,6 +1281,8 @@ impl State {
     fn retire_sink(&mut self, sh: &Arc<Shared>) {
         let sink = self.sink.take();
         self.silence = None;
+        self.norm = None;
+        self.upcoming = None;
         *self.pending_seek.lock() = None;
         let gain = self.gain.take();
         if let Some(gain) = &gain {
@@ -1219,6 +1356,7 @@ impl State {
         self.retire_sink(sh);
         self.current_file = None;
         self.current_lufs = None;
+        self.audio = None;
         self.paused = true;
         *self.visualizer_state.bands.lock() = [0.0; 4];
 
@@ -1453,7 +1591,165 @@ impl State {
         }
     }
 
+    fn follow_upcoming(&mut self, sh: &Arc<Shared>) {
+        if self.loading || self.recovering || self.device_lost() || self.sink.is_none() {
+            return;
+        }
+        if self.commit_upcoming(sh) {
+            return;
+        }
+        let wanted = sh.queue.upcoming();
+        if self
+            .upcoming
+            .as_ref()
+            .is_some_and(|upcoming| Some(upcoming.id()) != wanted.as_ref())
+        {
+            if let Some(Upcoming::Queued(queued)) = &self.upcoming
+                && !queued.handoff.cancel()
+            {
+                return;
+            }
+            self.upcoming = None;
+        }
+        let Some(wanted) = wanted else {
+            return;
+        };
+        match self.upcoming.take() {
+            None => self.prepare_upcoming(sh, wanted),
+            Some(Upcoming::Ready(ready)) => self.upcoming = Some(self.queue_upcoming(sh, ready)),
+            Some(Upcoming::Queued(mut queued)) => {
+                queued.played = self.get_position();
+                self.upcoming = Some(Upcoming::Queued(queued));
+            }
+            other => self.upcoming = other,
+        }
+    }
+
+    fn prepare_upcoming(&mut self, sh: &Arc<Shared>, song_id: Cuid) {
+        if self.get_position() < PRELOAD_AFTER {
+            return;
+        }
+        self.upcoming = Some(Upcoming::Preparing(song_id.clone()));
+        let token = self.load_token;
+        let quality = sh.config.get().servers.stream.clone();
+        let sh = sh.clone();
+        sh.executor
+            .clone()
+            .spawn(async move {
+                let db = sh.db.clone();
+                let notifier = sh.notifier.clone();
+                let id = song_id.clone();
+                let ready = sh
+                    .executor
+                    .spawn(async move {
+                        let Some(song) = db.get_song(&id)? else {
+                            return Ok(None);
+                        };
+                        let (input, audio) =
+                            State::open_input(&db, &song, &quality, notifier)?;
+                        let decoded = State::decode(input)?;
+                        anyhow::Ok(Some(Box::new(Ready {
+                            song,
+                            decoded,
+                            audio,
+                        })))
+                    })
+                    .await;
+                let ready = ready.unwrap_or_else(|e| {
+                    debug!("could not preload the next song: {e:#}");
+                    None
+                });
+                let mut playback = sh.state.lock();
+                if playback.load_token != token
+                    || !matches!(&playback.upcoming, Some(Upcoming::Preparing(id)) if *id == song_id)
+                {
+                    return;
+                }
+                playback.upcoming = Some(match ready {
+                    Some(ready) => Upcoming::Ready(ready),
+                    None => Upcoming::Failed(song_id),
+                });
+            })
+            .detach();
+    }
+
+    fn queue_upcoming(&mut self, sh: &Arc<Shared>, ready: Box<Ready>) -> Upcoming {
+        let played = self.get_position();
+        let remaining = sh
+            .queue
+            .get_current_song()
+            .filter(|song| song.duration > 0)
+            .map(|song| song.duration as f32 / 1000.0 - played);
+        let same_format = self.existing_mixer().is_some_and(|device| {
+            device.sample_rate == ready.decoded.source.sample_rate()
+                && device.channels == ready.decoded.source.channels()
+        });
+        if self.scrubbing || !same_format || remaining.is_none_or(|left| left > QUEUE_WINDOW) {
+            return Upcoming::Ready(ready);
+        }
+        let (Some(sink), Some(gain)) = (&self.sink, &self.gain) else {
+            return Upcoming::Ready(ready);
+        };
+        let Ready {
+            song,
+            decoded,
+            mut audio,
+        } = *ready;
+        let silence = decoded.source.silence();
+        let equalized = EqualizerSource::new(decoded.source, self.equalizer.clone());
+        let visualized = VisualizerSource::new(equalized, self.visualizer_state.clone());
+        let norm = Normalization::new(normalization_gain(song.lufs));
+        let handoff = Arc::new(HandoffState::default());
+        let source = GainSource::new(visualized, gain.clone(), norm.clone()).continuing();
+        sink.append(Handoff::new(source, handoff.clone()));
+        audio.signal = Some(decoded.signal);
+        Upcoming::Queued(Box::new(Queued {
+            current_file: decoded.path,
+            lufs: song.lufs,
+            song,
+            audio,
+            silence,
+            norm,
+            handoff,
+            played,
+        }))
+    }
+
+    fn commit_upcoming(&mut self, sh: &Arc<Shared>) -> bool {
+        if !matches!(&self.upcoming, Some(Upcoming::Queued(queued)) if queued.handoff.started()) {
+            return false;
+        }
+        let Some(Upcoming::Queued(queued)) = self.upcoming.take() else {
+            return false;
+        };
+        if sh.queue.upcoming().as_ref() != Some(&queued.song.id) {
+            self.step(sh, Queue::next);
+            return true;
+        }
+        let previous = sh.queue.get_current_song_id();
+        self.log_event_at(sh, EventType::Stop, previous, queued.played);
+        sh.queue.next();
+
+        let song = queued.song;
+        self.current_file = Some(queued.current_file);
+        self.current_lufs = queued.lufs;
+        self.audio = Some(queued.audio);
+        self.silence = Some(queued.silence);
+        self.norm = Some(queued.norm);
+        sh.queue
+            .set_current_song_cache(song.id.clone(), song.clone());
+        self.refresh_normalization(sh);
+        self.log_event(sh, EventType::Play, Some(song.id.clone()));
+        if let Some(controls) = sh.controls.get() {
+            controls.song_changed(song);
+        }
+        sh.notify(BackgroundUiEvent::QueueChanged);
+        self.adopt_download(sh);
+        true
+    }
+
     fn step(&mut self, sh: &Arc<Shared>, pick: impl FnOnce(&Queue) -> Option<Cuid>) {
+        self.commit_upcoming(sh);
         let current = sh.queue.get_current_song_id();
         if current.is_some() {
             self.log_event(sh, EventType::Stop, current);
@@ -1481,6 +1777,16 @@ impl State {
     }
 
     fn log_event(&self, sh: &Arc<Shared>, event_type: EventType, song_id: Option<Cuid>) {
+        self.log_event_at(sh, event_type, song_id, self.get_position());
+    }
+
+    fn log_event_at(
+        &self,
+        sh: &Arc<Shared>,
+        event_type: EventType,
+        song_id: Option<Cuid>,
+        position: f32,
+    ) {
         let Some(song_id) = song_id else {
             return;
         };
@@ -1488,7 +1794,7 @@ impl State {
             event_type,
             song_id,
             playlist_id: sh.queue.current_playlist_id(),
-            position: (self.get_position() * 1000.0) as i64,
+            position: (position * 1000.0) as i64,
             unix_seconds: SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map_or(0.0, |d| d.as_secs_f64()),

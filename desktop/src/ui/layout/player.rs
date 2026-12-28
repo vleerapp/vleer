@@ -12,7 +12,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use crate::{
-    data::{config::Config, db::Database, images::priority, models::Cuid},
+    data::{config::Config, db::Database, images::priority, models::Cuid, streaming::AudioInfo},
     media::{
         playback::Playback,
         queue::{Queue, RepeatMode},
@@ -338,6 +338,23 @@ impl Player {
     }
 }
 
+const QUALITY_CHAR: f32 = 8.4;
+const VOLUME_SECTION: f32 = 270.0;
+const CENTER_SECTION: f32 = 288.0;
+
+fn describe(info: &AudioInfo) -> Vec<String> {
+    let format = info
+        .format
+        .as_deref()
+        .filter(|format| !matches!(*format, "" | "unknown"))
+        .map(str::to_uppercase);
+    let transcoded = info.transcoded.then(|| "transcoded".to_string());
+    [format, info.quality(), transcoded]
+        .into_iter()
+        .flatten()
+        .collect()
+}
+
 impl Render for Player {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let variables = cx.global::<Variables>();
@@ -656,10 +673,32 @@ impl Render for Player {
                 cx.notify();
             }));
 
+        let details = cx
+            .global::<Playback>()
+            .get_audio_info()
+            .map(|info| describe(&info))
+            .unwrap_or_default();
+        let room =
+            (f32::from(window.viewport_size().width) - CENTER_SECTION) / 2.0 - VOLUME_SECTION;
+        let text_width =
+            |text: &str| text.chars().count() as f32 * QUALITY_CHAR + variables.padding_8;
+        let full = details.join(" · ");
+        let quality = std::iter::once(full)
+            .chain(details.into_iter().take(2).rev())
+            .find(|text| !text.is_empty() && text_width(text) <= room);
+
         let volume_display = flex_row()
             .gap(px(variables.padding_8))
             .items_center()
             .justify_end()
+            .children(quality.map(|details| {
+                div()
+                    .flex_shrink_0()
+                    .whitespace_nowrap()
+                    .text_color(variables.text_secondary)
+                    .child(details)
+                    .px(px(8.0))
+            }))
             .child(lyrics_button)
             .child(queue_button)
             .child(div().pl(px(8.0)).child(icon(volume_icon)))
@@ -693,7 +732,7 @@ impl Render for Player {
                     .items_center()
                     .gap(px(variables.padding_16))
                     .child(div().flex_1().min_w_0().child(track_info))
-                    .child(div().flex_1().child(controls))
+                    .child(div().flex_shrink_0().child(controls))
                     .child(div().flex_1().min_w_0().child(volume_display)),
             )
             .child(

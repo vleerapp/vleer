@@ -40,7 +40,7 @@ final class NativePlayer {
     @ObservationIgnored private let nowPlaying = NowPlayingCenter()
     @ObservationIgnored private var ticker: Timer?
     @ObservationIgnored private var loadGeneration = 0
-    @ObservationIgnored private var lufs: Float?
+    @ObservationIgnored private var gain: Float = 1
     @ObservationIgnored private var prefetched: Prepared?
     @ObservationIgnored private(set) var scrubbing = false
     private static let prefetchDelay: Duration = .seconds(6)
@@ -49,7 +49,7 @@ final class NativePlayer {
         let song: SongInfo
         let track: StreamTrack
         let info: AudioInfo
-        let lufs: Float?
+        let gain: Float
     }
 
     init(core: VleerCore) {
@@ -176,8 +176,8 @@ final class NativePlayer {
 
     func normalizationChanged() {
         guard let current, let source = try? core.playbackSource(songId: current.id) else { return }
-        lufs = source.lufs
-        dsp.setNormalization(Self.gain(for: lufs))
+        gain = source.gain
+        dsp.setNormalization(gain)
     }
 
     func queueChanged() {
@@ -253,13 +253,13 @@ final class NativePlayer {
     nonisolated private static func prepare(_ song: SongInfo, core: VleerCore) throws -> Prepared {
         let source = try core.playbackSource(songId: song.id)
         let stream = try core.openStream(songId: song.id)
-        return Prepared(song: song, track: StreamTrack(songId: song.id, stream: stream), info: source.info, lufs: source.lufs)
+        return Prepared(song: song, track: StreamTrack(songId: song.id, stream: stream), info: stream.info(), gain: source.gain)
     }
 
     private func activate(_ prepared: Prepared, generation: Int, logging: Bool) {
-        lufs = prepared.lufs
+        gain = prepared.gain
         audioInfo = prepared.info
-        dsp.setNormalization(Self.gain(for: prepared.lufs), immediately: true)
+        dsp.setNormalization(prepared.gain, immediately: true)
         dsp.resetState()
         let track = prepared.track
         track.onFinish = { [weak self, weak track] in
@@ -348,11 +348,5 @@ final class NativePlayer {
             report()
             nowPlaying.update(position: duration, isPlaying: false)
         }
-    }
-
-    private static func gain(for lufs: Float?) -> Float {
-        guard let lufs else { return 1 }
-        let decibels = min(max(-14 - lufs, -12), 0)
-        return powf(10, decibels / 20)
     }
 }

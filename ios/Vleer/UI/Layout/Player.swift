@@ -358,8 +358,8 @@ struct AudioInfoLine: View {
         if let format = info.format, !format.isEmpty {
             parts.append(format.uppercased())
         }
-        if let bitrate = info.bitrate, bitrate > 0 {
-            parts.append("\(bitrate) kbps")
+        if let quality = info.quality {
+            parts.append(quality)
         }
         if info.transcoded {
             parts.append("transcoded")

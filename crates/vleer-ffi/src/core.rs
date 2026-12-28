@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use futures::StreamExt;
@@ -465,12 +465,10 @@ impl VleerCore {
             .get_song(&song_id)?
             .ok_or_else(|| VleerError::Failed("this song is no longer in the library".into()))?;
         let (local, downloaded) = self.local_files(&song)?;
-        let info = self.audio_info(&song_id, local.as_deref(), downloaded.as_deref());
         let is_remote = local.is_none() && downloaded.is_none();
         Ok(PlaybackSource {
-            lufs: song.lufs,
+            gain: loudness::normalization_gain(song.lufs),
             is_remote,
-            info,
         })
     }
 
@@ -481,6 +479,20 @@ impl VleerCore {
             .get_song(&song_id)?
             .ok_or_else(|| VleerError::Failed("this song is no longer in the library".into()))?;
         let (local, downloaded) = self.local_files(&song)?;
+        let mut info = streaming::audio_info(
+            &self.db,
+            &song_id,
+            &self.config.get().servers.stream,
+            local.as_deref(),
+            downloaded.as_deref(),
+        );
+        let origin = if local.is_some() {
+            AudioOrigin::Local
+        } else if downloaded.is_some() {
+            AudioOrigin::Downloaded
+        } else {
+            AudioOrigin::Streaming
+        };
         let stream = match local.or(downloaded) {
             Some(path) => DecodedStream::open_file(&path)?,
             None => DecodedStream::open_remote(
@@ -491,7 +503,14 @@ impl VleerCore {
                 Some(self.notifier.clone()),
             )?,
         };
-        Ok(Arc::new(crate::stream::AudioStream::new(stream)))
+        info.signal = Some(stream.signal());
+        let info = AudioInfo {
+            origin,
+            quality: info.quality(),
+            format: info.format,
+            transcoded: info.transcoded,
+        };
+        Ok(Arc::new(crate::stream::AudioStream::new(stream, info)))
     }
 
     pub fn measure_loudness(&self, song_id: String) {
@@ -709,54 +728,6 @@ impl VleerCore {
             .map(|name| downloads_dir().join(name))
             .filter(|path| path.exists());
         Ok((local, downloaded))
-    }
-
-    fn audio_info(
-        &self,
-        song_id: &Cuid,
-        local: Option<&Path>,
-        downloaded: Option<&Path>,
-    ) -> AudioInfo {
-        if let Some(path) = local {
-            let (format, bitrate) = self
-                .db
-                .local_audio_format(&path.to_string_lossy())
-                .ok()
-                .flatten()
-                .unwrap_or_default();
-            return AudioInfo {
-                origin: AudioOrigin::Local,
-                format,
-                bitrate,
-                transcoded: false,
-            };
-        }
-        if let Some(path) = downloaded {
-            let name = path.file_name().unwrap_or_default().to_string_lossy();
-            let (source, bitrate) = self
-                .db
-                .downloaded_audio_format(&name)
-                .ok()
-                .flatten()
-                .unwrap_or_default();
-            let stored = path
-                .extension()
-                .map(|extension| extension.to_string_lossy().into_owned())
-                .filter(|extension| !matches!(extension.as_str(), "m4a" | "ogg" | "audio"));
-            return AudioInfo {
-                origin: AudioOrigin::Downloaded,
-                format: stored.or(source),
-                bitrate,
-                transcoded: false,
-            };
-        }
-        let plan = streaming::stream_plan(&self.db, song_id, &self.config.get().servers.stream);
-        AudioInfo {
-            origin: AudioOrigin::Streaming,
-            transcoded: plan.as_ref().is_some_and(|plan| plan.transcoded),
-            bitrate: plan.as_ref().and_then(|plan| plan.bitrate),
-            format: plan.and_then(|plan| plan.format),
-        }
     }
 
     pub(crate) fn queue_changed(&self) {

@@ -14,6 +14,14 @@ use tracing::{info, warn};
 const BULK_BATCH: usize = 16;
 const CHUNK_FRAMES: usize = 8192;
 const SILENCE_LUFS: f32 = -70.0;
+pub const ASSUMED_LUFS: f32 = -9.0;
+const TARGET_LUFS: f32 = -18.0;
+const MAX_GAIN_DB: f32 = 12.0;
+
+pub fn normalization_gain(lufs: Option<f32>) -> f32 {
+    let gain_db = (TARGET_LUFS - lufs.unwrap_or(ASSUMED_LUFS)).clamp(-MAX_GAIN_DB, MAX_GAIN_DB);
+    10.0f32.powf(gain_db / 20.0)
+}
 
 fn workers() -> usize {
     let cores = std::thread::available_parallelism()
@@ -274,6 +282,15 @@ mod tests {
 
     fn ids(names: &[&str]) -> Vec<Cuid> {
         names.iter().map(|n| Cuid::from(n.to_string())).collect()
+    }
+
+    #[test]
+    fn songs_are_levelled_to_the_replay_gain_reference() {
+        let db = |lufs| 20.0 * normalization_gain(lufs).log10();
+        assert!((db(Some(-18.0))).abs() < 0.001);
+        assert!((db(Some(-8.0)) + 10.0).abs() < 0.001);
+        assert!((db(Some(-40.0)) - 12.0).abs() < 0.001);
+        assert!((db(None) + 9.0).abs() < 0.001);
     }
 
     #[test]

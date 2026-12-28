@@ -800,6 +800,15 @@ impl Queue {
         self.state.lock().peek_next()
     }
 
+    pub fn upcoming(&self) -> Option<Cuid> {
+        let state = self.state.lock();
+        if state.repeat_mode == RepeatMode::One {
+            state.get_current_song_id()
+        } else {
+            state.peek_next()
+        }
+    }
+
     pub fn display_to_items_index(&self, display_idx: usize) -> usize {
         self.state.lock().display_to_items_index(display_idx)
     }

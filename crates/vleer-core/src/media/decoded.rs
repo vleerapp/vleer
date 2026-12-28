@@ -8,7 +8,7 @@ use crate::data::config::QualitySetting;
 use crate::data::db::Database;
 use crate::data::metadata::SeekMap;
 use crate::data::models::Cuid;
-use crate::data::streaming::Prefetcher;
+use crate::data::streaming::{Prefetcher, Signal};
 use crate::events::BackgroundUiNotifier;
 
 struct SeekHelp {
@@ -20,26 +20,31 @@ struct SeekHelp {
 pub struct DecodedStream {
     source: Box<dyn Source<Item = f32> + Send>,
     channels: u16,
-    sample_rate: u32,
+    signal: Signal,
     seek_help: Option<SeekHelp>,
 }
 
 impl DecodedStream {
-    fn wrap(source: Box<dyn Source<Item = f32> + Send>) -> Self {
+    fn wrap(source: Box<dyn Source<Item = f32> + Send>, bit_depth: Option<u8>) -> Self {
         let channels = source.channels().get();
         let sample_rate = source.sample_rate().get();
         Self {
             source,
             channels,
-            sample_rate,
+            signal: Signal {
+                sample_rate,
+                bit_depth,
+            },
             seek_help: None,
         }
     }
 
     pub fn open_file(path: &Path) -> Result<Self> {
-        let decoder = crate::data::metadata::open_decoder(&path.to_string_lossy())
+        let file = path.to_string_lossy();
+        let decoder = crate::data::metadata::open_decoder(&file)
             .with_context(|| format!("could not decode {}", path.display()))?;
-        Ok(Self::wrap(Box::new(decoder)))
+        let bit_depth = crate::data::metadata::file_bit_depth(&file);
+        Ok(Self::wrap(Box::new(decoder), bit_depth))
     }
 
     pub fn open_remote(
@@ -60,10 +65,14 @@ impl DecodedStream {
             );
         }
         let prefetcher = reader.prefetcher();
+        let header = reader.fork();
         let (decoder, map) = crate::data::metadata::open_remote_decoder_with_map(reader)
             .context("could not decode the streamed audio")?;
         let duration = decoder.total_duration();
-        let mut stream = Self::wrap(Box::new(decoder));
+        let mut stream = Self::wrap(
+            Box::new(decoder),
+            crate::data::metadata::remote_bit_depth(header),
+        );
         stream.seek_help = map.zip(duration).map(|(map, duration)| SeekHelp {
             prefetcher,
             map,
@@ -77,7 +86,11 @@ impl DecodedStream {
     }
 
     pub fn sample_rate(&self) -> u32 {
-        self.sample_rate
+        self.signal.sample_rate
+    }
+
+    pub fn signal(&self) -> Signal {
+        self.signal
     }
 
     pub fn read(&mut self, out: &mut Vec<f32>, max: usize) {

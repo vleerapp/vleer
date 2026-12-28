@@ -901,6 +901,58 @@ pub fn open_decoder(path: &str) -> Result<MediaDecoder> {
         .map(|(decoder, _)| decoder)
 }
 
+pub fn file_bit_depth(path: &str) -> Option<u8> {
+    let probe = Probe::new(BufReader::new(File::open(path).ok()?))
+        .guess_file_type()
+        .ok()?
+        .options(ParseOptions::new().read_tags(false).read_cover_art(false));
+    let lossless = matches!(
+        probe.file_type()?,
+        FileType::Flac
+            | FileType::Mp4
+            | FileType::Wav
+            | FileType::Aiff
+            | FileType::Ape
+            | FileType::WavPack
+    );
+    if !lossless {
+        return None;
+    }
+    probe
+        .read()
+        .ok()?
+        .properties()
+        .bit_depth()
+        .filter(|bits| *bits > 0)
+}
+
+pub fn remote_bit_depth(mut reader: crate::data::streaming::RemoteReader) -> Option<u8> {
+    let len = reader.len();
+    let start = id3v2_len(&mut reader, len).ok()?;
+    reader.seek(SeekFrom::Start(start)).ok()?;
+    let mut header = Vec::new();
+    reader
+        .take(crate::data::streaming::BLOCK)
+        .read_to_end(&mut header)
+        .ok()?;
+    header_bit_depth(&header)
+}
+
+fn header_bit_depth(header: &[u8]) -> Option<u8> {
+    let after = |tag: &[u8], offset: usize| {
+        let at = header.windows(tag.len()).position(|window| window == tag)?;
+        header.get(at + offset).copied()
+    };
+    let bits = if header.starts_with(b"fLaC") {
+        ((header.get(20)? & 1) << 4 | header.get(21)? >> 4) + 1
+    } else if header.starts_with(b"RIFF") {
+        after(b"fmt ", 22)?
+    } else {
+        after(b"\0\0\0\x24alac", 17)?
+    };
+    (bits > 0).then_some(bits)
+}
+
 pub fn open_remote_decoder(reader: crate::data::streaming::RemoteReader) -> Result<MediaDecoder> {
     open_remote_decoder_with_map(reader).map(|(decoder, _)| decoder)
 }
@@ -949,6 +1001,35 @@ mod tests {
     use super::*;
     use lofty::TextEncoding;
     use lofty::id3::v2::ExtendedTextFrame;
+
+    #[test]
+    fn the_bit_depth_is_read_from_the_header() {
+        let mut wav = b"RIFF\0\0\0\0WAVEfmt ".to_vec();
+        wav.extend(16u32.to_le_bytes());
+        wav.extend(1u16.to_le_bytes());
+        wav.extend(2u16.to_le_bytes());
+        wav.extend(96_000u32.to_le_bytes());
+        wav.extend(576_000u32.to_le_bytes());
+        wav.extend(6u16.to_le_bytes());
+        wav.extend(24u16.to_le_bytes());
+        wav.extend(b"data");
+        wav.extend(600u32.to_le_bytes());
+        wav.extend([0u8; 600]);
+        let size = u32::try_from(wav.len() - 8).unwrap();
+        wav[4..8].copy_from_slice(&size.to_le_bytes());
+
+        assert_eq!(header_bit_depth(&wav), Some(24));
+
+        let mut flac = b"fLaC\0\0\0\x22".to_vec();
+        flac.extend([0u8; 10]);
+        flac.extend([0x0a, 0xc4, 0x42, 0xf0]);
+        assert_eq!(header_bit_depth(&flac), Some(16));
+
+        let mut alac = b"\0\0\0\x20ftypM4A \0\0\0\x24alac\0\0\0\0".to_vec();
+        alac.extend([0, 0, 0x10, 0, 0, 24, 40, 10]);
+        assert_eq!(header_bit_depth(&alac), Some(24));
+        assert_eq!(header_bit_depth(&[0u8; 64]), None);
+    }
 
     #[test]
     fn only_info_frames_without_a_frame_count_are_skipped() {

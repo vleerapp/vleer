@@ -185,15 +185,14 @@ pub enum AudioOrigin {
 pub struct AudioInfo {
     pub origin: AudioOrigin,
     pub format: Option<String>,
-    pub bitrate: Option<i32>,
+    pub quality: Option<String>,
     pub transcoded: bool,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct PlaybackSource {
-    pub lufs: Option<f32>,
+    pub gain: f32,
     pub is_remote: bool,
-    pub info: AudioInfo,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
