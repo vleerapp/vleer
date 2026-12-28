@@ -1,0 +1,1 @@
+char vleer_fairplay_android_stub;

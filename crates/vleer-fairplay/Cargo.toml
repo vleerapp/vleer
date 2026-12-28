@@ -1,0 +1,47 @@
+[package]
+name = "vleer-fairplay"
+description = "Apple Music playback through Apple's own Android FairPlay libraries."
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+homepage.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[lib]
+name = "vleer_fairplay"
+
+[[bin]]
+name = "vleer-fairplay"
+path = "src/bin/helper.rs"
+
+[[bin]]
+name = "vleer-fairplay-convert"
+path = "src/bin/convert/main.rs"
+required-features = ["convert"]
+
+[features]
+convert = ["dep:capstone"]
+images = []
+
+[target.'cfg(any(all(any(target_os = "linux", target_os = "android"), any(target_arch = "x86_64", target_arch = "aarch64")), all(target_vendor = "apple", target_arch = "aarch64")))'.dependencies]
+libc = { workspace = true }
+serde_json = { workspace = true }
+tracing = { workspace = true }
+sha2 = "0.11.3"
+ureq = { workspace = true }
+webpki-root-certs = { workspace = true }
+tracing-subscriber = { workspace = true }
+
+[target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
+libloading = "0.9.1"
+
+[target.'cfg(any(all(target_os = "linux", target_arch = "aarch64"), all(target_vendor = "apple", target_arch = "aarch64")))'.dependencies]
+libz-sys = { version = "1.1.33", default-features = false }
+
+[dependencies]
+capstone = { version = "0.14.0", default-features = false, features = ["std", "full", "arch_arm64"], optional = true }
+
+[build-dependencies]
+cc = "1.16.0"
+

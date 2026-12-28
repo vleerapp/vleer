@@ -45,6 +45,7 @@ unicode-segmentation = "1.14.0"
 ureq = { version = "3.6.1", features = ["json"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["blocking", "rustls", "http2", "query"] }
 uuid = { version = "1.30.0", features = ["serde", "v4"] }
+webpki-root-certs = "1.0.12"
 semver = "1.0.28"
 minisign-verify = "0.3.2"
 spectrum-analyzer = "2.0.0"
@@ -59,6 +60,7 @@ serde_json = "1.0.157"
 serde-saphyr = { version = "3.2.0", default-features = false, features = ["deserialize"] }
 keyring = "4.2.0"
 keyring-core = "1.1.1"
+sys-locale = "0.3.2"
 apple-native-keyring-store = { version = "1.0.3", features = ["protected"] }
 uniffi = "0.33.0"
 
