@@ -20,6 +20,7 @@ let package = Package(
                 .linkedFramework("CoreFoundation"),
                 .linkedLibrary("iconv"),
                 .linkedLibrary("c++"),
+                .linkedLibrary("z"),
             ]
         ),
     ],
