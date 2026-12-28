@@ -8,7 +8,6 @@ struct SongRow: View {
     let index: Int
     var playlistId: String?
     var topSeparator = false
-    var dotsColor = Theme.textMuted
     var inList = true
 
     var body: some View {
@@ -42,7 +41,7 @@ struct SongRow: View {
             Menu {
                 MenuItems(target: .song(song, playlistId: playlistId))
             } label: {
-                DIcon(name: "dots", color: dotsColor)
+                DIcon(name: "dots", color: Theme.textSecondary)
                     .frame(width: Theme.icon + Theme.gapSmall, height: Theme.rowArt)
                     .contentShape(Rectangle())
             }

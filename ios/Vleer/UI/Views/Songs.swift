@@ -49,7 +49,7 @@ struct SongsView: View {
                         LetterHeader(letter: letter)
                     }
                     ForEach(group.items, id: \.index) { entry in
-                        SongRow(song: entry.item, queue: rows, index: entry.index, dotsColor: Theme.text, inList: false)
+                        SongRow(song: entry.item, queue: rows, index: entry.index, inList: false)
                     }
                 }
             }

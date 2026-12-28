@@ -95,7 +95,7 @@ struct SearchView: View {
                 Menu {
                     MenuItems(target: .song(SongInfo.stub(id: hit.id)))
                 } label: {
-                    DIcon(name: "dots", color: Theme.text)
+                    DIcon(name: "dots", color: Theme.textSecondary)
                         .frame(width: Theme.icon + Theme.gapSmall, height: Theme.rowArt)
                         .contentShape(Rectangle())
                 }

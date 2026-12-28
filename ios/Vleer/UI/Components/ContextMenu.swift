@@ -355,7 +355,7 @@ struct MoreMenuButton: View {
         Menu {
             MenuItems(target: target, onRemoved: onRemoved, isOwnPage: true)
         } label: {
-            DIcon(name: "dots", color: Theme.text)
+            DIcon(name: "dots", color: Theme.textSecondary)
         }
     }
 }

@@ -4,6 +4,7 @@ import androidx.compose.foundation.IndicationNodeFactory
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.PressInteraction
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
@@ -46,6 +47,7 @@ object Vleer {
     val gapSmall = 8.dp
     val section = 32.dp
     val rowArt = 52.dp
+    val panel = RoundedCornerShape(26.dp)
 }
 
 private val Mono = FontFamily(
@@ -145,7 +147,13 @@ fun VleerTheme(content: @Composable () -> Unit) {
             labelMedium = Type.subtext,
             labelSmall = Type.subtext,
         ),
-        shapes = Shapes(),
+        shapes = Shapes(
+            extraSmall = Vleer.panel,
+            small = RoundedCornerShape(12.dp),
+            medium = RoundedCornerShape(16.dp),
+            large = Vleer.panel,
+            extraLarge = RoundedCornerShape(34.dp),
+        ),
     ) {
         CompositionLocalProvider(LocalIndication provides Press, content = content)
     }

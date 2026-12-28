@@ -135,7 +135,7 @@ fun Search(request: Int) {
                             }
                         },
                     ) {
-                        if (song) IconTap(R.drawable.ic_dots, modifier = Modifier.width(32.dp)) { Ui.menu = hit.target() }
+                        if (song) IconTap(R.drawable.ic_dots, Vleer.textSecondary, Modifier.width(32.dp)) { Ui.menu = hit.target() }
                     }
                 }
             }

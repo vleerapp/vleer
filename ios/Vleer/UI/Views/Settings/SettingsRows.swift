@@ -10,6 +10,7 @@ struct SettingsGroup<Content: View>: View {
         }
         .frame(maxWidth: .infinity)
         .background(Theme.element)
+        .clipShape(Theme.panelShape)
     }
 }
 
@@ -254,7 +255,7 @@ struct SettingsField: View {
             }
             .padding(.horizontal, 20)
             .frame(minHeight: 52)
-            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+            .background(Color(.secondarySystemGroupedBackground), in: Theme.panelShape)
             if let detail {
                 Text(detail)
                     .font(Theme.subtext)

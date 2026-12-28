@@ -226,7 +226,7 @@ fun SortButton(state: SortState) {
 
 @Composable
 private fun MoreButton(target: Target) {
-    CircleButton(R.drawable.ic_dots, width = 44.dp, modifier = Modifier.size(44.dp)) { Ui.menu = target }
+    CircleButton(R.drawable.ic_dots, Modifier.size(44.dp), Vleer.textSecondary, 44.dp) { Ui.menu = target }
 }
 
 @Composable
@@ -503,7 +503,6 @@ private fun Songs() {
             { Engine.player.play(all, index) },
             { Ui.menu = Target.Song(song) },
             separator = index < all.lastIndex,
-            dots = Vleer.text,
         )
     }
 }

@@ -116,7 +116,7 @@ fun Page(title: String, root: Boolean = false, content: @Composable ColumnScope.
 
 @Composable
 private fun Group(content: @Composable ColumnScope.() -> Unit) {
-    Column(Modifier.fillMaxWidth().background(Vleer.element), content = content)
+    Column(Modifier.fillMaxWidth().clip(Vleer.panel).background(Vleer.element), content = content)
 }
 
 @Composable
@@ -315,7 +315,7 @@ private fun NumberField(value: Float, range: ClosedFloatingPointRange<Float>, de
     BasicTextField(
         text,
         { text = it },
-        modifier.height(36.dp).background(Vleer.elementHover).onFocusChanged {
+        modifier.height(36.dp).clip(CircleShape).background(Vleer.elementHover).onFocusChanged {
             if (focused && !it.isFocused) {
                 val next = (text.replace(',', '.').toFloatOrNull() ?: value).coerceIn(range)
                 text = format(next)
@@ -336,7 +336,7 @@ private fun NumberField(value: Float, range: ClosedFloatingPointRange<Float>, de
 fun StatusList(modifier: Modifier = Modifier) {
     val messages = Store.live("status", 700, emptyList()) { statusMessages() }
     if (messages.isEmpty()) return
-    Column(modifier.fillMaxWidth().background(Vleer.element)) {
+    Column(modifier.fillMaxWidth().clip(Vleer.panel).background(Vleer.element)) {
         messages.forEach { message ->
             Column(
                 Modifier.fillMaxWidth().padding(horizontal = Vleer.gap, vertical = 12.dp),
@@ -599,7 +599,7 @@ private fun EqualizerPage() {
             }
         }
         Column(
-            Modifier.fillMaxWidth().background(Vleer.element).padding(Vleer.gap),
+            Modifier.fillMaxWidth().clip(Vleer.panel).background(Vleer.element).padding(Vleer.gap),
             verticalArrangement = Arrangement.spacedBy(Vleer.gapSmall),
         ) {
             Row(horizontalArrangement = Arrangement.spacedBy(Vleer.gapSmall)) {

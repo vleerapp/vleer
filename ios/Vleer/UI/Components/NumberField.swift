@@ -18,7 +18,7 @@ struct NumberField: View {
             .focused($focused)
             .onSubmit(commit)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(Theme.elementHover)
+            .background(Theme.elementHover, in: Capsule())
             .onAppear { text = format(value) }
             .onChange(of: value) { _, newValue in
                 if !focused {

@@ -291,7 +291,6 @@ fun SongRow(
     modifier: Modifier = Modifier,
     separator: Boolean = true,
     topSeparator: Boolean = false,
-    dots: Color = Vleer.textMuted,
 ) {
     Row(
         modifier.fillMaxWidth()
@@ -311,7 +310,7 @@ fun SongRow(
             Line(song.artist, Vleer.textSecondary, Type.subtext)
         }
         SongStatus(song.id)
-        IconTap(R.drawable.ic_dots, dots, Modifier.width(32.dp), size = 32.dp, onClick = onMenu)
+        IconTap(R.drawable.ic_dots, Vleer.textSecondary, Modifier.width(32.dp), size = 32.dp, onClick = onMenu)
     }
 }
 

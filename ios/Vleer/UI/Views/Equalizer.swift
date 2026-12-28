@@ -31,10 +31,12 @@ struct EqualizerView: View {
                     .padding(.vertical, 12)
                 }
 
-                bands
+                if enabled {
+                    bands
 
-                DesktopButton(title: "Reset", icon: "eraser") {
-                    gains = Array(repeating: 0, count: gains.count)
+                    DesktopButton(title: "Reset", icon: "eraser") {
+                        gains = Array(repeating: 0, count: gains.count)
+                    }
                 }
             }
             .padding(.horizontal, Theme.margin)
@@ -52,7 +54,7 @@ struct EqualizerView: View {
     private var bands: some View {
         bandRows
             .padding(Theme.gap)
-            .background(Theme.element)
+            .background(Theme.element, in: Theme.panelShape)
     }
 
     private var bandRows: some View {

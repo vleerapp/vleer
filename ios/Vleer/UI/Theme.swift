@@ -33,6 +33,7 @@ enum Theme {
     static let gapSmall: CGFloat = 8
     static let section: CGFloat = 32
     static let rowArt: CGFloat = 52
+    static let panelShape = RoundedRectangle(cornerRadius: 26, style: .continuous)
     static let icon: CGFloat = 24
 
     static func mono(_ name: String, _ size: CGFloat, _ style: UIFont.TextStyle) -> UIFont {
