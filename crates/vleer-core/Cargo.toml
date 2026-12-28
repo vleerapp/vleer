@@ -56,7 +56,7 @@ keyring = { workspace = true }
 rust-embed = { workspace = true, features = ["debug-embed"] }
 
 [target."cfg(unix)".dependencies]
-libc = "0.2.191"
+libc = "0.2.192"
 
 [dev-dependencies]
 tracing-subscriber = { workspace = true }

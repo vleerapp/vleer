@@ -45,6 +45,8 @@ mod platform {
         })
     });
 
+    type Activate = Box<dyn Fn(&mut VleerTray, Option<String>) + Send>;
+
     struct VleerTray {
         playing: bool,
         now_playing: Option<String>,
@@ -53,14 +55,14 @@ mod platform {
     }
 
     impl VleerTray {
-        fn command(command: fn() -> PlaybackCommand) -> Box<dyn Fn(&mut Self) + Send> {
-            Box::new(move |tray| {
+        fn command(command: fn() -> PlaybackCommand) -> Activate {
+            Box::new(move |tray, _| {
                 let _ = tray.playback.send(command());
             })
         }
 
-        fn event(event: fn() -> TrayEvent) -> Box<dyn Fn(&mut Self) + Send> {
-            Box::new(move |tray| {
+        fn event(event: fn() -> TrayEvent) -> Activate {
+            Box::new(move |tray, _| {
                 let _ = tray.events.unbounded_send(event());
             })
         }
@@ -83,7 +85,7 @@ mod platform {
             ICON.clone().into_iter().collect()
         }
 
-        fn activate(&mut self, _x: i32, _y: i32) {
+        fn activate(&mut self, _x: i32, _y: i32, _token: Option<String>) {
             let _ = self.events.unbounded_send(TrayEvent::Show);
         }
 
