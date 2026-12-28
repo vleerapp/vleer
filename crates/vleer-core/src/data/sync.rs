@@ -1,7 +1,10 @@
+use crate::data::catalog::{self, Suggest};
 use crate::data::config::Config;
 use crate::data::db::{Database, plan_favorite, plan_playlist};
-use crate::data::models::{Cuid, RemoteSong, Server, ServerEntry, SyncStats};
-use crate::data::subsonic::{AuthKind, Client, Marker, is_juuz_song_id, normalize_url};
+use crate::data::models::{Cuid, RemoteSong, Server, ServerEntry, ServerKind, SyncStats};
+use crate::data::subsonic::{
+    AuthKind, Client, Marker, PLAIN_PASSWORD_NEEDED, RemotePlaylist, is_juuz_song_id, normalize_url,
+};
 use crate::events::{BackgroundUiEvent, BackgroundUiNotifier};
 use crate::executor::{Executor, Task};
 use anyhow::{Context, Result, anyhow, bail};
@@ -12,10 +15,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tracing::{info, warn};
+use vleer_apple::{self as apple, AppleError};
 
 const REFRESH_GAP: Duration = Duration::from_secs(60);
 const EDIT_DELAY: Duration = Duration::from_secs(3);
 const SECRETS_FILE: &str = "server-secrets.toml";
+const APPLE_NAME: &str = "Apple Music";
+const APPLE_SIGNED_OUT: &str = "signed out of apple music, sign in again";
 
 #[cfg(not(any(target_os = "ios", target_os = "android", test)))]
 mod os_keyring {
@@ -251,6 +257,10 @@ pub fn load_secret(db: &Database, server_id: &Cuid) -> Result<String> {
     os_keyring::get(server_id).map_err(|e| anyhow!("could not read the saved login: {e}"))
 }
 
+pub fn playback_secret_id(server_id: &Cuid) -> Cuid {
+    Cuid::from(format!("{server_id}:fairplay"))
+}
+
 fn delete_secret(db: &Database, server_id: &Cuid) -> Result<()> {
     let path = secret_file(db);
     let mut secrets = read_secret_file(&path)?;
@@ -315,6 +325,7 @@ pub fn sync_with_client(
     force: bool,
     report: &dyn Fn(SyncProgress),
 ) -> Result<Option<SyncStats>> {
+    ensure_subsonic(server)?;
     let local = if client.info.derives_song_ids_from_audio() {
         Some(db.local_audio_fingerprints()?)
     } else {
@@ -410,6 +421,209 @@ pub fn sync_with_client(
     Ok(Some(stats))
 }
 
+fn sync_apple(
+    db: &Database,
+    server: &Server,
+    session: &apple::Session,
+    force: bool,
+    report: &dyn Fn(SyncProgress),
+) -> Result<(Option<SyncStats>, PlaylistOutcome)> {
+    let storefront = session.storefront()?;
+    let marker = session.library_marker()?;
+    let stats = if !force && server.sync_marker.as_deref() == Some(marker.as_str()) {
+        None
+    } else {
+        Some(read_apple_songs(db, server, session, &marker, report)?)
+    };
+    let source = ApplePlaylists {
+        session,
+        storefront: &storefront,
+    };
+    let playlists = playlists_or_log(db, server, &source);
+    if let Err(e) = push_apple_favorites(db, server, session) {
+        warn!("favorite sync of {} failed: {e:#}", server.name);
+    }
+    Ok((stats, playlists))
+}
+
+fn read_apple_songs(
+    db: &Database,
+    server: &Server,
+    session: &apple::Session,
+    marker: &str,
+    report: &dyn Fn(SyncProgress),
+) -> Result<SyncStats> {
+    let songs = session.all_library_songs(&|ratio, songs| {
+        report(SyncProgress {
+            stage: "Downloading the song list",
+            songs,
+            total: None,
+            ratio: ratio.map(|ratio| ratio * 0.85),
+        })
+    })?;
+    let stage = |stage, ratio| {
+        report(SyncProgress {
+            stage,
+            songs: songs.len(),
+            total: Some(songs.len()),
+            ratio: Some(ratio),
+        })
+    };
+    stage("Matching songs", 0.88);
+    stage("Saving", 0.94);
+    let stats = db.apply_server_listing(
+        &server.id,
+        &songs,
+        true,
+        Some(marker),
+        server.sync_marker.as_deref(),
+    )?;
+    db.merge_local_with_server_copies()?;
+    db.split_joined_credits()?;
+    db.rebuild_search_index();
+    Ok(stats)
+}
+
+fn push_apple_favorites(db: &Database, server: &Server, session: &apple::Session) -> Result<()> {
+    let mut bases = Vec::new();
+    for (source, remote, _, local, base) in db.favorite_links(&server.id)? {
+        if local == base.unwrap_or(false) {
+            continue;
+        }
+        let sent = if local {
+            session.love(&remote)
+        } else {
+            session.unlove(&remote)
+        };
+        match sent {
+            Ok(()) => bases.push((source, local)),
+            Err(e) => warn!("could not update a favorite on {}: {e:#}", server.name),
+        }
+    }
+    db.apply_favorites(&[], &bases)
+}
+
+fn playlists_or_log(
+    db: &Database,
+    server: &Server,
+    source: &impl PlaylistSource,
+) -> PlaylistOutcome {
+    sync_playlists(db, server, source).unwrap_or_else(|e| {
+        warn!("playlist sync of {} failed: {e:#}", server.name);
+        PlaylistOutcome {
+            changed: false,
+            covers: Vec::new(),
+        }
+    })
+}
+
+fn failure_text(error: &anyhow::Error) -> String {
+    match error.downcast_ref::<AppleError>() {
+        Some(AppleError::SignedOut(_)) => APPLE_SIGNED_OUT.to_string(),
+        _ => error.to_string(),
+    }
+}
+
+trait PlaylistSource {
+    fn list_playlists(&self) -> Result<Vec<RemotePlaylist>>;
+    fn playlist_entries(&self, id: &str) -> Result<Vec<String>>;
+    fn username(&self) -> Option<&str>;
+    fn update_playlist(&self, id: &str, add: &[String], remove: &[usize]) -> Result<()>;
+    fn create_playlist(&self, name: &str, songs: &[String]) -> Result<String>;
+    fn follows_names(&self) -> bool {
+        false
+    }
+    fn can_remove(&self) -> bool {
+        true
+    }
+    fn owns(&self, owner: Option<&str>) -> bool {
+        match (owner, self.username()) {
+            (Some(owner), Some(me)) => owner.eq_ignore_ascii_case(me),
+            _ => false,
+        }
+    }
+}
+
+impl PlaylistSource for Client {
+    fn list_playlists(&self) -> Result<Vec<RemotePlaylist>> {
+        Client::list_playlists(self)
+    }
+
+    fn playlist_entries(&self, id: &str) -> Result<Vec<String>> {
+        Client::playlist_entries(self, id)
+    }
+
+    fn username(&self) -> Option<&str> {
+        Client::username(self)
+    }
+
+    fn update_playlist(&self, id: &str, add: &[String], remove: &[usize]) -> Result<()> {
+        Client::update_playlist(self, id, add, remove)
+    }
+
+    fn create_playlist(&self, name: &str, songs: &[String]) -> Result<String> {
+        Client::create_playlist(self, name, songs)
+    }
+}
+
+struct ApplePlaylists<'a> {
+    session: &'a apple::Session,
+    storefront: &'a str,
+}
+
+impl PlaylistSource for ApplePlaylists<'_> {
+    fn list_playlists(&self) -> Result<Vec<RemotePlaylist>> {
+        self.session.library_playlists()
+    }
+
+    fn playlist_entries(&self, id: &str) -> Result<Vec<String>> {
+        self.session.library_playlist_tracks(id, self.storefront)
+    }
+
+    fn username(&self) -> Option<&str> {
+        None
+    }
+
+    fn update_playlist(&self, id: &str, add: &[String], _remove: &[usize]) -> Result<()> {
+        if add.is_empty() {
+            return Ok(());
+        }
+        self.session.add_playlist_tracks(id, add)
+    }
+
+    fn create_playlist(&self, name: &str, songs: &[String]) -> Result<String> {
+        self.session.create_playlist(name, songs)
+    }
+
+    fn follows_names(&self) -> bool {
+        true
+    }
+
+    fn can_remove(&self) -> bool {
+        false
+    }
+
+    fn owns(&self, _owner: Option<&str>) -> bool {
+        true
+    }
+}
+
+trait CoverSource {
+    fn cover(&self, id: &str) -> Result<Vec<u8>>;
+}
+
+impl CoverSource for Client {
+    fn cover(&self, id: &str) -> Result<Vec<u8>> {
+        self.cover_art(id, 600)
+    }
+}
+
+impl CoverSource for apple::Session {
+    fn cover(&self, id: &str) -> Result<Vec<u8>> {
+        apple::Session::cover(self, id)
+    }
+}
+
 fn first_positions(list: &[String], wanted: &[String]) -> Vec<usize> {
     let mut used = vec![false; list.len()];
     wanted
@@ -423,6 +637,7 @@ fn first_positions(list: &[String], wanted: &[String]) -> Vec<usize> {
 }
 
 pub fn sync_favorites(db: &Database, server: &Server, client: &Client) -> Result<bool> {
+    ensure_subsonic(server)?;
     let starred = client.starred_song_ids()?;
     let links = db.favorite_links(&server.id)?;
     let believed = links.iter().filter(|link| link.4 == Some(true)).count();
@@ -517,8 +732,8 @@ fn remote_ids_for_local(
 
 fn sync_one_playlist(
     db: &Database,
-    client: &Client,
-    list: &crate::data::subsonic::RemotePlaylist,
+    client: &impl PlaylistSource,
+    list: &RemotePlaylist,
     entries: &[String],
     link: &(Cuid, Cuid, bool),
     songs: &crate::data::db::ServerSongMap,
@@ -549,14 +764,17 @@ fn sync_one_playlist(
         changed = true;
     }
 
-    let owner_is_me = match (&list.owner, client.username()) {
-        (Some(owner), Some(me)) => owner.eq_ignore_ascii_case(me),
-        _ => false,
+    let removing: &[String] = if client.can_remove() {
+        &plan.push_remove
+    } else {
+        &[]
     };
     let mut after = entries.to_vec();
-    if owner_is_me && !list.readonly && (!plan.push_add.is_empty() || !plan.push_remove.is_empty())
+    if client.owns(list.owner.as_deref())
+        && !list.readonly
+        && (!plan.push_add.is_empty() || !removing.is_empty())
     {
-        let indexes = first_positions(entries, &plan.push_remove);
+        let indexes = first_positions(entries, removing);
         client.update_playlist(&list.id, &plan.push_add, &indexes)?;
         let mut removed = vec![false; entries.len()];
         for index in &indexes {
@@ -574,7 +792,12 @@ fn sync_one_playlist(
     Ok(changed)
 }
 
-pub fn sync_playlists(db: &Database, server: &Server, client: &Client) -> Result<PlaylistOutcome> {
+#[allow(private_bounds)]
+pub fn sync_playlists(
+    db: &Database,
+    server: &Server,
+    client: &impl PlaylistSource,
+) -> Result<PlaylistOutcome> {
     let songs = db.server_song_map(&server.id)?;
     let remote_lists = client.list_playlists()?;
     let linked = db.synced_playlists(&server.id)?;
@@ -620,6 +843,18 @@ pub fn sync_playlists(db: &Database, server: &Server, client: &Client) -> Result
             changed = true;
             continue;
         };
+        if client.follows_names()
+            && let Some(playlist) = db.get_playlist(&link.1)?
+            && playlist.name != list.name
+        {
+            db.upsert_playlist(
+                &link.1,
+                &list.name,
+                playlist.image_id.as_deref(),
+                playlist.pinned,
+            )?;
+            changed = true;
+        }
         match sync_one_playlist(db, client, list, &entries, link, &songs) {
             Ok(pulled) => changed |= pulled,
             Err(e) => {
@@ -651,10 +886,11 @@ pub struct PushOutcome {
     pub skipped: usize,
 }
 
+#[allow(private_bounds)]
 pub fn push_playlist(
     db: &Database,
     server: &Server,
-    client: &Client,
+    client: &impl PlaylistSource,
     playlist_id: &Cuid,
 ) -> Result<PushOutcome> {
     if db.playlist_server_ids(playlist_id)?.contains(&server.id) {
@@ -684,7 +920,15 @@ pub fn push_playlist(
     })
 }
 
+fn ensure_subsonic(server: &Server) -> Result<()> {
+    if server.kind != ServerKind::Subsonic {
+        bail!("{} is not an opensubsonic server", server.name);
+    }
+    Ok(())
+}
+
 fn connect_saved(db: &Database, server: &Server) -> Result<Client> {
+    ensure_subsonic(server)?;
     let auth = AuthKind::parse(&server.auth).context("unknown login type")?;
     let secret = load_secret(db, &server.id)?;
     Client::connect(
@@ -698,8 +942,9 @@ fn connect_saved(db: &Database, server: &Server) -> Result<Client> {
 async fn fetch_server_covers(
     db: &Database,
     server: &Server,
-    client: &Client,
+    source: &impl CoverSource,
     playlists: Vec<(Cuid, String)>,
+    artists: Vec<(Cuid, String)>,
 ) -> bool {
     use crate::data::images::prepare_image;
     let mut stored = false;
@@ -714,7 +959,7 @@ async fn fetch_server_covers(
         if let Some(id) = known {
             return Some((id, None));
         }
-        let bytes = match client.cover_art(cover, 600) {
+        let bytes = match source.cover(cover) {
             Ok(bytes) => bytes,
             Err(_) => {
                 failed.insert(cover.to_string());
@@ -740,6 +985,15 @@ async fn fetch_server_covers(
         }
     }
 
+    for (artist, cover) in artists {
+        if let Some((image_id, encoded)) = load(&cover).await
+            && let Ok(done) = db.set_artist_image_if_missing(&artist, &image_id, encoded.as_deref())
+        {
+            written.lock().unwrap().insert(cover.clone(), image_id);
+            stored |= done;
+        }
+    }
+
     let songs = db
         .songs_needing_server_cover(&server.id)
         .unwrap_or_default();
@@ -747,6 +1001,7 @@ async fn fetch_server_covers(
         if let Some((image_id, encoded)) = load(&cover).await
             && db
                 .store_song_image(&song, &image_id, encoded.as_deref())
+                .and_then(|()| db.apply_server_cover(&server.id, &song, &cover))
                 .is_ok()
         {
             written.lock().unwrap().insert(cover.clone(), image_id);
@@ -763,6 +1018,11 @@ pub struct Login {
     pub password: String,
     pub api_key: String,
     pub allow_plain_password: bool,
+}
+
+pub enum AppleLogin {
+    MusicToken(String),
+    Account { apple_id: String, password: String },
 }
 
 #[derive(Clone, Debug)]
@@ -782,10 +1042,17 @@ pub enum ConnectStatus {
     Failed(String),
 }
 
+impl ConnectStatus {
+    pub fn needs_plain_password(&self) -> bool {
+        matches!(self, Self::Failed(message) if message == PLAIN_PASSWORD_NEEDED)
+    }
+}
+
 #[derive(Default)]
 struct State {
     servers: HashMap<Cuid, ServerStatus>,
     removing: HashSet<Cuid>,
+    read: HashSet<Cuid>,
     checked: Option<Instant>,
     edits: u64,
     connect: (Option<Cuid>, ConnectStatus),
@@ -926,6 +1193,10 @@ impl SyncManager {
                 },
             );
             self.notify(BackgroundUiEvent::ServersChanged);
+            if server.kind == ServerKind::Apple {
+                self.sync_apple_server(db, &server, force).await;
+                continue;
+            }
             let outcome = (|| {
                 let auth = AuthKind::parse(&server.auth).context("unknown login type")?;
                 let secret = load_secret(db, &server.id)?;
@@ -944,16 +1215,7 @@ impl SyncManager {
                 let stats = sync_with_client(db, &server, &client, force, &|progress| {
                     self.set_progress(&server, progress)
                 })?;
-                let playlists = match sync_playlists(db, &server, &client) {
-                    Ok(outcome) => outcome,
-                    Err(e) => {
-                        warn!("playlist sync of {} failed: {e:#}", server.name);
-                        PlaylistOutcome {
-                            changed: false,
-                            covers: Vec::new(),
-                        }
-                    }
-                };
+                let playlists = playlists_or_log(db, &server, &client);
                 let favorites = sync_favorites(db, &server, &client).unwrap_or_else(|e| {
                     warn!("favorite sync of {} failed: {e:#}", server.name);
                     false
@@ -969,7 +1231,8 @@ impl SyncManager {
                     if stats.is_some() || playlists.changed || favorites {
                         self.notify(BackgroundUiEvent::LibraryDataChanged);
                     }
-                    if fetch_server_covers(db, &server, &client, playlists.covers).await {
+                    if fetch_server_covers(db, &server, &client, playlists.covers, Vec::new()).await
+                    {
                         self.notify(BackgroundUiEvent::CoversChanged);
                         self.notify(BackgroundUiEvent::LibraryDataChanged);
                     }
@@ -978,6 +1241,48 @@ impl SyncManager {
                     warn!("sync of {} failed: {e:#}", server.name);
                     self.set_server_status(&server.id, Some(ServerStatus::Failed(e.to_string())));
                 }
+            }
+        }
+    }
+
+    async fn sync_apple_server(&self, db: &Database, server: &Server, force: bool) {
+        let force = force || !self.state.lock().read.contains(&server.id);
+        let outcome = (|| {
+            let session = apple::Session::new(&load_secret(db, &server.id)?)?;
+            let (stats, playlists) = sync_apple(db, server, &session, force, &|progress| {
+                self.set_progress(server, progress)
+            })?;
+            Ok::<_, anyhow::Error>((stats, playlists, session))
+        })();
+        match outcome {
+            Ok((stats, playlists, session)) => {
+                self.set_server_status(&server.id, None);
+                let read = stats.is_some();
+                if let Some(stats) = &stats {
+                    self.state.lock().read.insert(server.id.clone());
+                    info!("synced {}: {stats:?}", server.name);
+                }
+
+                let songs_changed =
+                    stats.is_some_and(|stats| stats.added + stats.matched + stats.removed > 0);
+                if songs_changed || playlists.changed {
+                    self.notify(BackgroundUiEvent::LibraryDataChanged);
+                }
+                let artists = if read {
+                    catalog::missing_artist_artwork(db)
+                        .inspect_err(|e| warn!("could not find artist pictures: {e:#}"))
+                        .unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
+                if fetch_server_covers(db, server, &session, playlists.covers, artists).await {
+                    self.notify(BackgroundUiEvent::CoversChanged);
+                    self.notify(BackgroundUiEvent::LibraryDataChanged);
+                }
+            }
+            Err(e) => {
+                warn!("sync of {} failed: {e:#}", server.name);
+                self.set_server_status(&server.id, Some(ServerStatus::Failed(failure_text(&e))));
             }
         }
     }
@@ -1012,7 +1317,10 @@ impl SyncManager {
         self.executor
             .spawn(async move {
                 let saved = {
-                    let _running = manager.running.lock().await;
+                    let _running = match target {
+                        Some(_) => Some(manager.running.lock().await),
+                        None => None,
+                    };
                     match &target {
                         Some(id) => update_existing_server(&db, id, &login),
                         None => save_new_server(&db, &login),
@@ -1037,6 +1345,44 @@ impl SyncManager {
             .detach();
     }
 
+    pub fn connect_apple(&self, db: Database, target: Option<Cuid>, login: AppleLogin) {
+        if self.is_connecting() {
+            return;
+        }
+        self.set_connect_status(target.clone(), ConnectStatus::Connecting);
+        let manager = self.clone();
+        self.executor
+            .spawn(async move {
+                let saved = {
+                    let _running = match target {
+                        Some(_) => Some(manager.running.lock().await),
+                        None => None,
+                    };
+                    verify_apple_account(&db, login)
+                };
+                match saved {
+                    Ok(id) => {
+                        manager.notify(BackgroundUiEvent::ServerConfigChanged);
+                        manager.set_connect_status(
+                            target,
+                            ConnectStatus::Connected { secret_file: None },
+                        );
+                        manager.sync_servers(&db, true, Some(&id)).await;
+                    }
+                    Err(e) => {
+                        let message = match e.downcast_ref::<AppleError>() {
+                            Some(AppleError::SignedOut(_)) => {
+                                "apple music did not accept this login, try again".to_string()
+                            }
+                            _ => e.to_string(),
+                        };
+                        manager.set_connect_status(target, ConnectStatus::Failed(message))
+                    }
+                }
+            })
+            .detach();
+    }
+
     pub fn push_playlist(&self, db: Database, playlist_id: Cuid, server_id: Cuid) {
         use crate::status::StatusColor;
         const STATUS_KEY: &str = "playlist.push";
@@ -1050,8 +1396,21 @@ impl SyncManager {
                         .into_iter()
                         .find(|server| server.id == server_id)
                         .context("this server was removed")?;
-                    let client = connect_saved(&db, &server)?;
-                    let pushed = push_playlist(&db, &server, &client, &playlist_id)?;
+                    let pushed = match server.kind {
+                        ServerKind::Subsonic => {
+                            let client = connect_saved(&db, &server)?;
+                            push_playlist(&db, &server, &client, &playlist_id)?
+                        }
+                        ServerKind::Apple => {
+                            let session = apple::Session::new(&load_secret(&db, &server.id)?)?;
+                            let storefront = session.storefront()?;
+                            let source = ApplePlaylists {
+                                session: &session,
+                                storefront: &storefront,
+                            };
+                            push_playlist(&db, &server, &source, &playlist_id)?
+                        }
+                    };
                     Ok::<_, anyhow::Error>((server.name, pushed))
                 })();
                 let (text, color) = match outcome {
@@ -1070,7 +1429,7 @@ impl SyncManager {
                         StatusColor::Accent,
                     ),
                     Err(e) => (
-                        format!("Could not upload the playlist: {e}"),
+                        format!("Could not upload the playlist: {}", failure_text(&e)),
                         StatusColor::Warning,
                     ),
                 };
@@ -1087,16 +1446,62 @@ impl SyncManager {
             .detach();
     }
 
+    pub fn report_save_failure(&self, error: &anyhow::Error) {
+        self.report_failure("Could not add the song to your library", error);
+    }
+
+    pub fn suggest(&self, db: &Database, song_id: &Cuid, wanted: Option<Suggest>) {
+        match catalog::suggest(db, song_id, wanted) {
+            Ok(()) => self.note(
+                match wanted {
+                    Some(Suggest::More) => "Apple Music will suggest more like this",
+                    Some(Suggest::Less) => "Apple Music will suggest less like this",
+                    None => "Suggestion undone on Apple Music",
+                }
+                .to_string(),
+                crate::status::StatusColor::Accent,
+            ),
+            Err(e) => self.report_failure("Could not tell Apple Music", &e),
+        }
+    }
+
+    pub fn report_failure(&self, what: &str, error: &anyhow::Error) {
+        warn!("{what}: {error:#}");
+        self.note(
+            format!("{what}: {}", failure_text(error)),
+            crate::status::StatusColor::Warning,
+        );
+    }
+
+    pub fn note(&self, text: String, color: crate::status::StatusColor) {
+        const STATUS_KEY: &str = "library.save";
+        crate::status::status().set(STATUS_KEY, text, None, color);
+        let executor = self.executor.clone();
+        self.executor
+            .spawn(async move {
+                executor.timer(std::time::Duration::from_secs(8)).await;
+                crate::status::status().clear(STATUS_KEY);
+            })
+            .detach();
+    }
+
     pub fn remove_server(&self, db: Database, server_id: Cuid) {
         self.state.lock().removing.insert(server_id.clone());
         let manager = self.clone();
         self.executor
             .spawn(async move {
                 let downloads = db.download_files_for_server(&server_id).unwrap_or_default();
+                #[cfg(apple_playback)]
+                let apple_source = db.get_servers().is_ok_and(|servers| {
+                    servers
+                        .iter()
+                        .any(|server| server.id == server_id && server.kind == ServerKind::Apple)
+                });
                 match db.remove_server(&server_id) {
                     Ok(removal) => {
                         crate::data::downloads::delete_files(&downloads);
                         crate::data::streaming::forget_client(&server_id);
+                        catalog::forget(&server_id);
                         info!(
                             "removed server, {} songs only it held, {} moved to another copy",
                             removal.removed,
@@ -1104,6 +1509,12 @@ impl SyncManager {
                         );
                         if let Err(e) = delete_secret(&db, &server_id) {
                             warn!("could not delete the saved login: {e}");
+                        }
+
+                        let _ = delete_secret(&db, &playback_secret_id(&server_id));
+                        #[cfg(apple_playback)]
+                        if apple_source {
+                            crate::data::apple_stream::sign_out(&db);
                         }
                         manager.set_server_status(&server_id, None);
                         manager.notify(BackgroundUiEvent::ServerConfigChanged);
@@ -1255,6 +1666,82 @@ fn save_new_server(db: &Database, login: &Login) -> Result<Saved> {
     Ok(Saved { id, secret_file })
 }
 
+fn verify_apple_account(db: &Database, login: AppleLogin) -> Result<Cuid> {
+    match login {
+        AppleLogin::MusicToken(token) => {
+            let token = token.trim();
+            if token.is_empty() {
+                bail!("paste your music token first");
+            }
+            apple::Session::new(token)?.storefront()?;
+            let server_id = save_apple_account(db, token)?;
+            clear_playback_account(db, &server_id)?;
+            Ok(server_id)
+        }
+        AppleLogin::Account { apple_id, password } => {
+            let apple_id = apple_id.trim();
+            let password = playback_password(db, apple_id, password)?;
+            let token = apple_account_token(db, apple_id, &password)?;
+            apple::Session::new(&token)?.storefront()?;
+            let server_id = save_apple_account(db, &token)?;
+            store_secret(db, &playback_secret_id(&server_id), &password)?;
+            db.set_server_username(&server_id, Some(apple_id))?;
+            Ok(server_id)
+        }
+    }
+}
+
+fn playback_password(db: &Database, apple_id: &str, password: String) -> Result<String> {
+    if apple_id.is_empty() {
+        bail!("enter your email");
+    }
+    if !password.is_empty() {
+        return Ok(password);
+    }
+    let saved = db.get_servers()?.into_iter().find(|server| {
+        server.kind == ServerKind::Apple && server.username.as_deref() == Some(apple_id)
+    });
+    let server = saved.context("enter your password")?;
+    load_secret(db, &playback_secret_id(&server.id)).context("enter your password")
+}
+
+#[cfg(apple_playback)]
+fn apple_account_token(db: &Database, apple_id: &str, password: &str) -> Result<String> {
+    crate::data::apple_stream::sign_in(db, apple_id, password)
+}
+
+#[cfg(not(apple_playback))]
+fn apple_account_token(_: &Database, _: &str, _: &str) -> Result<String> {
+    bail!("signing in with an email is not available on this device, use a music token")
+}
+
+fn clear_playback_account(db: &Database, server_id: &Cuid) -> Result<()> {
+    let _ = delete_secret(db, &playback_secret_id(server_id));
+    db.set_server_username(server_id, None)?;
+    #[cfg(apple_playback)]
+    crate::data::apple_stream::sign_out(db);
+    Ok(())
+}
+
+pub fn save_apple_account(db: &Database, music_token: &str) -> Result<Cuid> {
+    let existing = db
+        .get_servers()?
+        .into_iter()
+        .find(|server| server.kind == ServerKind::Apple);
+    if let Some(server) = existing {
+        store_secret(db, &server.id, music_token)?;
+        catalog::forget(&server.id);
+        return Ok(server.id);
+    }
+    let id = Cuid::new();
+    store_secret(db, &id, music_token)?;
+    if let Err(e) = db.add_apple_server(&id, APPLE_NAME, None) {
+        delete_secret(db, &id)?;
+        return Err(e);
+    }
+    Ok(id)
+}
+
 fn with_saved_secret(server: &Server, secret: String, login: &Login) -> Result<Login> {
     let mut filled = Login {
         name: login.name.clone(),
@@ -1291,6 +1778,7 @@ fn update_existing_server(db: &Database, id: &Cuid, login: &Login) -> Result<Sav
         .into_iter()
         .find(|server| &server.id == id)
         .context("this server was removed")?;
+    ensure_subsonic(&server)?;
     if normalize_url(&login.url)? != server.url {
         bail!("to use another address, remove this server and add it again");
     }
@@ -1338,6 +1826,7 @@ fn update_existing_server(db: &Database, id: &Cuid, login: &Login) -> Result<Sav
 #[cfg(test)]
 mod tests {
     use super::*;
+    use vleer_apple::mock::MockServer;
 
     #[test]
     fn file_secrets_leave_the_file_only_once_stored_securely() {
@@ -1392,6 +1881,7 @@ mod tests {
             last_synced: None,
             song_count: 0,
             scrobbles: false,
+            kind: crate::data::models::ServerKind::Subsonic,
         };
         let login = |username: &str| Login {
             name: String::new(),
@@ -2025,5 +2515,187 @@ mod tests {
         assert_eq!(now, ["s1", "s3"]);
         assert!(!sync_favorites(&db, &server, &client).unwrap(), "settled");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn apple_library(target: &str) -> (u16, String) {
+        let song = |id: &str, name: &str, track: u32| {
+            format!(
+                r#"{{"id":"{id}","type":"library-songs","attributes":{{"name":"{name}",
+                    "albumName":"Paper Boats","artistName":"Nia Vale",
+                    "durationInMillis":{},"trackNumber":{track}}}}}"#,
+                150_000 + track * 10_000
+            )
+        };
+        let body = match target.split('?').next().unwrap_or_default() {
+            "/v1/me/storefront" => r#"{"data":[{"id":"ch"}]}"#.to_string(),
+            "/v1/me/library/songs" => format!(
+                r#"{{"data":[{},{}],"meta":{{"total":2}}}}"#,
+                song("i.one", "Harbor", 1),
+                song("i.two", "Tide", 2)
+            ),
+            "/v1/me/library/recently-added" => r#"{"data":[{"id":"l.boats"}]}"#.to_string(),
+            "/v1/me/library/playlists" => {
+                r#"{"data":[{"id":"p.mix","attributes":{"name":"Morning"}}]}"#.to_string()
+            }
+            "/v1/me/library/playlists/p.mix/tracks" => {
+                r#"{"data":[{"id":"i.two"},{"id":"i.one"}]}"#.to_string()
+            }
+            _ => return (404, String::new()),
+        };
+        (200, body)
+    }
+
+    #[test]
+    fn apple_playlists_take_the_name_apple_sends_now() {
+        let (db, dir) = temp_library("apple_rename");
+        let renamed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let now = renamed.clone();
+        let mock = MockServer::start(move |target| {
+            let (status, body) = apple_library(target);
+            if now.load(std::sync::atomic::Ordering::SeqCst) {
+                (status, body.replace("Morning", "Daybreak"))
+            } else {
+                (status, body)
+            }
+        });
+        let session = apple::Session::with_base(&mock.url, "dev", "music");
+        let id = Cuid::new();
+        db.add_apple_server(&id, APPLE_NAME, None).unwrap();
+        let sync = || {
+            let server = db.get_servers().unwrap().remove(0);
+            sync_apple(&db, &server, &session, false, &|_| {})
+                .unwrap()
+                .1
+        };
+        let names = || {
+            let server = db.get_servers().unwrap().remove(0);
+            let linked = db.synced_playlists(&server.id).unwrap();
+            let playlist = db.get_playlist(&linked["p.mix"].1).unwrap().unwrap();
+            playlist.name
+        };
+
+        sync();
+        assert_eq!(names(), "Morning");
+        renamed.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(sync().changed);
+        assert_eq!(names(), "Daybreak");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn temp_library(name: &str) -> (Database, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("vleer_{name}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        (Database::new(&dir.join("library.db")).unwrap(), dir)
+    }
+
+    #[test]
+    fn an_apple_library_and_its_playlists_sync_without_duplicates() {
+        let (db, dir) = temp_library("apple_sync");
+        let mock = MockServer::start(apple_library);
+        let session = apple::Session::with_base(&mock.url, "dev", "music");
+        let id = Cuid::new();
+        db.add_apple_server(&id, APPLE_NAME, None).unwrap();
+
+        for round in 0..2 {
+            let server = db.get_servers().unwrap().remove(0);
+            let stages = std::cell::RefCell::new(Vec::new());
+            let (stats, playlists) = sync_apple(&db, &server, &session, false, &|progress| {
+                stages.borrow_mut().push(progress.stage)
+            })
+            .unwrap();
+
+            assert_eq!(playlists.changed, round == 0);
+            if round == 0 {
+                let stats = stats.unwrap();
+                assert_eq!((stats.added, stats.removed), (2, 0));
+                assert_eq!(
+                    *stages.borrow(),
+                    ["Downloading the song list", "Matching songs", "Saving"]
+                );
+            } else {
+                assert!(stats.is_none());
+                assert!(stages.borrow().is_empty());
+            }
+            let server = db.get_servers().unwrap().remove(0);
+            assert_eq!(server.song_count, 2);
+            assert_eq!(server.sync_marker.as_deref(), Some("library:2:l.boats"));
+            assert_eq!(db.count_songs(None).unwrap(), 2);
+            assert_eq!(db.get_playlists("", 0, 10).unwrap().len(), 1);
+            let map = db.server_song_map(&id).unwrap();
+            let (_, local, _) = db.synced_playlists(&id).unwrap().remove("p.mix").unwrap();
+            assert_eq!(
+                db.playlist_songs_in_order(&local).unwrap(),
+                [
+                    map.remote_to_local["i.two"].clone(),
+                    map.remote_to_local["i.one"].clone()
+                ]
+            );
+        }
+        let server = db.get_servers().unwrap().remove(0);
+        let (stats, _) = sync_apple(&db, &server, &session, true, &|_| {}).unwrap();
+        assert_eq!(stats.unwrap().updated, 2);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_apple_login_uses_either_an_account_or_a_token() {
+        let (db, dir) = temp_library("apple_playback_account");
+        let id = save_apple_account(&db, "token").unwrap();
+        let key = playback_secret_id(&id);
+        store_secret(&db, &key, "secret").unwrap();
+        db.set_server_username(&id, Some("me")).unwrap();
+
+        let password = |id: &str, typed: &str| playback_password(&db, id, typed.to_string());
+        assert_eq!(password("me", "").unwrap(), "secret");
+        assert_eq!(password("other", "typed").unwrap(), "typed");
+        assert!(password("other", "").is_err());
+        assert!(password("", "typed").is_err());
+
+        clear_playback_account(&db, &id).unwrap();
+        assert_eq!(db.get_servers().unwrap()[0].username, None);
+        assert!(load_secret(&db, &key).is_err());
+        assert_eq!(load_secret(&db, &id).unwrap(), "token");
+
+        delete_secret(&db, &id).unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn saving_the_apple_account_again_replaces_its_token() {
+        let (db, dir) = temp_library("apple_account");
+
+        let id = save_apple_account(&db, "first").unwrap();
+        assert_eq!(save_apple_account(&db, "second").unwrap(), id);
+
+        let servers = db.get_servers().unwrap();
+        assert_eq!(servers.len(), 1);
+        assert_eq!(servers[0].kind, ServerKind::Apple);
+        assert_eq!(load_secret(&db, &id).unwrap(), "second");
+
+        let refused = connect_saved(&db, &servers[0]).err().unwrap();
+        assert!(refused.to_string().contains("not an opensubsonic server"));
+        let login = Login {
+            name: "Renamed".into(),
+            url: servers[0].url.clone(),
+            username: String::new(),
+            password: String::new(),
+            api_key: String::new(),
+            allow_plain_password: false,
+        };
+        assert!(update_existing_server(&db, &id, &login).is_err());
+
+        db.remove_server(&id).unwrap();
+        delete_secret(&db, &id).unwrap();
+        assert!(db.get_servers().unwrap().is_empty());
+        assert!(load_secret(&db, &id).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_rejected_apple_token_asks_to_sign_in_again() {
+        let signed_out = anyhow::Error::from(AppleError::SignedOut("expired".into()));
+        assert_eq!(failure_text(&signed_out), APPLE_SIGNED_OUT);
+        assert_eq!(failure_text(&anyhow!("offline")), "offline");
     }
 }

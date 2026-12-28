@@ -8,7 +8,7 @@ use crate::data::config::QualitySetting;
 use crate::data::db::Database;
 use crate::data::metadata::SeekMap;
 use crate::data::models::Cuid;
-use crate::data::streaming::{Prefetcher, Signal};
+use crate::data::streaming::{AudioInfo, Prefetcher, Signal};
 use crate::events::BackgroundUiNotifier;
 
 struct SeekHelp {
@@ -22,6 +22,7 @@ pub struct DecodedStream {
     channels: u16,
     signal: Signal,
     seek_help: Option<SeekHelp>,
+    measured: Option<AudioInfo>,
 }
 
 impl DecodedStream {
@@ -36,6 +37,7 @@ impl DecodedStream {
                 bit_depth,
             },
             seek_help: None,
+            measured: None,
         }
     }
 
@@ -51,6 +53,7 @@ impl DecodedStream {
         db: &Database,
         song_id: &Cuid,
         setting: &QualitySetting,
+        duration_ms: i32,
         measure_loudness: bool,
         notifier: Option<BackgroundUiNotifier>,
     ) -> Result<Self> {
@@ -64,6 +67,7 @@ impl DecodedStream {
                 notifier,
             );
         }
+        let measured = reader.measured_info(duration_ms);
         let prefetcher = reader.prefetcher();
         let header = reader.fork();
         let (decoder, map) = crate::data::metadata::open_remote_decoder_with_map(reader)
@@ -78,6 +82,7 @@ impl DecodedStream {
             map,
             duration,
         });
+        stream.measured = measured;
         Ok(stream)
     }
 
@@ -91,6 +96,10 @@ impl DecodedStream {
 
     pub fn signal(&self) -> Signal {
         self.signal
+    }
+
+    pub fn measured_info(&self) -> Option<&AudioInfo> {
+        self.measured.as_ref()
     }
 
     pub fn read(&mut self, out: &mut Vec<f32>, max: usize) {
@@ -170,8 +179,14 @@ mod live {
         let mut failures = 0;
         for song in pool.into_iter().take(count) {
             let started = Instant::now();
-            let mut stream = match DecodedStream::open_remote(&db, &song.id, &setting, false, None)
-            {
+            let mut stream = match DecodedStream::open_remote(
+                &db,
+                &song.id,
+                &setting,
+                song.duration,
+                false,
+                None,
+            ) {
                 Ok(stream) => stream,
                 Err(error) => {
                     failures += 1;

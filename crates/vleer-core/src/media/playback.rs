@@ -30,6 +30,23 @@ use tracing::{debug, error};
 const REMOTE_PLAYBACK_STATUS: &str = "playback.error";
 const STREAM_FAILED: &str = "Could not stream this song";
 
+pub fn report_failure(reason: impl std::fmt::Display) {
+    crate::status::status().set(
+        REMOTE_PLAYBACK_STATUS,
+        format!("Could not play this song: {reason}"),
+        None,
+        StatusColor::Warning,
+    );
+}
+
+pub fn clear_failure() {
+    crate::status::status().clear(REMOTE_PLAYBACK_STATUS);
+}
+
+pub fn report_unavailable() {
+    report_failure(crate::data::streaming::APPLE_UNAVAILABLE);
+}
+
 enum PlaybackInput {
     File(String),
     Remote(crate::data::streaming::RemoteReader, String),
@@ -629,7 +646,8 @@ impl State {
         song: &Song,
         quality: &QualitySetting,
         notifier: Option<BackgroundUiNotifier>,
-    ) -> Result<(PlaybackInput, AudioInfo)> {
+        ahead: bool,
+    ) -> Result<Option<(PlaybackInput, AudioInfo)>> {
         let local = song
             .file_path
             .clone()
@@ -640,7 +658,14 @@ impl State {
             .flatten()
             .map(|name| crate::data::downloads::downloads_dir().join(name))
             .filter(|path| path.exists());
-        let audio = audio_info(
+        if ahead
+            && local.is_none()
+            && downloaded.is_none()
+            && crate::data::streaming::needs_apple(db, &song.id)
+        {
+            return Ok(None);
+        }
+        let mut audio = audio_info(
             db,
             &song.id,
             quality,
@@ -661,10 +686,13 @@ impl State {
                         notifier,
                     );
                 }
+                if let Some(measured) = reader.measured_info(song.duration) {
+                    audio = measured;
+                }
                 PlaybackInput::Remote(reader, format!("remote:{}", song.id))
             }
         };
-        Ok((input, audio))
+        Ok(Some((input, audio)))
     }
 
     fn decode(input: PlaybackInput) -> Result<Decoded> {
@@ -885,6 +913,7 @@ impl State {
 
                 let lufs = song.lufs;
                 let opening = song.clone();
+                let dialogs = crate::prompt::dialogs_shown();
 
                 let prepared = executor
                     .spawn(async move {
@@ -896,7 +925,9 @@ impl State {
                                     &opening,
                                     &stream_quality,
                                     notifier,
-                                )?;
+                                    false,
+                                )?
+                                .context(STREAM_FAILED)?;
                                 (State::decode(input)?, audio)
                             }
                         };
@@ -919,7 +950,10 @@ impl State {
                     Ok(prepared) => prepared,
                     Err(e) => {
                         error!("Failed to open track: {:#}", e);
-                        if may_resync && e.to_string() == STREAM_FAILED {
+                        let apple = e
+                            .downcast_ref::<crate::data::streaming::AppleFailed>()
+                            .map(ToString::to_string);
+                        if may_resync && apple.is_none() && e.to_string() == STREAM_FAILED {
                             let sync = (|| {
                                 if sh.state.lock().load_token != token {
                                     return None;
@@ -945,12 +979,13 @@ impl State {
                         let mut playback = sh.state.lock();
                         if playback.load_token == token {
                             playback.loading = false;
-                            crate::status::status().set(
-                                REMOTE_PLAYBACK_STATUS,
-                                format!("Could not play this song: {e}"),
-                                None,
-                                StatusColor::Warning,
-                            );
+                            match apple {
+                                Some(_) if crate::prompt::dialogs_shown() != dialogs => {
+                                    clear_failure()
+                                }
+                                Some(reason) => report_failure(reason),
+                                None => report_failure(e),
+                            }
                         }
                         return;
                     }
@@ -1645,8 +1680,11 @@ impl State {
                         let Some(song) = db.get_song(&id)? else {
                             return Ok(None);
                         };
-                        let (input, audio) =
-                            State::open_input(&db, &song, &quality, notifier)?;
+                        let Some((input, audio)) =
+                            State::open_input(&db, &song, &quality, notifier, true)?
+                        else {
+                            return Ok(None);
+                        };
                         let decoded = State::decode(input)?;
                         anyhow::Ok(Some(Box::new(Ready {
                             song,

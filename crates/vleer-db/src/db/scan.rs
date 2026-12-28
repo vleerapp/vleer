@@ -1,4 +1,5 @@
 use super::Database;
+use super::sources::apple_song;
 use crate::{
     ids::fold_key,
     models::{AudioFormat, Cuid},
@@ -90,7 +91,7 @@ pub mod write_profile {
 
 #[derive(Default)]
 pub struct ScanCache {
-    artists: HashMap<String, Cuid>,
+    pub(super) artists: HashMap<String, Cuid>,
     genres: HashMap<String, Cuid>,
     albums: HashMap<(String, String), AlbumCacheEntry>,
     artist_votes: SpellingVotes,
@@ -175,6 +176,29 @@ impl Database {
             }
             let song_id = slot.song_id;
             if !slot.primary {
+                upsert_local_source(&tx, &song_id, track)?;
+                write_profile::add(&write_profile::SONG_NS, song_started);
+                continue;
+            }
+
+            if !slot.is_new && apple_song(&tx, &song_id)? {
+                tx.prepare_cached(
+                    "UPDATE songs SET
+                        album_id = ?2,
+                        duration = ?3,
+                        track_number = COALESCE(?4, track_number),
+                        disc_number = COALESCE(?5, disc_number),
+                        lufs = COALESCE(?6, lufs)
+                     WHERE id = ?1",
+                )?
+                .execute(params![
+                    song_id,
+                    album_id,
+                    track.duration,
+                    track.track_number,
+                    track.disc_number,
+                    track.lufs
+                ])?;
                 upsert_local_source(&tx, &song_id, track)?;
                 write_profile::add(&write_profile::SONG_NS, song_started);
                 continue;

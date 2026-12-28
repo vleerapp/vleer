@@ -1,0 +1,25 @@
+[package]
+name = "vleer-apple"
+description = "Apple Music library and catalog for Vleer."
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+homepage.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[features]
+default = []
+test-support = []
+
+[dependencies]
+roxmltree = "0.21.3"
+vleer-db = { path = "../vleer-db" }
+anyhow = { workspace = true }
+tracing = { workspace = true }
+reqwest = { workspace = true }
+serde_json = { workspace = true }
+sys-locale = { workspace = true }
+
+[target.'cfg(target_os = "android")'.dependencies]
+webpki-root-certs = { workspace = true }

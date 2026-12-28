@@ -1,3 +1,4 @@
+use crate::models::{Cuid, Item, Song};
 use crate::search::SearchIndex;
 use anyhow::Result;
 use parking_lot::Mutex;
@@ -21,7 +22,7 @@ mod sources;
 pub use images::AlbumImageTarget;
 pub use metadata::{AlbumLookup, AlbumMetadata, ArtistMetadata, SongBackfill, SongLookup};
 pub use scan::{BatchTrack, ScanCache, write_profile};
-pub use sources::{ServerSongMap, plan_favorite, plan_playlist};
+pub use sources::{ServerSongMap, plan_favorite, plan_playlist, release_name, title_letters};
 
 #[derive(RustEmbed)]
 #[folder = "./migrations"]
@@ -97,11 +98,14 @@ pub struct Database {
     write_conn: Arc<Mutex<Connection>>,
 
     index_conn: Arc<Mutex<Connection>>,
+    match_conn: Arc<Mutex<Connection>>,
     search_index: Arc<Mutex<SearchIndex>>,
     origins: Arc<parking_lot::RwLock<sources::OriginIndex>>,
     origin_generation: Arc<std::sync::atomic::AtomicU64>,
     path: Arc<std::path::PathBuf>,
     edit_listener: Arc<std::sync::OnceLock<Box<dyn Fn() + Send + Sync>>>,
+
+    held: Arc<parking_lot::RwLock<std::collections::HashMap<Cuid, (Song, Item)>>>,
 }
 
 fn placeholders(count: usize) -> String {
@@ -135,16 +139,19 @@ impl Database {
 
         let write_conn = open_connection(path, 15000, 1024)?;
         let index_conn = open_connection(path, 5000, 2048)?;
+        let match_conn = open_connection(path, 5000, 2048)?;
         let db = Self {
             conn: Arc::new(Mutex::new(conn)),
             image_conn: Arc::new(Mutex::new(image_conn)),
             write_conn: Arc::new(Mutex::new(write_conn)),
             index_conn: Arc::new(Mutex::new(index_conn)),
+            match_conn: Arc::new(Mutex::new(match_conn)),
             search_index: Arc::new(Mutex::new(SearchIndex::default())),
             origins: Arc::default(),
             origin_generation: Arc::default(),
             path: Arc::new(path.to_path_buf()),
             edit_listener: Arc::default(),
+            held: Arc::default(),
         };
         db.rebuild_search_index();
         Ok(db)

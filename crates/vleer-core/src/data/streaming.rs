@@ -1,7 +1,7 @@
 use crate::data::config::QualitySetting;
 use crate::data::db::Database;
 use crate::data::models::{Cuid, RemoteChoice};
-use crate::data::subsonic::{AuthKind, Client, ServerInfo, looks_like_error_body};
+use crate::data::subsonic::{AuthKind, Client, ServerInfo, StreamResponse, looks_like_error_body};
 use crate::data::sync::load_secret;
 use anyhow::{Context, Result, anyhow, bail};
 use parking_lot::{Condvar, Mutex};
@@ -61,34 +61,76 @@ impl AudioInfo {
     }
 }
 
-struct State {
-    have: Vec<bool>,
-    wanted: usize,
-    failed: Option<String>,
-    closed: bool,
+pub(crate) struct State {
+    pub(crate) have: Vec<bool>,
+    pub(crate) wanted: usize,
+    pub(crate) failed: Option<String>,
+    pub(crate) closed: bool,
 }
 
 type CompleteHook = Box<dyn FnOnce(PathBuf) + Send>;
 
 #[derive(Clone)]
-struct Origin {
-    client: Client,
-    remote_id: String,
-    quality: Option<StreamQuality>,
+pub(crate) enum Origin {
+    Http(Box<HttpSource>),
+    #[cfg(apple_playback)]
+    Apple(Arc<crate::data::apple_stream::AppleSource>),
 }
 
-struct Shared {
-    origin: Option<Origin>,
-    path: PathBuf,
-    file: Mutex<File>,
-    len: u64,
-    state: Mutex<State>,
-    cv: Condvar,
-    hook: Mutex<Option<CompleteHook>>,
+#[derive(Clone)]
+pub(crate) enum HttpSource {
+    Subsonic {
+        client: Client,
+        remote_id: String,
+        quality: Option<StreamQuality>,
+    },
+    #[cfg(apple_playback)]
+    AppleUpload { remote_id: String, url: String },
+}
+
+impl HttpSource {
+    fn open(&self, start: u64, end: u64) -> Result<StreamResponse> {
+        match self {
+            Self::Subsonic {
+                client,
+                remote_id,
+                quality,
+            } => {
+                let transcode = quality
+                    .as_ref()
+                    .map(|quality| (quality.format.as_str(), quality.bitrate));
+                client.stream_open(remote_id, Some((start, end)), transcode)
+            }
+            #[cfg(apple_playback)]
+            Self::AppleUpload { url, .. } => {
+                crate::data::apple_stream::open_upload(url, start, end)
+            }
+        }
+    }
+
+    fn remote_id(&self) -> &str {
+        match self {
+            Self::Subsonic { remote_id, .. } => remote_id,
+            #[cfg(apple_playback)]
+            Self::AppleUpload { remote_id, .. } => remote_id,
+        }
+    }
+}
+
+pub(crate) struct Shared {
+    pub(crate) origin: Option<Origin>,
+    pub(crate) path: PathBuf,
+    pub(crate) file: Mutex<File>,
+    pub(crate) len: u64,
+
+    pub(crate) format: Option<&'static str>,
+    pub(crate) state: Mutex<State>,
+    pub(crate) cv: Condvar,
+    pub(crate) hook: Mutex<Option<CompleteHook>>,
 }
 
 impl Shared {
-    fn finished(self: &Arc<Self>) {
+    pub(crate) fn finished(self: &Arc<Self>) {
         if !self.state.lock().have.iter().all(|have| *have) {
             return;
         }
@@ -105,17 +147,30 @@ impl Shared {
         self.state.lock().have.iter().filter(|have| **have).count()
     }
 
-    fn fail(&self, message: String) {
+    pub(crate) fn fail(&self, message: String) {
         self.state.lock().failed = Some(message);
         self.cv.notify_all();
     }
 
-    fn write_at(&self, offset: u64, data: &[u8], covered_from: u64) -> Result<()> {
-        {
-            let mut file = self.file.lock();
-            file.seek(SeekFrom::Start(offset))?;
-            file.write_all(data)?;
+    #[cfg(apple_playback)]
+    pub(crate) fn mark_ready(&self, block: usize) {
+        let mut state = self.state.lock();
+        if let Some(have) = state.have.get_mut(block) {
+            *have = true;
         }
+        drop(state);
+        self.cv.notify_all();
+    }
+
+    pub(crate) fn write_raw(&self, offset: u64, data: &[u8]) -> Result<()> {
+        let mut file = self.file.lock();
+        file.seek(SeekFrom::Start(offset))?;
+        file.write_all(data)?;
+        Ok(())
+    }
+
+    pub(crate) fn write_at(&self, offset: u64, data: &[u8], covered_from: u64) -> Result<()> {
+        self.write_raw(offset, data)?;
         let end = offset + data.len() as u64;
         let mut state = self.state.lock();
         for block in 0..state.have.len() {
@@ -155,6 +210,10 @@ impl RemoteReader {
         }
     }
 
+    pub(crate) fn format(&self) -> Option<&'static str> {
+        self.shared.format
+    }
+
     pub fn failed(&self) -> bool {
         self.shared.state.lock().failed.is_some()
     }
@@ -169,6 +228,11 @@ impl RemoteReader {
         Prefetcher {
             shared: Arc::downgrade(&self.shared),
         }
+    }
+
+    #[cfg(apple_playback)]
+    pub(crate) fn from_shared(shared: Arc<Shared>) -> RemoteReader {
+        RemoteReader { shared, pos: 0 }
     }
 }
 
@@ -199,17 +263,18 @@ impl Prefetcher {
         }
         let start = first as u64 * BLOCK;
         let end = ((last as u64 + 1) * BLOCK).min(shared.len) - 1;
+        let source = match origin {
+            Origin::Http(source) => source,
+            #[cfg(apple_playback)]
+            Origin::Apple(source) => {
+                source.prefetch(&shared, first, last);
+                return;
+            }
+        };
         let spawned = std::thread::Builder::new()
             .name("stream-prefetch".into())
             .spawn(move || {
-                let transcode = origin
-                    .quality
-                    .as_ref()
-                    .map(|quality| (quality.format.as_str(), quality.bitrate));
-                if let Ok(mut response) =
-                    origin
-                        .client
-                        .stream_open(&origin.remote_id, Some((start, end)), transcode)
+                if let Ok(mut response) = source.open(start, end)
                     && response.ranged
                     && response.total == shared.len
                 {
@@ -377,12 +442,7 @@ fn pump(
     }
 }
 
-fn fetch_loop(
-    shared: Arc<Shared>,
-    client: Client,
-    remote_id: String,
-    quality: Option<StreamQuality>,
-) {
+fn fetch_loop(shared: Arc<Shared>, source: HttpSource) {
     let mut failures = 0u32;
     let mut sequential_from = FIRST_CHUNK_BLOCKS as usize;
     loop {
@@ -409,24 +469,19 @@ fn fetch_loop(
         sequential_from = block + blocks as usize;
         let fetch_start = Instant::now();
         let before = shared.ready_blocks();
-        let transcode = quality
-            .as_ref()
-            .map(|quality| (quality.format.as_str(), quality.bitrate));
-        let outcome = client
-            .stream_open(&remote_id, Some((start, end)), transcode)
-            .and_then(|mut response| {
-                if response.total != shared.len {
-                    bail!("the server changed the length of the song while streaming");
-                }
-                let skip = if response.ranged { 0 } else { start };
-                pump(
-                    &shared,
-                    &mut response.reader,
-                    skip,
-                    start,
-                    Some((start, end)),
-                )
-            });
+        let outcome = source.open(start, end).and_then(|mut response| {
+            if response.total != shared.len {
+                bail!("the server changed the length of the song while streaming");
+            }
+            let skip = if response.ranged { 0 } else { start };
+            pump(
+                &shared,
+                &mut response.reader,
+                skip,
+                start,
+                Some((start, end)),
+            )
+        });
         if shared.state.lock().closed {
             return;
         }
@@ -446,7 +501,7 @@ fn fetch_loop(
             |e| e.to_string(),
         );
         if failures >= RETRIES {
-            warn!("stream of {remote_id} failed: {message}");
+            warn!("stream of {} failed: {message}", source.remote_id());
             shared.fail(message);
             return;
         }
@@ -459,15 +514,24 @@ pub fn start_stream(
     remote_id: &str,
     quality: Option<StreamQuality>,
 ) -> Result<RemoteReader> {
-    let transcode = quality
-        .as_ref()
-        .map(|quality| (quality.format.as_str(), quality.bitrate));
+    start_http(HttpSource::Subsonic {
+        client,
+        remote_id: remote_id.to_string(),
+        quality,
+    })
+}
+
+#[cfg(apple_playback)]
+pub(crate) fn start_upload_stream(remote_id: &str, url: String) -> Result<RemoteReader> {
+    start_http(HttpSource::AppleUpload {
+        remote_id: remote_id.to_string(),
+        url,
+    })
+}
+
+fn start_http(source: HttpSource) -> Result<RemoteReader> {
     let started = Instant::now();
-    let mut response = client.stream_open(
-        remote_id,
-        Some((0, BLOCK * FIRST_CHUNK_BLOCKS - 1)),
-        transcode,
-    )?;
+    let mut response = source.open(0, BLOCK * FIRST_CHUNK_BLOCKS - 1)?;
     if response.total == 0 {
         let mut data = Vec::new();
         response
@@ -492,16 +556,22 @@ pub fn start_stream(
         .open(&path)?;
     file.set_len(total)?;
     let blocks = total.div_ceil(BLOCK) as usize;
-    let origin = response.ranged.then(|| Origin {
-        client: client.clone(),
-        remote_id: remote_id.to_string(),
-        quality: quality.clone(),
-    });
+    let origin = response
+        .ranged
+        .then(|| Origin::Http(Box::new(source.clone())));
+    let format = match source {
+        HttpSource::Subsonic { .. } => None,
+        #[cfg(apple_playback)]
+        HttpSource::AppleUpload { .. } if response.content_type.contains("mpeg") => Some("mp3"),
+        #[cfg(apple_playback)]
+        HttpSource::AppleUpload { .. } => Some("aac"),
+    };
     let shared = Arc::new(Shared {
         origin,
         path,
         file: Mutex::new(file),
         len: total,
+        format,
         state: Mutex::new(State {
             have: vec![false; blocks],
             wanted: 0,
@@ -529,17 +599,17 @@ pub fn start_stream(
         }
     }
     debug!(
-        "first {pos} stream bytes of {remote_id} arrived in {:?}",
+        "first {pos} stream bytes of {} arrived in {:?}",
+        source.remote_id(),
         started.elapsed()
     );
     let complete = shared.state.lock().have.iter().all(|have| *have);
     if !complete {
         let worker = shared.clone();
-        let remote_id = remote_id.to_string();
         if response.ranged {
             std::thread::Builder::new()
                 .name("stream-fetch".into())
-                .spawn(move || fetch_loop(worker, client, remote_id, quality))
+                .spawn(move || fetch_loop(worker, source))
                 .context("could not start the stream")?;
         } else {
             std::thread::Builder::new()
@@ -596,16 +666,34 @@ pub fn native_quality(
     })
 }
 
+pub fn needs_apple(db: &Database, song_id: &Cuid) -> bool {
+    song_id
+        .as_str()
+        .starts_with(crate::data::catalog::HELD_PREFIX)
+        || db.remote_choices(song_id).is_ok_and(|choices| {
+            streamable(choices)
+                .iter()
+                .any(|choice| choice.server.kind == crate::data::models::ServerKind::Apple)
+        })
+}
+
 pub struct StreamPlan {
     pub format: Option<String>,
     pub bitrate: Option<i32>,
     pub transcoded: bool,
 }
 
+fn streamable(mut choices: Vec<RemoteChoice>) -> Vec<RemoteChoice> {
+    let apple =
+        |choice: &RemoteChoice| choice.server.kind == crate::data::models::ServerKind::Apple;
+    if !choices.iter().all(apple) {
+        choices.retain(|choice| !apple(choice));
+    }
+    choices
+}
+
 pub fn stream_plan(db: &Database, song_id: &Cuid, setting: &QualitySetting) -> Option<StreamPlan> {
-    let choice = db
-        .remote_choices(song_id)
-        .ok()?
+    let choice = streamable(db.remote_choices(song_id).ok()?)
         .into_iter()
         .min_by_key(|choice| std::cmp::Reverse(rank(choice)))?;
     Some(
@@ -672,6 +760,22 @@ pub fn audio_info(
         .unwrap_or_default()
 }
 
+impl RemoteReader {
+    pub(crate) fn measured_info(&self, duration_ms: i32) -> Option<AudioInfo> {
+        let format = self.format()?;
+        let bitrate = u64::try_from(duration_ms)
+            .ok()
+            .and_then(|duration| (self.len() * 8).checked_div(duration))
+            .and_then(|kbps| i32::try_from(kbps).ok());
+        Some(AudioInfo {
+            format: Some(format.to_string()),
+            bitrate,
+            transcoded: false,
+            signal: None,
+        })
+    }
+}
+
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct ClientKey {
     server_id: Cuid,
@@ -696,7 +800,38 @@ pub fn forget_client(server_id: &Cuid) {
         .retain(|cached, _| &cached.server_id != server_id);
 }
 
+pub const APPLE_UNAVAILABLE: &str = "apple music playback is not available yet";
+
+pub const APPLE_PLAYABLE: bool = cfg!(apple_playback);
+
+#[derive(Debug)]
+pub struct AppleFailed(pub String);
+
+impl std::fmt::Display for AppleFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for AppleFailed {}
+
+fn open_apple(db: &Database, remote_id: &str) -> Result<RemoteReader> {
+    #[cfg(apple_playback)]
+    {
+        crate::data::apple_stream::open(db, remote_id)
+            .map_err(|e| anyhow::Error::new(AppleFailed(format!("{e:#}"))))
+    }
+    #[cfg(not(apple_playback))]
+    {
+        let _ = (db, remote_id);
+        bail!(APPLE_UNAVAILABLE)
+    }
+}
+
 pub fn client_for(db: &Database, choice: &RemoteChoice) -> Result<Client> {
+    if choice.server.kind == crate::data::models::ServerKind::Apple {
+        bail!(APPLE_UNAVAILABLE);
+    }
     let username = choice.server.username.clone().unwrap_or_default();
     let key = ClientKey {
         server_id: choice.server.id.clone(),
@@ -740,11 +875,24 @@ pub fn open_remote(
     song_id: &Cuid,
     setting: &QualitySetting,
 ) -> Result<RemoteReader> {
-    let mut choices = db.remote_choices(song_id)?;
+    if let Some(adam) = song_id
+        .as_str()
+        .strip_prefix(crate::data::catalog::HELD_PREFIX)
+    {
+        return open_apple(db, adam);
+    }
+    let mut choices = streamable(db.remote_choices(song_id)?);
     if choices.is_empty() {
         bail!("no server has this song");
     }
     choices.sort_by_key(|choice| std::cmp::Reverse(rank(choice)));
+
+    if let Some(choice) = choices
+        .iter()
+        .find(|choice| choice.server.kind == crate::data::models::ServerKind::Apple)
+    {
+        return open_apple(db, &choice.remote_id);
+    }
     let mut last = anyhow!("no server could be reached");
     for choice in choices {
         for round in 1..=OPEN_ATTEMPTS {
@@ -869,6 +1017,64 @@ mod tests {
         assert_eq!(info("flac", 48_000, None).as_deref(), Some("48 kHz"));
         assert_eq!(info("mp3", 44_100, None).as_deref(), Some("320 kbps"));
         assert_eq!(AudioInfo::default().quality(), None);
+    }
+
+    #[test]
+    #[ignore = "needs a signed-in FairPlay session"]
+    fn live_apple_streaming() {
+        use crate::data::config::QualitySetting;
+        let _ = tracing_subscriber::fmt()
+            .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+            .try_init();
+        let dir = std::env::temp_dir().join(format!("vleer_apple_stream_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let session = dirs::data_dir().unwrap().join("am-dl/session");
+        if session.exists() {
+            copy_tree(&session, &dir.join("fairplay/session")).unwrap();
+        }
+        crate::paths::set_data_dir(dir.clone());
+        let db = Database::new(&dir.join("library.db")).unwrap();
+
+        db.add_apple_server(&Cuid::new(), "Apple Music", None)
+            .unwrap();
+        let quality = QualitySetting {
+            format: "original".into(),
+            bitrate: 128,
+        };
+        let song = Cuid::from("catalog:1884145093".to_string());
+        let mut reader = open_remote(&db, &song, &quality).expect("apple stream");
+        let mut total = 0u64;
+        let mut buf = vec![0u8; 64 * 1024];
+        loop {
+            let read = reader.read(&mut buf).expect("stream read");
+            if read == 0 {
+                break;
+            }
+            total += read as u64;
+        }
+        eprintln!("apple stream delivered {total} bytes");
+        assert!(total > 1_000_000, "only {total} bytes arrived");
+        assert!(!reader.failed(), "the stream failed halfway");
+
+        reader.seek(SeekFrom::Start(total / 2)).expect("seek");
+        let read = reader.read(&mut buf).expect("read after seek");
+        assert!(read > 0, "nothing left to read after seeking");
+    }
+
+    fn copy_tree(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+        std::fs::create_dir_all(to)?;
+        for entry in std::fs::read_dir(from)? {
+            let entry = entry?;
+            let target = to.join(entry.file_name());
+            if entry.file_type()?.is_dir() {
+                copy_tree(&entry.path(), &target)?;
+            } else {
+                std::fs::copy(entry.path(), target)?;
+            }
+        }
+        Ok(())
     }
 
     #[test]
@@ -1077,6 +1283,7 @@ mod tests {
                 last_synced: None,
                 song_count: 0,
                 scrobbles: false,
+                kind: crate::data::models::ServerKind::Subsonic,
             },
             remote_id: String::new(),
             format: Some(format.into()),

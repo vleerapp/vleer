@@ -6,8 +6,9 @@ use lofty::probe::Probe;
 use lofty::tag::ItemKey;
 use tracing::debug;
 
+use crate::data::catalog::{self, HELD_PREFIX};
 use crate::data::db::Database;
-use crate::data::models::{Song, StoredLyrics};
+use crate::data::models::{CatalogLyrics, Cuid, Server, Song, StoredLyrics};
 use crate::services::lrclib::{LrclibClient, LrclibHit, LrclibQuery};
 
 const RETRY_DAYS: u32 = 7;
@@ -51,7 +52,7 @@ impl Lyrics {
     }
 
     fn from_stored(stored: &StoredLyrics) -> Option<Self> {
-        (stored.source != "none")
+        (!stored.source.ends_with("none"))
             .then(|| Self::build(&stored.content, stored.synced, stored.instrumental))
     }
 }
@@ -393,6 +394,15 @@ impl Found {
         }
     }
 
+    fn apple(lyrics: CatalogLyrics) -> Self {
+        Self {
+            source: "apple",
+            content: lyrics.content,
+            synced: lyrics.synced,
+            instrumental: false,
+        }
+    }
+
     fn server(content: String, synced: bool) -> Self {
         Self {
             source: "server",
@@ -437,19 +447,45 @@ impl Found {
     }
 }
 
-fn store(db: &Database, song: &Song, found: Option<Found>) -> Option<Lyrics> {
-    let result = match &found {
-        Some(f) => db.upsert_lyrics(&song.id, f.source, f.synced, f.instrumental, &f.content),
-        None => db.upsert_lyrics(&song.id, "none", false, false, ""),
-    };
-    if let Err(e) = result {
-        debug!("failed to cache lyrics: {e}");
+const APPLE_HAD_NONE: &str = "apple-none:";
+
+fn store(db: &Database, song: &Song, found: Option<Found>, asked_apple: bool) -> Option<Lyrics> {
+    if !song.id.as_str().starts_with(HELD_PREFIX) {
+        let source = found.as_ref().map_or("none", |f| f.source);
+        let source = if asked_apple && source != "apple" {
+            format!("{APPLE_HAD_NONE}{source}")
+        } else {
+            source.to_string()
+        };
+        let result = match &found {
+            Some(f) => db.upsert_lyrics(&song.id, &source, f.synced, f.instrumental, &f.content),
+            None => db.upsert_lyrics(&song.id, &source, false, false, ""),
+        };
+        if let Err(e) = result {
+            debug!("failed to cache lyrics: {e}");
+        }
     }
     found.map(|f| f.lyrics())
 }
 
+fn apple_song(db: &Database, song_id: &Cuid) -> Option<(Server, String)> {
+    let server = catalog::source(db).ok()??;
+    let id = match song_id.as_str().strip_prefix(HELD_PREFIX) {
+        Some(id) => id.to_string(),
+        None => db
+            .remote_choices(song_id)
+            .ok()?
+            .into_iter()
+            .find(|choice| choice.server.id == server.id)
+            .map(|choice| choice.remote_id)
+            .or_else(|| db.apple_match(song_id).ok().flatten())?,
+    };
+    Some((server, id))
+}
+
 fn server_lyrics(db: &Database, song: &Song) -> Option<Found> {
     let mut choices = db.remote_choices(&song.id).ok()?;
+    choices.retain(|choice| choice.server.kind != crate::data::models::ServerKind::Apple);
     choices.truncate(1);
     let choice = choices.pop()?;
     let client = crate::data::subsonic::Client::connect(
@@ -467,7 +503,9 @@ fn server_lyrics(db: &Database, song: &Song) -> Option<Found> {
 }
 
 pub fn resolve(db: &Database, client: &LrclibClient, song: &Song) -> Option<Lyrics> {
+    let apple = apple_song(db, &song.id);
     if let Ok(Some(stored)) = db.get_lyrics(&song.id, RETRY_DAYS)
+        && (apple.is_none() || stored.source.starts_with("apple"))
         && (stored.synced || stored.instrumental || !stored.stale)
     {
         return Lyrics::from_stored(&stored);
@@ -479,7 +517,22 @@ pub fn resolve(db: &Database, client: &LrclibClient, song: &Song) -> Option<Lyri
         .and_then(|path| read_embedded(Path::new(path)))
         .map(Found::embedded);
     if embedded.as_ref().is_some_and(|f| f.synced) {
-        return store(db, song, embedded);
+        return store(db, song, embedded, false);
+    }
+
+    let mut asked_apple = false;
+    let mut apple_plain = None;
+    if let Some((server, id)) = &apple {
+        match catalog::request(db, server, |catalog| catalog.lyrics(id)) {
+            Ok(Some(found)) if found.synced => {
+                return store(db, song, Some(Found::apple(found)), false);
+            }
+            Ok(found) => {
+                asked_apple = true;
+                apple_plain = found.map(Found::apple);
+            }
+            Err(e) => debug!("apple lyrics lookup failed: {e:#}"),
+        }
     }
     let from_server = if embedded.is_none() {
         server_lyrics(db, song)
@@ -487,7 +540,7 @@ pub fn resolve(db: &Database, client: &LrclibClient, song: &Song) -> Option<Lyri
         None
     };
     if from_server.as_ref().is_some_and(|f| f.synced) {
-        return store(db, song, from_server);
+        return store(db, song, from_server, asked_apple);
     }
 
     let album = song
@@ -506,17 +559,17 @@ pub fn resolve(db: &Database, client: &LrclibClient, song: &Song) -> Option<Lyri
         Ok(hits) => Found::online(hits),
         Err(e) => {
             debug!("lrclib lookup failed: {e}");
-            return embedded.or(from_server).map(|f| f.lyrics());
+            return apple_plain.or(embedded).or(from_server).map(|f| f.lyrics());
         }
     };
 
-    let chosen = match (embedded, from_server, online) {
+    let chosen = match (apple_plain.or(embedded), from_server, online) {
         (_, _, Some(online)) if online.synced => Some(online),
         (Some(embedded), _, _) => Some(embedded),
         (None, Some(server), _) => Some(server),
         (None, None, online) => online,
     };
-    store(db, song, chosen)
+    store(db, song, chosen, asked_apple)
 }
 
 #[cfg(test)]

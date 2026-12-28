@@ -1,11 +1,26 @@
 use super::{Database, SONG_PATH_COLUMN, collect_mapped};
-use crate::models::{Cuid, LibraryFile, Song, SongListItem, SongSort, StoredLyrics};
+use crate::models::{Cuid, Item, LibraryFile, Song, SongListItem, SongSort, StoredLyrics};
 use anyhow::Result;
 use rusqlite::{OptionalExtension, ToSql, params};
 use std::collections::{HashMap, HashSet};
 
 impl Database {
+    pub fn hold_song(&self, mut song: Song, item: Item) {
+        let mut held = self.held.write();
+        if let Some((known, _)) = held.get(&song.id) {
+            song.lufs = song.lufs.or(known.lufs);
+        }
+        held.insert(song.id.clone(), (song, item));
+    }
+
+    pub fn held_item(&self, id: &Cuid) -> Option<Item> {
+        self.held.read().get(id).map(|(_, item)| item.clone())
+    }
+
     pub fn get_song(&self, id: &Cuid) -> Result<Option<Song>> {
+        if let Some((song, _)) = self.held.read().get(id) {
+            return Ok(Some(song.clone()));
+        }
         let conn = self.conn.lock();
         let mut stmt = conn.prepare_cached(&format!(
             "SELECT s.*, {SONG_PATH_COLUMN},
@@ -120,7 +135,13 @@ impl Database {
         );
         let conn = self.conn.lock();
         let params: Vec<&dyn ToSql> = ids.iter().map(|id| id as &dyn ToSql).collect();
-        collect_mapped::<Song, _>(&conn, &sql, params.as_slice(), Song::from_row)
+        let mut songs = collect_mapped::<Song, _>(&conn, &sql, params.as_slice(), Song::from_row)?;
+        let held = self.held.read();
+        songs.extend(
+            ids.iter()
+                .filter_map(|id| held.get(id).map(|(song, _)| song.clone())),
+        );
+        Ok(songs)
     }
 
     pub fn count_songs(&self, query: Option<&str>) -> Result<i64> {

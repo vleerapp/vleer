@@ -1,6 +1,9 @@
 pub use vleer_audio::fingerprint;
 pub use vleer_db::{db, ids, models, search};
 
+#[cfg(apple_playback)]
+pub mod apple_stream;
+pub mod catalog;
 pub mod config;
 pub mod downloads;
 pub mod images;

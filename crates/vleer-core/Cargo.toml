@@ -13,6 +13,7 @@ default = []
 gpui = ["dep:gpui", "vleer-db/gpui"]
 
 [dependencies]
+vleer-apple = { path = "../vleer-apple" }
 vleer-audio = { path = "../vleer-audio" }
 vleer-db = { path = "../vleer-db" }
 gpui = { workspace = true, optional = true }
@@ -49,6 +50,9 @@ ebur128 = { workspace = true }
 serde_json = { workspace = true }
 serde-saphyr = { workspace = true }
 
+[target.'cfg(any(all(any(target_os = "linux", target_os = "android"), any(target_arch = "x86_64", target_arch = "aarch64")), all(target_os = "ios", target_arch = "aarch64")))'.dependencies]
+vleer-fairplay = { path = "../vleer-fairplay" }
+
 [target.'cfg(not(any(target_os = "ios", target_os = "android")))'.dependencies]
 keyring = { workspace = true }
 
@@ -63,5 +67,6 @@ rust-embed = { workspace = true, features = ["debug-embed"] }
 libc = "0.2.192"
 
 [dev-dependencies]
+vleer-apple = { path = "../vleer-apple", features = ["test-support"] }
 tracing-subscriber = { workspace = true }
 walkdir = { workspace = true }

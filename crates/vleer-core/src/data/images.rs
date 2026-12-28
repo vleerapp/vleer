@@ -3,11 +3,13 @@ use image::imageops::FilterType;
 use rand::SeedableRng;
 use rand::rngs::StdRng;
 use rand::seq::SliceRandom;
+use std::io::Read;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use tokio::sync::Semaphore;
 use tracing::{debug, info, warn};
+use url::Url;
 
 use crate::data::db::{AlbumImageTarget, Database};
 pub use crate::data::jobs::priority;
@@ -23,11 +25,65 @@ const IMAGE_IO_CONCURRENCY: usize = 4;
 const BUSY_RETRIES: u32 = 3;
 
 const WARM_BATCH: i64 = 64;
+const REMOTE_ARTWORK_LIMIT: u64 = 16 * 1024 * 1024;
 
 pub const NO_IMAGE: &str = "no cover image";
 
 pub fn is_missing_image(message: &str) -> bool {
     message == NO_IMAGE
+}
+
+pub fn cached_artwork(url: &str) -> Result<Vec<u8>> {
+    let parsed = Url::parse(url)?;
+    if parsed.scheme() != "https"
+        || parsed.port().is_some()
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || !parsed
+            .host_str()
+            .is_some_and(|host| host.ends_with(".mzstatic.com"))
+    {
+        return Err(anyhow!("not a cover url"));
+    }
+
+    let cache = crate::paths::cache_dir()
+        .ok_or_else(|| anyhow!("artwork cache directory is unavailable"))?
+        .join("artwork");
+    std::fs::create_dir_all(&cache)?;
+    let id = image_id_for(url.as_bytes());
+    let path = cache.join(&id);
+    if let Ok(bytes) = std::fs::read(&path)
+        && !bytes.is_empty()
+    {
+        return Ok(bytes);
+    }
+
+    let mut bytes = Vec::new();
+    ureq::get(url)
+        .config()
+        .timeout_global(Some(std::time::Duration::from_secs(15)))
+        .max_redirects(0)
+        .build()
+        .call()
+        .map_err(|error| anyhow!("cover download failed: {error}"))?
+        .into_body()
+        .into_reader()
+        .take(REMOTE_ARTWORK_LIMIT)
+        .read_to_end(&mut bytes)?;
+    if bytes.is_empty() {
+        return Err(anyhow!("cover download was empty"));
+    }
+
+    let temporary = cache.join(format!("{id}.{}.part", Cuid::new()));
+    std::fs::write(&temporary, &bytes)?;
+    match std::fs::rename(&temporary, &path) {
+        Ok(()) => {}
+        Err(_) if path.is_file() => {
+            let _ = std::fs::remove_file(&temporary);
+        }
+        Err(error) => return Err(error.into()),
+    }
+    Ok(bytes)
 }
 
 type IoJob = Box<dyn FnOnce() + Send + 'static>;
@@ -226,6 +282,23 @@ pub(crate) async fn prepare_image(
     };
 
     Ok((image_id, Some(encoded)))
+}
+
+pub fn save_artist_artwork(db: &Database, artist_id: &Cuid, url: &str) -> Result<bool> {
+    if db
+        .get_artist(artist_id)?
+        .is_none_or(|artist| artist.image_id.is_some())
+    {
+        return Ok(false);
+    }
+    let raw = cached_artwork(url)?;
+    let image_id = image_id_for(&raw);
+    let encoded = if db.has_image(&image_id)? {
+        None
+    } else {
+        Some(encode_cover(&raw)?)
+    };
+    db.set_artist_image_if_missing(artist_id, &image_id, encoded.as_deref())
 }
 
 async fn store_song_artist_image(db: Database, song_id: Cuid, raw: Vec<u8>) -> Result<bool> {

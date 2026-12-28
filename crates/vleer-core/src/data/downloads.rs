@@ -537,6 +537,7 @@ mod tests {
                     last_synced: None,
                     song_count: 0,
                     scrobbles: false,
+                    kind: crate::data::models::ServerKind::Subsonic,
                 },
                 remote_id: remote.to_string(),
                 format: Some("flac".into()),

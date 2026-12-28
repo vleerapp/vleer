@@ -1,3 +1,4 @@
+pub use crate::data::models::RemotePlaylist;
 use crate::data::models::RemoteSong;
 use anyhow::{Result, anyhow, bail};
 use reqwest::blocking::{Client as Http, Response};
@@ -8,6 +9,8 @@ use std::time::Duration;
 const API_VERSION: &str = "1.16.1";
 const CLIENT_NAME: &str = "vleer";
 const PAGE_SIZE: usize = 500;
+pub const PLAIN_PASSWORD_NEEDED: &str =
+    "this server does not support token login. turn on plain password login to continue";
 const MAX_PAGES: usize = 10_000;
 const MAX_RESPONSE_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_COVER_BYTES: u64 = 16 * 1024 * 1024;
@@ -79,21 +82,11 @@ pub fn looks_like_error_body(len: u64, first: Option<u8>) -> bool {
     len < 2048 && matches!(first, Some(b'{') | Some(b'<'))
 }
 
-fn parse_content_range(value: &str) -> Option<(u64, u64)> {
+pub(crate) fn parse_content_range(value: &str) -> Option<(u64, u64)> {
     let rest = value.trim().strip_prefix("bytes")?.trim();
     let (span, total) = rest.split_once('/')?;
     let (start, _) = span.split_once('-')?;
     Some((start.trim().parse().ok()?, total.trim().parse().ok()?))
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RemotePlaylist {
-    pub id: String,
-    pub name: String,
-    pub owner: Option<String>,
-    pub readonly: bool,
-    pub cover_id: Option<String>,
-    pub song_count: Option<usize>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -474,10 +467,7 @@ impl Client {
         match Self::connect(url, AuthKind::Token, username, password) {
             Err(e) if Self::wants_other_login(&e) => {
                 if !allow_plain_password {
-                    bail!(
-                        "this server does not support token login. \
-                         turn on plain password login to continue"
-                    );
+                    bail!(PLAIN_PASSWORD_NEEDED);
                 }
                 Self::connect(url, AuthKind::Password, username, password)
             }

@@ -305,6 +305,30 @@ impl Database {
         Ok(updated > 0)
     }
 
+    pub fn set_artist_image_if_missing(
+        &self,
+        artist_id: &Cuid,
+        image_id: &str,
+        data: Option<&[u8]>,
+    ) -> Result<bool> {
+        let mut conn = self.write_conn.lock();
+        let tx = conn.transaction()?;
+        if let Some(data) = data {
+            tx.prepare_cached(
+                "INSERT INTO images (id, data) VALUES (?1, ?2)
+                 ON CONFLICT(id) DO NOTHING",
+            )?
+            .execute(params![image_id, data])?;
+        }
+        let updated = tx
+            .prepare_cached("UPDATE artists SET image_id = ?2 WHERE id = ?1 AND image_id IS NULL")?
+            .execute(params![artist_id, image_id])?;
+        if updated > 0 {
+            tx.commit()?;
+        }
+        Ok(updated > 0)
+    }
+
     pub fn mark_song_image_missing(&self, song_id: &Cuid) -> Result<()> {
         let conn = self.write_conn.lock();
         conn.prepare_cached("UPDATE songs SET image_checked = 1 WHERE id = ?1")?

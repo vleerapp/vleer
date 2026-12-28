@@ -1,3 +1,4 @@
+use anyhow::Result;
 use rusqlite::Row;
 use serde::{Deserialize, Serialize};
 
@@ -77,34 +78,164 @@ pub struct Origin {
     pub streamed: u32,
     pub unavailable: u32,
     pub has_local_files: bool,
-    pub servers: Vec<String>,
+    pub servers: Vec<SourceTag>,
     pub servers_exist: bool,
-    pub hosts: Option<Vec<String>>,
+    pub hosts: Option<Vec<SourceTag>>,
+}
+
+const SOURCE_COLORS: [u32; 8] = [
+    0x7AA2F7, 0x9ECE6A, 0xF7768E, 0x7DCFFF, 0xBB9AF7, 0xC3B87A, 0x73DACA, 0xD98CD9,
+];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceTag {
+    pub name: String,
+    pub kind: ServerKind,
+    pub color: u32,
+}
+
+impl SourceTag {
+    pub fn new(name: &str, kind: ServerKind) -> Self {
+        Self {
+            name: name.to_string(),
+            kind,
+            color: SOURCE_COLORS[Self::slot(name)],
+        }
+    }
+
+    pub fn distinct(servers: &[(String, ServerKind)]) -> Vec<Self> {
+        let mut names: Vec<&str> = servers.iter().map(|(name, _)| name.as_str()).collect();
+        names.sort_unstable();
+        names.dedup();
+        let mut taken = [false; SOURCE_COLORS.len()];
+        let mut slots = Vec::with_capacity(names.len());
+        for name in &names {
+            let mut slot = Self::slot(name);
+            if taken.contains(&false) {
+                while taken[slot] {
+                    slot = (slot + 1) % SOURCE_COLORS.len();
+                }
+            }
+            taken[slot] = true;
+            slots.push(slot);
+        }
+        servers
+            .iter()
+            .map(|(name, kind)| Self {
+                name: name.clone(),
+                kind: *kind,
+                color: names
+                    .binary_search(&name.as_str())
+                    .map_or(SOURCE_COLORS[0], |index| SOURCE_COLORS[slots[index]]),
+            })
+            .collect()
+    }
+
+    fn slot(name: &str) -> usize {
+        let hash = name.bytes().fold(0x811C_9DC5_u32, |hash, byte| {
+            (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193)
+        });
+        hash as usize % SOURCE_COLORS.len()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BadgeIcon {
+    Local,
+    Remote,
+    Apple,
+    Downloaded,
+    Unavailable,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceBadge {
+    pub icon: BadgeIcon,
+    pub name: String,
+    pub color: Option<u32>,
+}
+
+impl SourceBadge {
+    pub fn local() -> Self {
+        Self {
+            icon: BadgeIcon::Local,
+            name: "Local".to_string(),
+            color: None,
+        }
+    }
+
+    pub fn server(tag: &SourceTag) -> Self {
+        Self {
+            icon: match tag.kind {
+                ServerKind::Apple => BadgeIcon::Apple,
+                ServerKind::Subsonic => BadgeIcon::Remote,
+            },
+            name: tag.name.clone(),
+            color: Some(tag.color),
+        }
+    }
 }
 
 impl Origin {
-    pub fn visible(&self) -> bool {
-        self.servers_exist && (self.hosts.is_some() || self.songs > 0)
+    pub fn remote(tag: SourceTag) -> Self {
+        Self {
+            state: SourceState::Remote,
+            songs: 1,
+            local: 0,
+            downloaded: 0,
+            streamed: 1,
+            unavailable: 0,
+            has_local_files: false,
+            servers: vec![tag],
+            servers_exist: true,
+            hosts: None,
+        }
     }
 
-    pub fn label(&self) -> Option<String> {
+    pub fn with(mut self, tag: SourceTag) -> Self {
+        if !self.servers.iter().any(|known| known.name == tag.name) {
+            self.servers.push(tag);
+        }
+        self.servers_exist = true;
+        self.songs = self.songs.max(1);
+        self
+    }
+
+    pub fn badges(&self) -> Vec<SourceBadge> {
         if !self.visible() {
-            return None;
+            return Vec::new();
         }
         if let Some(hosts) = &self.hosts {
-            let mut places = vec!["Local".to_string()];
-            places.extend(hosts.iter().cloned());
-            return Some(places.join(", "));
+            return if hosts.is_empty() {
+                vec![SourceBadge::local()]
+            } else {
+                hosts.iter().map(SourceBadge::server).collect()
+            };
         }
-        let mut places = Vec::new();
-        if self.has_local_files {
-            places.push("Local".to_string());
+        let downloaded = self.streamed == 0 && self.downloaded > 0;
+        let mut badges = Vec::new();
+        if self.local > 0 || self.has_local_files {
+            badges.push(SourceBadge::local());
         }
-        places.extend(self.servers.iter().cloned());
-        if places.is_empty() {
-            return Some("Missing".to_string());
+        badges.extend(self.servers.iter().map(|tag| {
+            let mut badge = SourceBadge::server(tag);
+            if downloaded && tag.kind == ServerKind::Subsonic {
+                badge.icon = BadgeIcon::Downloaded;
+            }
+            badge
+        }));
+        if badges.is_empty() && self.state == SourceState::Unavailable {
+            badges.push(SourceBadge {
+                icon: BadgeIcon::Unavailable,
+                name: "Unavailable".to_string(),
+                color: None,
+            });
         }
-        Some(places.join(", "))
+        badges
+    }
+
+    pub fn visible(&self) -> bool {
+        self.servers_exist && (self.hosts.is_some() || self.songs > 0)
     }
 
     pub fn describe(&self) -> String {
@@ -112,10 +243,10 @@ impl Origin {
             return if hosts.is_empty() {
                 "This playlist only exists in Vleer and is not on any server".to_string()
             } else {
-                format!("This playlist is synced with {}", hosts.join(", "))
+                format!("This playlist is synced with {}", names(hosts))
             };
         }
-        let names = self.servers.join(", ");
+        let names = names(&self.servers);
         if self.songs <= 1 {
             return match self.state {
                 SourceState::OnDevice if self.local == 0 => format!("Downloaded from {names}"),
@@ -150,6 +281,13 @@ impl Origin {
         }
         format!("{}. From {}", parts.join(", "), places.join(", "))
     }
+}
+
+fn names(tags: &[SourceTag]) -> String {
+    tags.iter()
+        .map(|tag| tag.name.as_str())
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -189,6 +327,210 @@ pub struct ServerEntry {
     pub scrobbles: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ServerKind {
+    Subsonic,
+    Apple,
+}
+
+impl ServerKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Subsonic => "subsonic",
+            Self::Apple => "apple",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "subsonic" => Some(Self::Subsonic),
+            "apple" => Some(Self::Apple),
+            _ => None,
+        }
+    }
+
+    pub fn has_address(self) -> bool {
+        matches!(self, Self::Subsonic)
+    }
+
+    pub fn has_catalog(self) -> bool {
+        matches!(self, Self::Apple)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ItemKind {
+    Song,
+    Album,
+    Artist,
+    Playlist,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct CatalogKey<'a> {
+    pub kind: ItemKind,
+    pub title: &'a str,
+    pub artist: &'a str,
+    pub isrc: Option<&'a str>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Item {
+    pub kind: ItemKind,
+    pub id: String,
+    pub title: String,
+
+    pub artist: String,
+    pub artwork: Option<String>,
+    pub album: Option<String>,
+    pub album_id: Option<String>,
+    pub duration_ms: u32,
+    pub track_number: Option<u32>,
+
+    pub track_count: Option<u32>,
+    pub release_date: Option<String>,
+    pub genres: Vec<String>,
+    pub isrc: Option<String>,
+    pub artists: Vec<Item>,
+}
+
+impl Item {
+    pub fn artist_named(name: &str) -> Self {
+        Self::new(ItemKind::Artist, String::new(), name.to_string())
+    }
+
+    pub fn album_page(&self) -> Option<Self> {
+        let title = self.album.clone().filter(|album| !album.is_empty())?;
+        Some(Self {
+            artist: self.artist.clone(),
+            artwork: self.artwork.clone(),
+            release_date: self.release_date.clone(),
+            genres: self.genres.clone(),
+            ..Self::new(
+                ItemKind::Album,
+                self.album_id.clone().unwrap_or_default(),
+                title,
+            )
+        })
+    }
+
+    pub fn credits(&self, tracks: &[Item]) -> Vec<Item> {
+        if !self.artists.is_empty() {
+            return self.artists.clone();
+        }
+        tracks
+            .iter()
+            .find(|track| track.artist == self.artist && !track.artists.is_empty())
+            .map_or_else(
+                || {
+                    vec![Item::new(
+                        ItemKind::Artist,
+                        String::new(),
+                        self.artist.clone(),
+                    )]
+                },
+                |track| track.artists.clone(),
+            )
+    }
+
+    pub fn new(kind: ItemKind, id: String, title: String) -> Self {
+        Self {
+            kind,
+            id,
+            title,
+            artist: String::new(),
+            artwork: None,
+            album: None,
+            album_id: None,
+            duration_ms: 0,
+            track_number: None,
+            track_count: None,
+            release_date: None,
+            genres: Vec::new(),
+            isrc: None,
+            artists: Vec::new(),
+        }
+    }
+
+    pub fn is_station(&self) -> bool {
+        self.kind == ItemKind::Playlist && self.id.starts_with("ra.")
+    }
+
+    pub fn year(&self) -> Option<&str> {
+        self.release_date.as_deref().and_then(|date| date.get(..4))
+    }
+
+    pub fn key(&self) -> CatalogKey<'_> {
+        CatalogKey {
+            kind: self.kind,
+            title: &self.title,
+            artist: &self.artist,
+            isrc: self.isrc.as_deref(),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Shelf {
+    pub title: String,
+    pub items: Vec<Item>,
+    pub recently_played: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ArtistPage {
+    pub artwork: Option<String>,
+    pub releases: Vec<Item>,
+    pub top_songs: Vec<Item>,
+    pub appears_on: Vec<Item>,
+    pub similar: Vec<Item>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CatalogLyrics {
+    pub content: String,
+    pub synced: bool,
+}
+
+pub trait Catalog: Send + Sync {
+    fn search(&self, term: &str) -> Result<Vec<Item>>;
+
+    fn shelves(&self) -> Result<Vec<Shelf>>;
+
+    fn tracks(&self, kind: ItemKind, id: &str) -> Result<Vec<Item>>;
+    fn artist(&self, artist_id: &str) -> Result<ArtistPage>;
+
+    fn find_artist(&self, name: &str, isrcs: &[String], titles: &[String]) -> Result<Option<Item>>;
+
+    fn find_album(&self, title: &str, artist: &str, isrcs: &[String]) -> Result<Option<Item>>;
+
+    fn songs_by_isrc(&self, isrcs: &[String]) -> Result<Vec<Item>>;
+
+    fn save_song(&self, id: &str) -> Result<RemoteSong>;
+
+    fn rate_song(&self, id: &str, rating: Option<i8>) -> Result<()>;
+
+    fn lyrics(&self, id: &str) -> Result<Option<CatalogLyrics>>;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnmatchedSong {
+    pub id: Cuid,
+    pub isrc: Option<String>,
+    pub album_id: Option<Cuid>,
+    pub tried: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemotePlaylist {
+    pub id: String,
+    pub name: String,
+    pub owner: Option<String>,
+    pub readonly: bool,
+    pub cover_id: Option<String>,
+    pub song_count: Option<usize>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Server {
     pub id: Cuid,
@@ -201,6 +543,7 @@ pub struct Server {
     pub last_synced: Option<String>,
     pub song_count: i64,
     pub scrobbles: bool,
+    pub kind: ServerKind,
 }
 
 #[derive(Debug, Clone)]

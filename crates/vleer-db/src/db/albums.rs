@@ -105,6 +105,11 @@ impl Database {
         )
     }
 
+    pub fn get_album_item(&self, id: &Cuid) -> Result<Option<AlbumListItem>> {
+        let conn = self.conn.lock();
+        Ok(fetch_albums_by_ids(&conn, std::slice::from_ref(id))?.pop())
+    }
+
     pub fn delete_album(&self, id: &Cuid) -> Result<()> {
         {
             let conn = self.conn.lock();

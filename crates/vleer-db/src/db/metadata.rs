@@ -1,6 +1,7 @@
 use super::SONG_PATH_COLUMN;
 use super::scan::ARTIST_MERGE_SQL;
 use super::songs::existing_local_path;
+use super::sources::{apple_artist, apple_song};
 use super::{Database, placeholders};
 use crate::models::Cuid;
 use anyhow::Result;
@@ -185,6 +186,12 @@ impl Database {
             }
         }
         tx.commit()?;
+        let mut held = self.held.write();
+        for (id, lufs) in values {
+            if let Some((song, _)) = held.get_mut(id) {
+                song.lufs = Some(*lufs);
+            }
+        }
         Ok(())
     }
 
@@ -306,6 +313,7 @@ impl Database {
             .execute(params![image_id, data])?;
         }
 
+        let apple = apple_song(&tx, song_id)?;
         let updated = tx
             .prepare_cached(
                 "UPDATE songs SET
@@ -322,7 +330,7 @@ impl Database {
                         ELSE ?3
                     END,
                     date = COALESCE(NULLIF(date, ''), ?4),
-                    isrc = COALESCE(?5, isrc)
+                    isrc = CASE WHEN ?6 THEN COALESCE(isrc, ?5) ELSE COALESCE(?5, isrc) END
                  WHERE id = ?1",
             )?
             .execute(params![
@@ -330,7 +338,8 @@ impl Database {
                 metadata.omm_id,
                 metadata.track_number,
                 metadata.year,
-                metadata.isrc
+                metadata.isrc,
+                apple
             ])?;
 
         if let Some(upc) = metadata.upc {
@@ -380,7 +389,10 @@ impl Database {
             .map(|g| g.trim())
             .filter(|g| !g.is_empty())
             .collect();
-        if updated > 0 && !genres.is_empty() {
+        let tagged: bool = tx
+            .prepare_cached("SELECT EXISTS (SELECT 1 FROM songs_genres WHERE song_id = ?1)")?
+            .query_row(params![song_id], |row| row.get(0))?;
+        if updated > 0 && !genres.is_empty() && !(apple && tagged) {
             tx.prepare_cached("DELETE FROM songs_genres WHERE song_id = ?1")?
                 .execute(params![song_id])?;
             for name in genres {
@@ -474,6 +486,17 @@ impl Database {
                 .execute(params![image_owner, image_id])?;
         }
 
+        let name = if apple_artist(&tx, artist_id)? {
+            current_name.clone()
+        } else {
+            match &keeper {
+                Some((keeper_id, keeper_name)) if apple_artist(&tx, keeper_id)? => {
+                    keeper_name.clone()
+                }
+                _ => metadata.name.to_string(),
+            }
+        };
+
         let target = match keeper {
             Some((keeper_id, keeper_name)) => {
                 for sql in ARTIST_MERGE_SQL {
@@ -497,9 +520,10 @@ impl Database {
         .execute(params![
             target,
             metadata.omm_id,
-            metadata.name,
+            name,
             metadata.image.map(|(image_id, _)| image_id)
         ])?;
+        insert_artist_alias(&tx, metadata.name, &target, &name)?;
 
         tx.commit()?;
         Ok(Some(target))

@@ -1,9 +1,19 @@
 use super::{Database, collect_mapped};
 use crate::models::{
-    Cuid, Event, EventType, LibraryEntry, PinnedItem, RecentItem, RecentItemRow, Toggleable,
+    Cuid, Event, EventType, Item, ItemKind, LibraryEntry, PinnedItem, RecentItem, RecentItemRow,
+    Toggleable,
 };
 use anyhow::Result;
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
+
+fn kind_name(kind: ItemKind) -> &'static str {
+    match kind {
+        ItemKind::Song => "Song",
+        ItemKind::Album => "Album",
+        ItemKind::Artist => "Artist",
+        ItemKind::Playlist => "Playlist",
+    }
+}
 
 impl Database {
     pub fn get_library_recent(&self, limit: i64) -> Result<Vec<LibraryEntry>> {
@@ -154,6 +164,10 @@ impl Database {
                 UNION ALL
                 SELECT id, name AS name, image_id, 'Playlist' AS item_type
                 FROM playlists WHERE pinned = TRUE
+                UNION ALL
+                SELECT item_id AS id, title AS name, artwork AS image_id,
+                       'Catalog' || kind AS item_type
+                FROM pinned_catalog
                 ORDER BY name COLLATE NOCASE
                 "#,
                 [],
@@ -161,6 +175,52 @@ impl Database {
             )
         };
         run().unwrap_or_default()
+    }
+
+    pub fn set_catalog_pinned(&self, item: &Item, pinned: bool) -> Result<()> {
+        let conn = self.conn.lock();
+        if pinned {
+            conn.execute(
+                "INSERT OR REPLACE INTO pinned_catalog
+                 (kind, item_id, title, artist, artwork, release_date)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    kind_name(item.kind),
+                    item.id,
+                    item.title,
+                    item.artist,
+                    item.artwork,
+                    item.release_date
+                ],
+            )?;
+        } else {
+            conn.execute(
+                "DELETE FROM pinned_catalog WHERE kind = ?1 AND item_id = ?2",
+                params![kind_name(item.kind), item.id],
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn catalog_pin(&self, kind: ItemKind, id: &str) -> Option<Item> {
+        self.conn
+            .lock()
+            .query_row(
+                "SELECT title, artist, artwork, release_date FROM pinned_catalog
+                 WHERE kind = ?1 AND item_id = ?2",
+                params![kind_name(kind), id],
+                |row| {
+                    Ok(Item {
+                        artist: row.get(1)?,
+                        artwork: row.get(2)?,
+                        release_date: row.get(3)?,
+                        ..Item::new(kind, id.to_string(), row.get(0)?)
+                    })
+                },
+            )
+            .optional()
+            .ok()
+            .flatten()
     }
 
     #[allow(dead_code)]
@@ -347,5 +407,25 @@ mod tests {
             1
         );
         cleanup(&path);
+    }
+
+    #[test]
+    fn a_catalog_item_can_be_pinned_and_unpinned() {
+        let (db, path) = crate::db::test_util::named_db("catalog_pin");
+        let mut album =
+            crate::models::Item::new(crate::models::ItemKind::Album, "123".into(), "Dune".into());
+        album.artist = "Hans Zimmer".into();
+        db.set_catalog_pinned(&album, true).unwrap();
+        db.set_catalog_pinned(&album, true).unwrap();
+
+        let pinned = db.get_pinned();
+        assert_eq!(pinned.len(), 1);
+        assert_eq!(pinned[0].item_type, "CatalogAlbum");
+        assert_eq!(db.catalog_pin(album.kind, "123"), Some(album.clone()));
+        assert_eq!(db.catalog_pin(crate::models::ItemKind::Artist, "123"), None);
+
+        db.set_catalog_pinned(&album, false).unwrap();
+        assert!(db.get_pinned().is_empty());
+        crate::db::test_util::cleanup(&path);
     }
 }

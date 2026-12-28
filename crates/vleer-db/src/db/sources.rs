@@ -1,8 +1,9 @@
+use super::metadata::insert_artist_alias;
 use super::scan::{artist_id_cached, genre_id_cached, merge_songs, upsert_album_cached};
 use super::{Database, ScanCache};
 use crate::models::{
     Cuid, Origin, PendingDownload, RemoteChoice, RemoteSong, ScrobbleRoute, Server, ServerEntry,
-    ServerRemoval, SourceState, SyncStats,
+    ServerKind, ServerRemoval, SourceState, SourceTag, SyncStats, UnmatchedSong,
 };
 use anyhow::{Result, bail};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
@@ -127,7 +128,7 @@ enum Tier {
     Tags,
 }
 
-fn normalize(value: &str) -> String {
+pub(super) fn normalize(value: &str) -> String {
     value
         .split_whitespace()
         .collect::<Vec<_>>()
@@ -146,7 +147,7 @@ fn normalized_set<'a>(values: impl IntoIterator<Item = &'a str>) -> Vec<String> 
     set
 }
 
-fn normalize_code(value: &str) -> Option<String> {
+pub(super) fn normalize_code(value: &str) -> Option<String> {
     let code: String = value
         .chars()
         .filter(char::is_ascii_alphanumeric)
@@ -408,6 +409,166 @@ impl MatchIndex {
     }
 }
 
+const CREDIT_SEPARATORS: [&str; 7] = [" & ", ", ", " x ", " feat. ", " ft. ", " vs. ", " \u{b7} "];
+
+fn without_features(title: &str) -> String {
+    let mut out = title.to_string();
+    for open in ["(feat.", "[feat.", "(ft.", "[ft."] {
+        while let Some(start) = out.find(open) {
+            let close = if open.starts_with('(') { ')' } else { ']' };
+            let end = out[start..]
+                .find(close)
+                .map_or(out.len(), |end| start + end + 1);
+            out.replace_range(start..end, "");
+        }
+    }
+    if let Some(start) = out.find(" feat. ") {
+        out.truncate(start);
+    }
+    normalize(&out)
+}
+
+pub fn release_name(album: &str) -> String {
+    let album = without_features(album);
+    [" - single", " - ep", " ep"]
+        .iter()
+        .find_map(|suffix| album.strip_suffix(suffix))
+        .map_or_else(|| album.clone(), str::to_string)
+}
+
+fn credits(artists: &[String]) -> HashSet<String> {
+    let mut names: Vec<String> = artists.to_vec();
+    for separator in CREDIT_SEPARATORS {
+        names = names
+            .iter()
+            .flat_map(|name| name.split(separator))
+            .map(normalize)
+            .filter(|name| !name.is_empty())
+            .collect();
+    }
+    names.into_iter().collect()
+}
+
+pub fn title_letters(title: &str) -> String {
+    without_features(title)
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .collect()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct CopyFit {
+    other_release: bool,
+    other_track: bool,
+    other_recording: bool,
+}
+
+fn copy_fit(copy: &Identity, other: &Identity) -> Option<CopyFit> {
+    let timed = copy.duration > 0
+        && other.duration > 0
+        && (copy.duration - other.duration).abs() <= DURATION_TOLERANCE_MS;
+    if !timed || differs(&copy.mbid, &other.mbid) || differs(&copy.isrc, &other.isrc) {
+        return None;
+    }
+    let (ours, theirs) = (credits(&copy.artists), credits(&other.artists));
+    if ours.is_empty() || theirs.is_empty() {
+        return None;
+    }
+    let other_recording = copy.isrc.is_none() || copy.isrc != other.isrc;
+    let other_release =
+        copy.album.is_empty() || release_name(&copy.album) != release_name(&other.album);
+    let other_track = copy.track_number != other.track_number;
+    let same_recording = !other_recording
+        && (!ours.is_disjoint(&theirs)
+            || title_letters(&copy.title) == title_letters(&other.title));
+    let same_release = !other_release
+        && without_features(&copy.title) == without_features(&other.title)
+        && !differs(&copy.track_number, &other.track_number)
+        && !differs(&copy.disc_number, &other.disc_number)
+        && (ours.is_subset(&theirs) || theirs.is_subset(&ours));
+    (same_recording || same_release).then_some(CopyFit {
+        other_release,
+        other_track,
+        other_recording,
+    })
+}
+
+fn merge_apple_copies(conn: &Transaction<'_>) -> Result<usize> {
+    const APPLE: &str = "src.server_id IN (SELECT id FROM servers WHERE kind = 'apple')";
+    let copies = MatchIndex::load(
+        conn,
+        &format!(
+            "EXISTS (SELECT 1 FROM sources src WHERE src.kind = 'song' AND src.local_id = s.id
+                     AND {APPLE})
+             AND NOT EXISTS (SELECT 1 FROM sources src WHERE src.kind = 'song'
+                     AND src.local_id = s.id
+                     AND (src.manual OR src.server_id IS NULL OR NOT {APPLE}))"
+        ),
+    )?;
+    if copies.songs.is_empty() {
+        return Ok(0);
+    }
+    let others = MatchIndex::load(
+        conn,
+        &format!(
+            "EXISTS (SELECT 1 FROM sources src WHERE src.kind = 'song' AND src.local_id = s.id)
+             AND NOT EXISTS (SELECT 1 FROM sources src WHERE src.kind = 'song'
+                     AND src.local_id = s.id AND {APPLE})"
+        ),
+    )?;
+    let mut by_title: HashMap<String, Vec<&Cuid>> = HashMap::new();
+    for (id, song) in &others.songs {
+        by_title
+            .entry(without_features(&song.title))
+            .or_default()
+            .push(id);
+    }
+
+    let mut pairs: Vec<(CopyFit, &Cuid, &Cuid)> = Vec::new();
+    for (copy_id, copy) in &copies.songs {
+        let by_code = copy.isrc.as_ref().and_then(|isrc| others.by_isrc.get(isrc));
+        let candidates: HashSet<&Cuid> = by_title
+            .get(&without_features(&copy.title))
+            .into_iter()
+            .flatten()
+            .copied()
+            .chain(by_code.into_iter().flatten())
+            .collect();
+        let mut fits: Vec<(CopyFit, &Cuid)> = candidates
+            .into_iter()
+            .filter_map(|id| Some((copy_fit(copy, &others.songs[id])?, id)))
+            .collect();
+        fits.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.as_str().cmp(b.1.as_str())));
+        let unsure = fits
+            .first()
+            .zip(fits.get(1))
+            .is_some_and(|(best, next)| best.0 == next.0 && best.0.other_recording);
+        if !unsure {
+            pairs.extend(fits.into_iter().map(|(fit, id)| (fit, copy_id, id)));
+        }
+    }
+    pairs.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then_with(|| a.1.as_str().cmp(b.1.as_str()))
+            .then_with(|| a.2.as_str().cmp(b.2.as_str()))
+    });
+
+    let mut merged = 0;
+    let mut cache = ScanCache::default();
+    let (mut moved, mut taken) = (HashSet::new(), HashSet::new());
+    for (_, copy, target) in pairs {
+        if !moved.contains(copy) && !taken.contains(target) {
+            let details = Details::of_song(conn, copy)?;
+            merge_songs(conn, copy, target)?;
+            overlay_song(conn, &mut cache, target, &details)?;
+            moved.insert(copy);
+            taken.insert(target);
+            merged += 1;
+        }
+    }
+    Ok(merged)
+}
+
 struct Placement {
     source: Option<Cuid>,
     song_id: Option<Cuid>,
@@ -455,12 +616,327 @@ fn owns_metadata(conn: &Connection, song_id: &Cuid, source_id: &Cuid) -> Result<
         .prepare_cached(
             "SELECT src.id FROM sources src LEFT JOIN servers sv ON sv.id = src.server_id
              WHERE src.kind = 'song' AND src.local_id = ?1
-             ORDER BY src.server_id IS NOT NULL, sv.priority, sv.id, src.rowid
+             ORDER BY sv.kind IS NOT 'apple', src.server_id IS NOT NULL, sv.priority, sv.id, src.rowid
              LIMIT 1",
         )?
         .query_row(params![song_id], |row| row.get(0))
         .optional()?;
     Ok(best.as_ref() == Some(source_id))
+}
+
+pub(super) fn apple_song(conn: &Connection, song_id: &Cuid) -> Result<bool> {
+    Ok(conn
+        .prepare_cached(
+            "SELECT EXISTS (SELECT 1 FROM sources src JOIN servers sv ON sv.id = src.server_id
+             WHERE src.kind = 'song' AND src.local_id = ?1 AND sv.kind = 'apple')",
+        )?
+        .query_row(params![song_id], |row| row.get(0))?)
+}
+
+pub(super) fn apple_artist(conn: &Connection, artist_id: &Cuid) -> Result<bool> {
+    Ok(conn
+        .prepare_cached(
+            "SELECT EXISTS (SELECT 1 FROM songs_artists sa
+             JOIN sources src ON src.kind = 'song' AND src.local_id = sa.song_id
+             JOIN servers sv ON sv.id = src.server_id
+             WHERE sa.artist_id = ?1 AND sv.kind = 'apple')",
+        )?
+        .query_row(params![artist_id], |row| row.get(0))?)
+}
+
+fn held_elsewhere(conn: &Connection, song_id: &Cuid) -> Result<bool> {
+    Ok(conn
+        .prepare_cached(
+            "SELECT EXISTS (SELECT 1 FROM sources src LEFT JOIN servers sv ON sv.id = src.server_id
+             WHERE src.kind = 'song' AND src.local_id = ?1 AND sv.kind IS NOT 'apple')",
+        )?
+        .query_row(params![song_id], |row| row.get(0))?)
+}
+
+#[derive(Default)]
+struct Details {
+    title: String,
+    date: Option<String>,
+    isrc: Option<String>,
+    artists: Vec<String>,
+    genres: Vec<String>,
+}
+
+impl Details {
+    fn of_remote(song: &RemoteSong) -> Self {
+        Self {
+            title: song.title.clone(),
+            date: song.year.map(|year| year.to_string()),
+            isrc: song.isrc.clone(),
+            artists: song.artists.clone(),
+            genres: song.genres.clone(),
+        }
+    }
+
+    fn of_song(conn: &Connection, song_id: &Cuid) -> Result<Self> {
+        let names = |sql| -> Result<Vec<String>> {
+            Ok(conn
+                .prepare_cached(sql)?
+                .query_map(params![song_id], |row| row.get(0))?
+                .collect::<rusqlite::Result<_>>()?)
+        };
+        let (title, date, isrc) = conn
+            .prepare_cached("SELECT title, date, isrc FROM songs WHERE id = ?1")?
+            .query_row(params![song_id], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })?;
+        Ok(Self {
+            title,
+            date,
+            isrc,
+            artists: names(
+                "SELECT ar.name FROM songs_artists sa JOIN artists ar ON ar.id = sa.artist_id
+                 WHERE sa.song_id = ?1 ORDER BY sa.position",
+            )?,
+            genres: names(
+                "SELECT g.name FROM songs_genres sg JOIN genres g ON g.id = sg.genre_id
+                 WHERE sg.song_id = ?1",
+            )?,
+        })
+    }
+}
+
+fn respell_artists(
+    tx: &Transaction<'_>,
+    cache: &mut ScanCache,
+    song_id: &Cuid,
+    names: &[String],
+) -> Result<()> {
+    let linked: Vec<(Cuid, String)> = tx
+        .prepare_cached(
+            "SELECT ar.id, ar.name FROM songs_artists sa JOIN artists ar ON ar.id = sa.artist_id
+             WHERE sa.song_id = ?1",
+        )?
+        .query_map(params![song_id], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    for name in names {
+        let same = linked
+            .iter()
+            .find(|(_, old)| old != name && title_letters(old) == title_letters(name));
+        let Some((artist_id, old)) = same else {
+            continue;
+        };
+        let renamed = tx
+            .prepare_cached("UPDATE OR IGNORE artists SET name = ?2 WHERE id = ?1")?
+            .execute(params![artist_id, name])?;
+        if renamed > 0 {
+            insert_artist_alias(tx, old, artist_id, name)?;
+            cache.artists.clear();
+        }
+    }
+    Ok(())
+}
+
+fn overlay_song(
+    tx: &Transaction<'_>,
+    cache: &mut ScanCache,
+    song_id: &Cuid,
+    details: &Details,
+) -> Result<()> {
+    tx.prepare_cached(
+        "UPDATE songs SET
+            title = COALESCE(NULLIF(?2, ''), title),
+            date = COALESCE(?3, date),
+            isrc = COALESCE(?4, isrc)
+         WHERE id = ?1",
+    )?
+    .execute(params![song_id, details.title, details.date, details.isrc])?;
+    if !details.artists.is_empty() && !joins_credits(tx, song_id, &details.artists)? {
+        respell_artists(tx, cache, song_id, &details.artists)?;
+        let artists: Vec<&str> = details.artists.iter().map(String::as_str).collect();
+        credit_artists(tx, cache, song_id, &artists)?;
+    }
+    if !details.genres.is_empty() {
+        tag_genres(tx, cache, song_id, &details.genres)?;
+    }
+    Ok(())
+}
+
+fn joins_credits(conn: &Connection, song_id: &Cuid, artists: &[String]) -> Result<bool> {
+    let [joined] = artists else {
+        return Ok(false);
+    };
+    let current: Vec<String> = conn
+        .prepare_cached(
+            "SELECT ar.name FROM songs_artists sa JOIN artists ar ON ar.id = sa.artist_id
+             WHERE sa.song_id = ?1",
+        )?
+        .query_map(params![song_id], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let joined = normalize(joined);
+    Ok(current.len() > 1 && current.iter().all(|name| joined.contains(&normalize(name))))
+}
+
+fn joined_parts<'a>(name: &str, known: &'a HashMap<String, String>) -> Option<Vec<&'a str>> {
+    let parts: Vec<&str> = name
+        .split(", ")
+        .flat_map(|part| part.split(" & "))
+        .map(|part| known.get(&normalize(part)).map(String::as_str))
+        .collect::<Option<_>>()?;
+    (parts.len() > 1).then_some(parts)
+}
+
+fn split_joined_songs(tx: &Transaction<'_>, cache: &mut ScanCache) -> Result<usize> {
+    let known: HashMap<String, String> = tx
+        .prepare("SELECT name FROM artists")?
+        .query_map([], |row| row.get::<_, String>(0))?
+        .map(|name| name.map(|name| (normalize(&name), name)))
+        .collect::<rusqlite::Result<_>>()?;
+    let songs: Vec<(Cuid, Cuid, String)> = tx
+        .prepare(
+            "SELECT sa.song_id, ar.id, ar.name FROM songs_artists sa
+             JOIN artists ar ON ar.id = sa.artist_id
+             WHERE (ar.name LIKE '% & %' OR ar.name LIKE '%, %')
+               AND EXISTS (SELECT 1 FROM sources src JOIN servers sv ON sv.id = src.server_id
+                   WHERE src.kind = 'song' AND src.local_id = sa.song_id AND sv.kind = 'apple')",
+        )?
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut split = 0;
+    for (song, combined, name) in songs {
+        let Some(parts) = joined_parts(&name, &known) else {
+            continue;
+        };
+        let current: Vec<(Cuid, String)> = tx
+            .prepare_cached(
+                "SELECT ar.id, ar.name FROM songs_artists sa JOIN artists ar ON ar.id = sa.artist_id
+                 WHERE sa.song_id = ?1 ORDER BY sa.position",
+            )?
+            .query_map(params![song], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        let credits: Vec<&str> = current
+            .iter()
+            .flat_map(|(id, name)| {
+                if *id == combined {
+                    parts.clone()
+                } else {
+                    vec![name.as_str()]
+                }
+            })
+            .collect();
+        credit_artists(tx, cache, &song, &credits)?;
+        split += 1;
+    }
+    Ok(split)
+}
+
+fn split_joined_albums(tx: &Transaction<'_>) -> Result<usize> {
+    let joined: Vec<(Cuid, Cuid, String)> = tx
+        .prepare(
+            "SELECT aa.album_id, ar.id, ar.name FROM albums_artists aa
+             JOIN artists ar ON ar.id = aa.artist_id
+             WHERE ar.name LIKE '% & %'
+               AND NOT EXISTS (SELECT 1 FROM songs_artists sa WHERE sa.artist_id = ar.id)
+               AND EXISTS (SELECT 1 FROM songs s
+                   JOIN sources src ON src.kind = 'song' AND src.local_id = s.id
+                   JOIN servers sv ON sv.id = src.server_id
+                   WHERE s.album_id = aa.album_id AND sv.kind = 'apple')",
+        )?
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut split = 0;
+    for (album, combined, name) in joined {
+        let credited: Vec<(String, Cuid)> = tx
+            .prepare_cached(
+                "SELECT ar.name, ar.id FROM songs s
+                 JOIN songs_artists sa ON sa.song_id = s.id
+                 JOIN artists ar ON ar.id = sa.artist_id
+                 WHERE s.album_id = ?1",
+            )?
+            .query_map(params![album], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        let known: HashMap<String, String> = credited
+            .iter()
+            .map(|(name, _)| (normalize(name), name.clone()))
+            .collect();
+        let Some(parts) = joined_parts(&name, &known) else {
+            continue;
+        };
+        let position: i64 = tx.query_row(
+            "SELECT position FROM albums_artists WHERE album_id = ?1 AND artist_id = ?2",
+            params![album, combined],
+            |row| row.get(0),
+        )?;
+        let ids = parts
+            .iter()
+            .filter_map(|part| credited.iter().find(|(name, _)| name == part));
+        for (offset, (_, artist)) in (0i64..).zip(ids) {
+            tx.execute(
+                "INSERT INTO albums_artists (album_id, artist_id, position) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(album_id, artist_id) DO UPDATE SET position = excluded.position",
+                params![album, artist, position + offset],
+            )?;
+        }
+        tx.execute(
+            "DELETE FROM albums_artists WHERE album_id = ?1 AND artist_id = ?2",
+            params![album, combined],
+        )?;
+        split += 1;
+    }
+    Ok(split)
+}
+
+fn credit_artists(
+    tx: &Transaction<'_>,
+    cache: &mut ScanCache,
+    song_id: &Cuid,
+    artists: &[&str],
+) -> Result<()> {
+    let linked: Vec<Cuid> = tx
+        .prepare_cached("SELECT artist_id FROM songs_artists WHERE song_id = ?1")?
+        .query_map(params![song_id], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut credited: Vec<Cuid> = Vec::new();
+    for name in artists {
+        let artist_id = artist_id_cached(tx, cache, name)?;
+        if !credited.contains(&artist_id) {
+            tx.prepare_cached(
+                "INSERT INTO songs_artists (song_id, artist_id, position) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(song_id, artist_id) DO UPDATE SET position = excluded.position",
+            )?
+            .execute(params![song_id, artist_id, credited.len() as i64])?;
+            credited.push(artist_id);
+        }
+    }
+    for artist_id in linked.iter().filter(|id| !credited.contains(id)) {
+        tx.prepare_cached("DELETE FROM songs_artists WHERE song_id = ?1 AND artist_id = ?2")?
+            .execute(params![song_id, artist_id])?;
+        let dropped = tx
+            .prepare_cached(
+                "DELETE FROM artists WHERE id = ?1
+                   AND COALESCE(favorite, 0) = 0 AND COALESCE(pinned, 0) = 0
+                   AND NOT EXISTS (SELECT 1 FROM songs_artists WHERE artist_id = ?1)
+                   AND NOT EXISTS (SELECT 1 FROM albums_artists WHERE artist_id = ?1)",
+            )?
+            .execute(params![artist_id])?;
+        if dropped > 0 {
+            cache.artists.clear();
+        }
+    }
+    Ok(())
+}
+
+fn tag_genres(
+    tx: &Transaction<'_>,
+    cache: &mut ScanCache,
+    song_id: &Cuid,
+    genres: &[String],
+) -> Result<()> {
+    tx.prepare_cached("DELETE FROM songs_genres WHERE song_id = ?1")?
+        .execute(params![song_id])?;
+    for name in genres {
+        let genre_id = genre_id_cached(tx, cache, name)?;
+        tx.prepare_cached(
+            "INSERT OR IGNORE INTO songs_genres (song_id, genre_id) VALUES (?1, ?2)",
+        )?
+        .execute(params![song_id, genre_id])?;
+    }
+    Ok(())
 }
 
 fn album_votes(
@@ -550,37 +1026,8 @@ fn write_remote_song(
         song.lufs
     ])?;
 
-    let mut credited: Vec<Cuid> = Vec::new();
-    for name in &artists {
-        let artist_id = artist_id_cached(tx, cache, name)?;
-        if !credited.contains(&artist_id) {
-            tx.prepare_cached(
-                "INSERT INTO songs_artists (song_id, artist_id, position) VALUES (?1, ?2, ?3)
-                 ON CONFLICT(song_id, artist_id) DO UPDATE SET position = excluded.position",
-            )?
-            .execute(params![song_id, artist_id, credited.len() as i64])?;
-            credited.push(artist_id);
-        }
-    }
-    let linked: Vec<Cuid> = tx
-        .prepare_cached("SELECT artist_id FROM songs_artists WHERE song_id = ?1")?
-        .query_map(params![song_id], |row| row.get(0))?
-        .collect::<rusqlite::Result<_>>()?;
-    for artist_id in linked.iter().filter(|id| !credited.contains(id)) {
-        tx.prepare_cached("DELETE FROM songs_artists WHERE song_id = ?1 AND artist_id = ?2")?
-            .execute(params![song_id, artist_id])?;
-    }
-
-    tx.prepare_cached("DELETE FROM songs_genres WHERE song_id = ?1")?
-        .execute(params![song_id])?;
-    for name in &song.genres {
-        let genre_id = genre_id_cached(tx, cache, name)?;
-        tx.prepare_cached(
-            "INSERT OR IGNORE INTO songs_genres (song_id, genre_id) VALUES (?1, ?2)",
-        )?
-        .execute(params![song_id, genre_id])?;
-    }
-    Ok(())
+    credit_artists(tx, cache, song_id, &artists)?;
+    tag_genres(tx, cache, song_id, &song.genres)
 }
 
 fn delete_if_unused(conn: &Connection, song_id: &Cuid) -> Result<usize> {
@@ -631,22 +1078,23 @@ impl Tally {
 
 #[derive(Default)]
 pub(super) struct OriginIndex {
-    servers: Vec<String>,
+    servers: Vec<SourceTag>,
     server_ids: Vec<Cuid>,
     songs: HashMap<Cuid, SongOrigin>,
     albums: HashMap<Cuid, Tally>,
     artists: HashMap<Cuid, Tally>,
     playlists: HashMap<Cuid, Tally>,
     playlist_hosts: HashMap<Cuid, u64>,
+    any_local: bool,
 }
 
 impl OriginIndex {
-    fn names(&self, mask: u64) -> Vec<String> {
+    fn tags(&self, mask: u64) -> Vec<SourceTag> {
         self.servers
             .iter()
             .enumerate()
             .filter(|(index, _)| mask & (1u64 << index.min(&63)) != 0)
-            .map(|(_, name)| name.clone())
+            .map(|(_, tag)| tag.clone())
             .collect()
     }
 
@@ -658,7 +1106,7 @@ impl OriginIndex {
         } else {
             SourceState::OnDevice
         };
-        let servers = self.names(tally.servers);
+        let servers = self.tags(tally.servers);
         Origin {
             state,
             songs: tally.songs,
@@ -689,19 +1137,31 @@ impl OriginIndex {
 fn load_origins(conn: &Connection) -> Result<OriginIndex> {
     let mut index = OriginIndex::default();
     let mut server_slots: HashMap<Cuid, usize> = HashMap::new();
-    let mut stmt =
-        conn.prepare("SELECT id, name FROM servers WHERE config_state != 2 ORDER BY priority, id")?;
-    for row in stmt.query_map([], |row| {
-        Ok((row.get::<_, Cuid>(0)?, row.get::<_, String>(1)?))
-    })? {
-        let (id, name) = row?;
-        server_slots.insert(id.clone(), index.servers.len());
-        index.server_ids.push(id);
-        index.servers.push(name);
-    }
-
     let mut stmt = conn.prepare(
-        "SELECT local_id, server_id, path IS NOT NULL, download_file IS NOT NULL
+        "SELECT id, name, kind FROM servers WHERE config_state != 2 ORDER BY priority, id",
+    )?;
+    let mut servers = Vec::new();
+    for row in stmt.query_map([], |row| {
+        Ok((
+            row.get::<_, Cuid>(0)?,
+            row.get::<_, String>(1)?,
+            server_kind(row, 2)?,
+        ))
+    })? {
+        let (id, name, kind) = row?;
+        server_slots.insert(id.clone(), servers.len());
+        index.server_ids.push(id);
+        servers.push((name, kind));
+    }
+    index.servers = SourceTag::distinct(&servers);
+
+    let apple_slot = index
+        .servers
+        .iter()
+        .position(|tag| tag.kind == ServerKind::Apple);
+    let mut stmt = conn.prepare(
+        "SELECT local_id, server_id, path IS NOT NULL, download_file IS NOT NULL,
+             apple_id IS NOT NULL
          FROM sources WHERE kind = 'song'",
     )?;
     for row in stmt.query_map([], |row| {
@@ -710,10 +1170,14 @@ fn load_origins(conn: &Connection) -> Result<OriginIndex> {
             row.get::<_, Option<Cuid>>(1)?,
             row.get::<_, bool>(2)?,
             row.get::<_, bool>(3)?,
+            row.get::<_, bool>(4)?,
         ))
     })? {
-        let (song, server, has_path, has_download) = row?;
+        let (song, server, has_path, has_download, on_apple) = row?;
         let origin = index.songs.entry(song).or_default();
+        if on_apple && let Some(slot) = apple_slot {
+            origin.servers |= 1u64 << slot.min(63);
+        }
         match server {
             None => origin.local |= has_path,
             Some(server) => {
@@ -764,6 +1228,7 @@ fn load_origins(conn: &Connection) -> Result<OriginIndex> {
             *index.playlist_hosts.entry(playlist).or_default() |= 1u64 << (*slot).min(63);
         }
     }
+    index.any_local = index.songs.values().any(|song| song.local);
     Ok(index)
 }
 
@@ -833,6 +1298,11 @@ impl Database {
     }
 
     pub fn song_origin(&self, id: &Cuid) -> Origin {
+        if self.held.read().contains_key(id)
+            && let Some(tag) = self.apple_tag()
+        {
+            return Origin::remote(tag);
+        }
         let index = self.origins.read();
         index.origin(index.tally([id]))
     }
@@ -850,8 +1320,105 @@ impl Database {
     pub fn playlist_origin(&self, id: &Cuid) -> Origin {
         let index = self.origins.read();
         let mut origin = index.origin(index.playlists.get(id).copied().unwrap_or_default());
-        origin.hosts = Some(index.names(index.playlist_hosts.get(id).copied().unwrap_or(0)));
+        let hosts = index.playlist_hosts.get(id).copied().unwrap_or(0);
+        origin.hosts = Some(index.tags(hosts));
         origin
+    }
+
+    pub fn source_tags(&self) -> Vec<SourceTag> {
+        self.origins.read().servers.clone()
+    }
+
+    pub fn source_tag(&self, name: &str, kind: ServerKind) -> SourceTag {
+        self.origins
+            .read()
+            .servers
+            .iter()
+            .find(|tag| tag.name == name)
+            .cloned()
+            .unwrap_or_else(|| SourceTag::new(name, kind))
+    }
+
+    pub fn apple_tag(&self) -> Option<SourceTag> {
+        self.origins
+            .read()
+            .servers
+            .iter()
+            .find(|tag| tag.kind == ServerKind::Apple)
+            .cloned()
+    }
+
+    pub fn has_local_songs(&self) -> bool {
+        self.origins.read().any_local
+    }
+
+    pub fn unmatched_apple_songs(&self) -> Result<Vec<UnmatchedSong>> {
+        let conn = self.conn.lock();
+        let mut stmt = conn.prepare_cached(
+            "SELECT s.id, s.isrc, s.album_id, MAX(src.apple_checked) = 1
+             FROM songs s
+             JOIN sources src ON src.kind = 'song' AND src.local_id = s.id
+             LEFT JOIN servers sv ON sv.id = src.server_id
+             GROUP BY s.id
+             HAVING MAX(src.apple_checked) < 2 AND MAX(sv.kind IS 'apple') = 0
+             ORDER BY s.album_id, s.id",
+        )?;
+        Ok(stmt
+            .query_map([], |row| {
+                Ok(UnmatchedSong {
+                    id: row.get(0)?,
+                    isrc: row.get(1)?,
+                    album_id: row.get(2)?,
+                    tried: row.get(3)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn store_apple_matches(
+        &self,
+        matches: &[(Cuid, Option<String>)],
+        complete: bool,
+    ) -> Result<()> {
+        let checked = if complete { 2 } else { 1 };
+        let changed = {
+            let mut conn = self.conn.lock();
+            let tx = conn.transaction()?;
+            let mut changed = 0;
+            {
+                let mut stmt = tx.prepare_cached(
+                    "UPDATE sources SET
+                         apple_id = COALESCE(apple_id, ?2),
+                         apple_checked = MAX(apple_checked, ?3)
+                     WHERE kind = 'song' AND local_id = ?1
+                         AND ((apple_id IS NULL AND ?2 IS NOT NULL) OR apple_checked < ?3)",
+                )?;
+                for (song, catalog_id) in matches {
+                    let rows = stmt.execute(params![song, catalog_id, checked])?;
+                    if catalog_id.is_some() {
+                        changed += rows;
+                    }
+                }
+            }
+            tx.commit()?;
+            changed
+        };
+        if changed > 0 {
+            self.rebuild_origins();
+        }
+        Ok(())
+    }
+
+    pub fn apple_match(&self, song_id: &Cuid) -> Result<Option<String>> {
+        Ok(self
+            .conn
+            .lock()
+            .prepare_cached(
+                "SELECT apple_id FROM sources
+                 WHERE kind = 'song' AND local_id = ?1 AND apple_id IS NOT NULL LIMIT 1",
+            )?
+            .query_row(params![song_id], |row| row.get(0))
+            .optional()?)
     }
 }
 
@@ -859,8 +1426,15 @@ const SERVER_SELECT: &str = "SELECT sv.id, sv.name, sv.url, sv.username, sv.auth
         sv.sync_marker, sv.last_synced,
         (SELECT COUNT(DISTINCT src.local_id) FROM sources src
          WHERE src.server_id = sv.id AND src.kind = 'song') AS song_count,
-        sv.scrobbles
+        sv.scrobbles, sv.kind
      FROM servers sv";
+
+const APPLE_URL: &str = "https://music.apple.com";
+
+fn server_kind(row: &rusqlite::Row<'_>, column: usize) -> rusqlite::Result<ServerKind> {
+    let value: String = row.get(column)?;
+    Ok(ServerKind::parse(&value).unwrap_or(ServerKind::Subsonic))
+}
 
 fn server_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Server> {
     Ok(Server {
@@ -874,6 +1448,7 @@ fn server_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Server> {
         last_synced: row.get(7)?,
         song_count: row.get(8)?,
         scrobbles: row.get(9)?,
+        kind: server_kind(row, 10)?,
     })
 }
 
@@ -908,6 +1483,28 @@ impl Database {
         Ok(())
     }
 
+    pub fn set_server_username(&self, id: &Cuid, username: Option<&str>) -> Result<()> {
+        self.conn.lock().execute(
+            "UPDATE servers SET username = ?2 WHERE id = ?1",
+            params![id, username],
+        )?;
+        Ok(())
+    }
+
+    pub fn add_apple_server(&self, id: &Cuid, name: &str, username: Option<&str>) -> Result<()> {
+        self.conn.lock().execute(
+            "INSERT INTO servers (id, name, url, username, auth, priority, kind)
+             VALUES (?1, ?2, ?3, ?4, 'token',
+                     (SELECT COALESCE(MAX(priority), -1) + 1 FROM servers), ?5)
+             ON CONFLICT (id) DO UPDATE SET name = excluded.name, url = excluded.url,
+                 username = excluded.username, auth = excluded.auth, kind = excluded.kind,
+                 sync_marker = '', config_state = 0",
+            params![id, name, APPLE_URL, username, ServerKind::Apple.as_str()],
+        )?;
+        self.rebuild_origins();
+        Ok(())
+    }
+
     pub fn offline_server_id(&self, url: &str, username: Option<&str>) -> Result<Option<Cuid>> {
         Ok(self
             .conn
@@ -926,7 +1523,7 @@ impl Database {
             let mut conn = self.conn.lock();
             let tx = conn.transaction()?;
             let known: Vec<(Cuid, String, Option<String>)> = tx
-                .prepare("SELECT id, url, username FROM servers")?
+                .prepare("SELECT id, url, username FROM servers WHERE kind != 'apple'")?
                 .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
                 .collect::<rusqlite::Result<_>>()?;
             let mut used: HashSet<Cuid> = HashSet::new();
@@ -968,7 +1565,7 @@ impl Database {
                 used.insert(id);
             }
             let written: Vec<Cuid> = tx
-                .prepare("SELECT id FROM servers WHERE config_state = 1")?
+                .prepare("SELECT id FROM servers WHERE config_state = 1 AND kind != 'apple'")?
                 .query_map([], |row| row.get(0))?
                 .collect::<rusqlite::Result<_>>()?;
             for id in written.iter().filter(|id| !used.contains(id)) {
@@ -991,6 +1588,7 @@ impl Database {
         Ok(self
             .get_servers()?
             .into_iter()
+            .filter(|server| server.kind != ServerKind::Apple)
             .map(|server| ServerEntry {
                 name: server.name,
                 url: server.url,
@@ -1049,7 +1647,7 @@ impl Database {
                 "UPDATE sources SET download_requested = 1
                  WHERE id = (SELECT src.id FROM sources src
                              JOIN servers sv ON sv.id = src.server_id AND sv.config_state != 2
-                             WHERE src.kind = 'song' AND src.local_id = ?1
+                             WHERE src.kind = 'song' AND src.local_id = ?1 AND sv.kind != 'apple'
                              ORDER BY sv.priority, sv.id, src.rowid LIMIT 1)
                    AND download_file IS NULL AND download_requested != 1
                    AND NOT EXISTS (SELECT 1 FROM sources local WHERE local.kind = 'song'
@@ -1067,7 +1665,7 @@ impl Database {
         let conn = self.conn.lock();
         let mut stmt = conn.prepare_cached(
             "SELECT src.id, src.local_id, sv.id, sv.name, sv.url, sv.username, sv.auth, sv.priority,
-                    src.remote_id, src.format, src.bitrate, src.size
+                    src.remote_id, src.format, src.bitrate, src.size, sv.kind
              FROM sources src JOIN servers sv ON sv.id = src.server_id AND sv.config_state != 2
              WHERE src.kind = 'song' AND src.download_requested = 1 AND src.download_file IS NULL
              ORDER BY src.rowid",
@@ -1090,6 +1688,7 @@ impl Database {
                             last_synced: None,
                             song_count: 0,
                             scrobbles: false,
+                            kind: server_kind(row, 12)?,
                         },
                         remote_id: row.get(8)?,
                         format: row.get(9)?,
@@ -1355,10 +1954,10 @@ impl Database {
             .query_row(
                 "SELECT sv.id, sv.name, sv.url, sv.username, sv.auth, sv.priority,
                         src.remote_id, src.format, src.bitrate,
-                        sv.scrobbles
+                        sv.scrobbles, sv.kind
                  FROM sources src JOIN servers sv ON sv.id = src.server_id AND sv.config_state != 2
                  WHERE src.kind = 'song' AND src.local_id = ?1
-                 ORDER BY sv.scrobbles DESC,
+                 ORDER BY sv.kind = 'apple', sv.scrobbles DESC,
                           sv.priority, sv.id, src.rowid
                  LIMIT 1",
                 params![song_id],
@@ -1377,6 +1976,7 @@ impl Database {
                                 last_synced: None,
                                 song_count: 0,
                                 scrobbles,
+                                kind: server_kind(row, 10)?,
                             },
                             remote_id: row.get(6)?,
                             format: row.get(7)?,
@@ -1437,10 +2037,10 @@ impl Database {
         let conn = self.conn.lock();
         let mut stmt = conn.prepare_cached(
             "SELECT sv.id, sv.name, sv.url, sv.username, sv.auth, sv.priority,
-                    src.remote_id, src.format, src.bitrate
+                    src.remote_id, src.format, src.bitrate, sv.kind
              FROM sources src JOIN servers sv ON sv.id = src.server_id AND sv.config_state != 2
              WHERE src.kind = 'song' AND src.local_id = ?1
-             ORDER BY sv.priority, sv.id, src.rowid",
+             ORDER BY sv.kind = 'apple', sv.priority, sv.id, src.rowid",
         )?;
         let rows = stmt
             .query_map(params![song_id], |row| {
@@ -1456,6 +2056,7 @@ impl Database {
                         last_synced: None,
                         song_count: 0,
                         scrobbles: false,
+                        kind: server_kind(row, 9)?,
                     },
                     remote_id: row.get(6)?,
                     format: row.get(7)?,
@@ -1677,16 +2278,50 @@ impl Database {
             "SELECT s.id, src.cover_id FROM songs s
              JOIN sources src ON src.kind = 'song' AND src.local_id = s.id
                   AND src.server_id = ?1 AND src.cover_id IS NOT NULL
-             WHERE s.image_id IS NULL
+             JOIN servers sv ON sv.id = src.server_id
+             WHERE (s.image_id IS NULL OR (sv.kind = 'apple' AND src.cover_applied IS NOT src.cover_id))
                AND (s.image_checked = 1 OR NOT EXISTS (
                         SELECT 1 FROM sources local WHERE local.kind = 'song'
                           AND local.local_id = s.id AND local.path IS NOT NULL))
+               AND (sv.kind = 'apple' OR NOT EXISTS (
+                        SELECT 1 FROM sources other JOIN servers o ON o.id = other.server_id
+                        WHERE other.kind = 'song' AND other.local_id = s.id AND o.kind = 'apple'
+                          AND other.cover_id IS NOT NULL))
              GROUP BY s.id",
         )?;
         let rows = stmt
             .query_map(params![server_id], |row| Ok((row.get(0)?, row.get(1)?)))?
             .collect::<rusqlite::Result<_>>()?;
         Ok(rows)
+    }
+
+    pub fn apply_server_cover(
+        &self,
+        server_id: &Cuid,
+        song_id: &Cuid,
+        cover_id: &str,
+    ) -> Result<()> {
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction()?;
+        let apple = tx.execute(
+            "UPDATE sources SET cover_applied = ?3
+             WHERE kind = 'song' AND server_id = ?1 AND local_id = ?2 AND cover_id = ?3
+               AND server_id IN (SELECT id FROM servers WHERE kind = 'apple')",
+            params![server_id, song_id, cover_id],
+        )?;
+        if apple > 0 {
+            tx.execute(
+                "UPDATE albums SET image_id = (SELECT image_id FROM songs WHERE id = ?1)
+                 WHERE id = (SELECT album_id FROM songs WHERE id = ?1)
+                   AND NOT EXISTS (
+                        SELECT 1 FROM songs s WHERE s.album_id = albums.id AND NOT EXISTS (
+                            SELECT 1 FROM sources src JOIN servers sv ON sv.id = src.server_id
+                            WHERE src.kind = 'song' AND src.local_id = s.id AND sv.kind = 'apple'))",
+                params![song_id],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
     }
 
     pub fn set_playlist_cover_if_missing(
@@ -1807,6 +2442,11 @@ impl Database {
         if !present {
             bail!("this server was removed");
         }
+        let apple: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM servers WHERE id = ?1 AND kind = 'apple')",
+            params![server_id],
+            |row| row.get(0),
+        )?;
         let mut known = existing_sources(&tx, server_id)?;
         let mut index = MatchIndex::load(&tx, "1")?;
         let mut cache = ScanCache::default();
@@ -1907,8 +2547,12 @@ impl Database {
                 song.audio_hash
             ])?;
             if is_new || owns_metadata(&tx, &song_id, &source_id)? {
-                let voted = song.album_id.as_ref().and_then(|id| votes.get(id));
-                write_remote_song(&tx, &mut cache, &song_id, song, voted)?;
+                if apple && !is_new && held_elsewhere(&tx, &song_id)? {
+                    overlay_song(&tx, &mut cache, &song_id, &Details::of_remote(song))?;
+                } else {
+                    let voted = song.album_id.as_ref().and_then(|id| votes.get(id));
+                    write_remote_song(&tx, &mut cache, &song_id, song, voted)?;
+                }
             }
             if is_new {
                 index.insert(song_id, Identity::of_remote(song));
@@ -1972,6 +2616,30 @@ impl Database {
         Ok(())
     }
 
+    pub fn split_joined_credits(&self) -> Result<usize> {
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction()?;
+        let mut cache = ScanCache::default();
+        let split = split_joined_songs(&tx, &mut cache)? + split_joined_albums(&tx)?;
+        tx.commit()?;
+        Ok(split)
+    }
+
+    pub fn apple_artists_without_image(&self) -> Result<Vec<(Cuid, String)>> {
+        let conn = self.conn.lock();
+        let mut stmt = conn.prepare(
+            "SELECT ar.id, ar.name FROM artists ar
+             WHERE ar.image_id IS NULL
+               AND EXISTS (SELECT 1 FROM songs_artists sa
+                   JOIN sources src ON src.kind = 'song' AND src.local_id = sa.song_id
+                   JOIN servers sv ON sv.id = src.server_id
+                   WHERE sa.artist_id = ar.id AND sv.kind = 'apple')",
+        )?;
+        Ok(stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
     pub fn merge_local_with_server_copies(&self) -> Result<usize> {
         const HAS_LOCAL: &str = "EXISTS (SELECT 1 FROM sources src WHERE src.kind = 'song'
              AND src.local_id = s.id AND src.server_id IS NULL)";
@@ -2022,6 +2690,7 @@ impl Database {
                     merged += 1;
                 }
             }
+            merged += merge_apple_copies(&tx)?;
             tx.commit()?;
         }
         if merged > 0 {
@@ -2102,6 +2771,129 @@ mod tests {
         assert_eq!(
             (song.title.as_str(), song.duration),
             ("Night Drive", 180_000)
+        );
+        cleanup(&path);
+    }
+
+    fn apple_server(db: &Database) -> Cuid {
+        let id = Cuid::new();
+        db.add_apple_server(&id, "Apple Music", None).unwrap();
+        id
+    }
+
+    #[test]
+    fn local_server_and_apple_copies_become_one_song_with_three_sources() {
+        let (db, path) = named_db("sync_three");
+        scan_local(&db, "/music/1.flac", "Night Drive", "Ellis", "Dawn");
+        let a = server(&db, "a");
+        let apple = apple_server(&db);
+        apply(&db, &a, &[remote("r1", "Night Drive", "Ellis", "Dawn")]);
+        let mut copy = remote(
+            "i.1",
+            "Night Drive (feat. Mara)",
+            "Ellis & Mara",
+            "Dawn - Single",
+        );
+        copy.duration += 500;
+        apply(&db, &apple, &[copy.clone()]);
+
+        assert_eq!(db.merge_local_with_server_copies().unwrap(), 1);
+        apply(&db, &apple, &[copy]);
+
+        assert_eq!(songs(&db), 1);
+        assert_eq!(
+            count(&db, "SELECT COUNT(*) FROM sources WHERE kind = 'song'"),
+            3
+        );
+        let song = db.get_song_by_path("/music/1.flac").unwrap().unwrap();
+        assert_eq!(song.title, "Night Drive (feat. Mara)");
+        let choices = db.remote_choices(&song.id).unwrap();
+        assert_eq!(
+            choices.first().map(|choice| choice.remote_id.as_str()),
+            Some("r1")
+        );
+        cleanup(&path);
+    }
+
+    #[test]
+    fn the_same_recording_merges_across_releases_but_other_recordings_do_not() {
+        let (db, path) = named_db("sync_apple_recording");
+        let a = server(&db, "a");
+        let apple = apple_server(&db);
+        let coded = |id: &str, title: &str, album: &str, isrc: &str| {
+            let mut song = remote(id, title, "Ellis", album);
+            song.isrc = Some(isrc.to_string());
+            song
+        };
+        let mut alias = coded("r3", "Reef [VIP]", "Dawn", "AA3");
+        alias.artists = vec!["TJ_Ellis".to_string()];
+        apply(
+            &db,
+            &a,
+            &[
+                coded("r1", "Harbor", "Dawn", "AA1"),
+                coded("r2", "Tide", "Dawn", "AA2"),
+                alias,
+            ],
+        );
+        apply(
+            &db,
+            &apple,
+            &[
+                coded("i.1", "Harbor", "Best Of", "AA1"),
+                coded("i.2", "Tide", "Dawn", "BB9"),
+                coded("i.3", "Reef (VIP)", "Best Of", "AA3"),
+            ],
+        );
+
+        assert_eq!(db.merge_local_with_server_copies().unwrap(), 2);
+        assert_eq!(songs(&db), 4);
+        cleanup(&path);
+    }
+
+    #[test]
+    fn apple_details_win_over_server_tags_and_stay() {
+        let (db, path) = named_db("apple_priority");
+        let a = server(&db, "a");
+        let apple = apple_server(&db);
+        let mut tagged = remote("r1", "harbour [live]", "TJ_Ellis", "Dawn");
+        tagged.isrc = Some("AA1".to_string());
+        tagged.genres = vec!["Tagged".to_string()];
+        let mut official = remote("i.1", "Harbour (Live)", "Ellis", "Best Of");
+        official.isrc = Some("AA1".to_string());
+        official.genres = vec!["Official".to_string()];
+
+        apply(&db, &a, std::slice::from_ref(&tagged));
+        apply(&db, &apple, std::slice::from_ref(&official));
+        assert_eq!(db.merge_local_with_server_copies().unwrap(), 1);
+        apply(&db, &a, std::slice::from_ref(&tagged));
+        apply(&db, &apple, std::slice::from_ref(&official));
+
+        assert_eq!(songs(&db), 1);
+        assert_eq!(
+            count(
+                &db,
+                "SELECT COUNT(*) FROM songs WHERE title = 'Harbour (Live)'"
+            ),
+            1
+        );
+        assert_eq!(
+            count(&db, "SELECT COUNT(*) FROM artists WHERE name = 'Ellis'"),
+            1
+        );
+        assert_eq!(
+            count(
+                &db,
+                "SELECT COUNT(*) FROM genres g JOIN songs_genres sg ON sg.genre_id = g.id WHERE g.name = 'Official'"
+            ),
+            1
+        );
+        assert_eq!(
+            count(
+                &db,
+                "SELECT COUNT(*) FROM songs s JOIN albums al ON al.id = s.album_id WHERE al.title = 'Dawn'"
+            ),
+            1
         );
         cleanup(&path);
     }
@@ -2411,6 +3203,41 @@ mod tests {
     }
 
     #[test]
+    fn a_song_found_on_apple_music_shows_it_everywhere() {
+        let (db, path) = named_db("apple-matches");
+        let juuz = server(&db, "juuz");
+        let apple = server(&db, "apple");
+        db.conn
+            .lock()
+            .execute("UPDATE servers SET kind = 'apple' WHERE id = ?1", [&apple])
+            .unwrap();
+        apply(&db, &juuz, &[remote("one", "One", "Ellis", "Dawn")]);
+        db.rebuild_origins();
+
+        let pending = db.unmatched_apple_songs().unwrap();
+        assert_eq!(pending.len(), 1);
+        let song = pending[0].id.clone();
+        let album = pending[0].album_id.clone().unwrap();
+        assert_eq!(db.song_origin(&song).servers.len(), 1);
+
+        db.store_apple_matches(&[(song.clone(), None)], false)
+            .unwrap();
+        assert!(db.unmatched_apple_songs().unwrap()[0].tried);
+
+        db.store_apple_matches(&[(song.clone(), Some("42".to_string()))], true)
+            .unwrap();
+        db.store_apple_matches(&[(song.clone(), None)], true)
+            .unwrap();
+        assert!(db.unmatched_apple_songs().unwrap().is_empty());
+        assert_eq!(db.apple_match(&song).unwrap().as_deref(), Some("42"));
+        assert_eq!(db.song_origin(&song).servers.len(), 2);
+        assert_eq!(db.album_origin(&album).servers.len(), 2);
+
+        drop(db);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
     fn origins_follow_where_songs_come_from() {
         let (db, path) = named_db("origins");
         scan_local(&db, "/music/1.flac", "Both", "Ellis", "Dawn");
@@ -2436,17 +3263,8 @@ mod tests {
 
         let both = db.song_origin(&id("Both"));
         assert_eq!(both.state, SourceState::OnDevice);
-        assert_eq!(both.servers, ["juuz"]);
+        assert_eq!(both.servers[0].name, "juuz");
         assert_eq!(both.describe(), "Local file, also on juuz");
-        assert_eq!(both.label().as_deref(), Some("Local, juuz"));
-        assert_eq!(
-            db.song_origin(&id("Local")).label().as_deref(),
-            Some("Local")
-        );
-        assert_eq!(
-            db.song_origin(&id("Streamed")).label().as_deref(),
-            Some("juuz")
-        );
         assert_eq!(db.song_origin(&id("Local")).describe(), "Local file");
         let streamed = db.song_origin(&id("Streamed"));
         assert_eq!(streamed.state, SourceState::Remote);
@@ -2821,6 +3639,37 @@ mod tests {
                 .unwrap(),
             Some(a)
         );
+        cleanup(&path);
+    }
+
+    #[test]
+    fn apple_servers_stay_out_of_the_config_file_sync() {
+        let (db, path) = named_db("server_apple");
+        let apple = Cuid::new();
+        db.add_apple_server(&apple, "Apple Music", Some("me"))
+            .unwrap();
+        db.mark_servers_written().unwrap();
+
+        let servers = db.get_servers().unwrap();
+        assert_eq!(servers[0].kind, ServerKind::Apple);
+        assert!(db.server_entries().unwrap().is_empty());
+
+        db.apply_server_entries(&[ServerEntry {
+            name: "other".to_string(),
+            url: "http://localhost".to_string(),
+            auth: "token".to_string(),
+            ..Default::default()
+        }])
+        .unwrap();
+
+        let servers = db.get_servers().unwrap();
+        assert!(
+            servers
+                .iter()
+                .any(|server| server.id == apple && server.kind == ServerKind::Apple)
+        );
+        assert_eq!(servers.len(), 2);
+        assert_eq!(db.server_entries().unwrap().len(), 1);
         cleanup(&path);
     }
 

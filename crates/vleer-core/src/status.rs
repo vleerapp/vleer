@@ -51,6 +51,7 @@ impl StatusReporter {
             },
         );
         match previous {
+            _ if text.is_empty() => {}
             None => info!("status {key} shown: {text}"),
             Some(prev) if prev.text != text => debug!("status {key} updated: {text}"),
             Some(_) => {}
@@ -58,7 +59,9 @@ impl StatusReporter {
     }
 
     pub fn clear(&self, key: &str) {
-        if let Some(prev) = self.entries.write().remove(key) {
+        if let Some(prev) = self.entries.write().remove(key)
+            && !prev.text.is_empty()
+        {
             info!("status {key} cleared (last: {})", prev.text);
         }
     }
