@@ -1,3 +1,4 @@
+use crate::ui::components::scrollbar::PageScroll;
 use crate::ui::components::scroller::SmoothScrollable;
 use crate::ui::core_glue::play_song_ids_now;
 use gpui::{Context, IntoElement, Render, prelude::FluentBuilder, *};
@@ -132,6 +133,9 @@ fn genre_tile(idx: usize, genre: &GenreListItem) -> impl IntoElement {
 
 impl Render for GenresView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        cx.global::<PageScroll>()
+            .clone()
+            .claim(self.scroll_handle.clone(), window);
         let variables = cx.global::<Variables>();
         let side_panel = cx.global::<SidePanel>();
 

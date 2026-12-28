@@ -126,6 +126,13 @@ impl NavEntry {
         }
     }
 
+    pub fn starts_at_top(&self) -> bool {
+        matches!(
+            self.view,
+            AppView::Album | AppView::Artist | AppView::Playlist | AppView::MissingSongs
+        )
+    }
+
     pub fn restore(&self, cx: &mut App) {
         if let Some(album) = self.album.clone() {
             cx.set_global(SelectedAlbum(Some(album)));
@@ -148,8 +155,8 @@ impl NavEntry {
 #[derive(Debug)]
 pub struct NavHistory {
     current: NavEntry,
-    back: Vec<NavEntry>,
-    forward: Vec<NavEntry>,
+    back: Vec<(NavEntry, Pixels)>,
+    forward: Vec<(NavEntry, Pixels)>,
 }
 
 impl NavHistory {
@@ -174,27 +181,28 @@ impl NavHistory {
         }
     }
 
-    pub fn push(&mut self, entry: NavEntry) -> bool {
+    pub fn push(&mut self, entry: NavEntry, leaving: Pixels) -> bool {
         if self.current == entry {
             return false;
         }
-        self.back.push(std::mem::replace(&mut self.current, entry));
+        self.back
+            .push((std::mem::replace(&mut self.current, entry), leaving));
         self.forward.clear();
         true
     }
 
-    pub fn go_back(&mut self) -> Option<NavEntry> {
-        let entry = self.back.pop()?;
+    pub fn go_back(&mut self, leaving: Pixels) -> Option<(NavEntry, Pixels)> {
+        let (entry, scroll) = self.back.pop()?;
         self.forward
-            .push(std::mem::replace(&mut self.current, entry.clone()));
-        Some(entry)
+            .push((std::mem::replace(&mut self.current, entry.clone()), leaving));
+        Some((entry, scroll))
     }
 
-    pub fn go_forward(&mut self) -> Option<NavEntry> {
-        let entry = self.forward.pop()?;
+    pub fn go_forward(&mut self, leaving: Pixels) -> Option<(NavEntry, Pixels)> {
+        let (entry, scroll) = self.forward.pop()?;
         self.back
-            .push(std::mem::replace(&mut self.current, entry.clone()));
-        Some(entry)
+            .push((std::mem::replace(&mut self.current, entry.clone()), leaving));
+        Some((entry, scroll))
     }
 }
 

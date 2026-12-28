@@ -1,4 +1,5 @@
 use crate::discord_rpc::DiscordPresence;
+use crate::ui::components::scrollbar::PageScroll;
 use anyhow::Ok;
 use futures::StreamExt;
 use gpui::prelude::FluentBuilder;
@@ -101,8 +102,10 @@ impl MainWindow {
 
     pub fn set_current_view(&mut self, view: AppView, window: &mut Window, cx: &mut Context<Self>) {
         let entry = NavEntry::capture(view, cx);
-        if self.history.push(entry.clone()) {
-            self.apply_entry(entry, window, cx);
+        let leaving = cx.global::<PageScroll>().offset();
+        if self.history.push(entry.clone(), leaving) {
+            let fresh = entry.starts_at_top().then(|| px(0.0));
+            self.apply_entry(entry, fresh, window, cx);
         }
         if view == AppView::Settings
             && cx
@@ -125,18 +128,27 @@ impl MainWindow {
     }
 
     pub fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(entry) = self.history.go_back() {
-            self.apply_entry(entry, window, cx);
+        let leaving = cx.global::<PageScroll>().offset();
+        if let Some((entry, scroll)) = self.history.go_back(leaving) {
+            self.apply_entry(entry, Some(scroll), window, cx);
         }
     }
 
     pub fn go_forward(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(entry) = self.history.go_forward() {
-            self.apply_entry(entry, window, cx);
+        let leaving = cx.global::<PageScroll>().offset();
+        if let Some((entry, scroll)) = self.history.go_forward(leaving) {
+            self.apply_entry(entry, Some(scroll), window, cx);
         }
     }
 
-    fn apply_entry(&mut self, entry: NavEntry, window: &mut Window, cx: &mut Context<Self>) {
+    fn apply_entry(
+        &mut self,
+        entry: NavEntry,
+        scroll: Option<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        cx.global::<PageScroll>().arrive(scroll);
         let view = entry.view;
         entry.restore(cx);
 
@@ -468,6 +480,7 @@ pub async fn run() -> Result<()> {
             let executor = Executor::new();
             cx.set_global(executor.clone());
 
+            cx.set_global(PageScroll::default());
             cx.set_global(Config::load(&config_dir).expect("failed to initialize settings"));
             let db = cx.global::<Database>().clone();
             let config = cx.global::<Config>().clone();

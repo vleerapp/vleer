@@ -2,7 +2,7 @@ use gpui::prelude::FluentBuilder;
 use gpui::*;
 use parking_lot::Mutex;
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     ops::Deref,
     panic::Location,
     rc::Rc,
@@ -654,6 +654,61 @@ impl Element for Scrollbar {
     }
 }
 
+const RESTORE_LIMIT: Duration = Duration::from_secs(8);
+
+#[derive(Default)]
+struct PageState {
+    handle: Option<Box<dyn ScrollbarHandle>>,
+    pending: Option<(Pixels, Instant)>,
+    placed: bool,
+}
+
+#[derive(Clone, Default)]
+pub struct PageScroll(Rc<RefCell<PageState>>);
+
+impl Global for PageScroll {}
+
+impl PageScroll {
+    pub fn offset(&self) -> Pixels {
+        let state = self.0.borrow();
+        match (&state.pending, &state.handle) {
+            (Some((y, _)), _) => *y,
+            (None, Some(handle)) => handle.offset().y,
+            (None, None) => px(0.0),
+        }
+    }
+
+    pub fn arrive(&self, target: Option<Pixels>) {
+        let mut state = self.0.borrow_mut();
+        state.handle = None;
+        state.pending = target.map(|y| (y, Instant::now()));
+        state.placed = false;
+    }
+
+    pub fn claim(&self, handle: impl ScrollbarHandle, window: &mut Window) {
+        let mut state = self.0.borrow_mut();
+        if let Some((target, since)) = state.pending {
+            let offset = handle.offset();
+            if !state.placed {
+                handle.set_offset(point(offset.x, px(0.0)));
+                state.placed = true;
+            }
+            let moved = handle.offset().y != px(0.0);
+            let reachable = handle.max_offset().y >= -target;
+            if target == px(0.0) || moved {
+                state.pending = None;
+            } else if reachable || since.elapsed() > RESTORE_LIMIT {
+                handle.set_offset(point(offset.x, target.max(-handle.max_offset().y)));
+                state.pending = None;
+                window.request_animation_frame();
+            } else {
+                window.request_animation_frame();
+            }
+        }
+        state.handle = Some(Box::new(handle));
+    }
+}
+
 pub trait ScrollableElement: IntoElement + Sized {
     fn overflow_y_scrollbar(self) -> Scrollable<Self>
     where
@@ -670,6 +725,7 @@ pub struct Scrollable<E: InteractiveElement + Styled + ParentElement + Element> 
     id: ElementId,
     element: E,
     axis: ScrollbarAxis,
+    page: bool,
 }
 
 impl<E> Scrollable<E>
@@ -683,7 +739,13 @@ where
             id: ElementId::CodeLocation(*caller),
             element,
             axis: axis.into(),
+            page: false,
         }
+    }
+
+    pub fn page(mut self) -> Self {
+        self.page = true;
+        self
     }
 }
 
@@ -726,6 +788,12 @@ where
             .use_keyed_state(self.id.clone(), cx, |_, _| ScrollHandle::default())
             .read(cx)
             .clone();
+
+        if self.page {
+            cx.global::<PageScroll>()
+                .clone()
+                .claim(scroll_handle.clone(), window);
+        }
 
         *self.element.style() = StyleRefinement::default();
 

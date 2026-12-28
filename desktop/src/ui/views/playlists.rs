@@ -1,3 +1,4 @@
+use crate::ui::components::scrollbar::PageScroll;
 use crate::ui::components::scroller::SmoothScrollable;
 use crate::ui::core_glue::play_playlist_now;
 use gpui::{Context, IntoElement, Render, prelude::FluentBuilder, *};
@@ -322,6 +323,9 @@ fn playlist_tile(
 
 impl Render for PlaylistsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        cx.global::<PageScroll>()
+            .clone()
+            .claim(self.scroll_handle.clone(), window);
         let variables = cx.global::<Variables>();
         let side_panel = cx.global::<SidePanel>();
 

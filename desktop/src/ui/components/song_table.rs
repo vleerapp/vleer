@@ -6,6 +6,7 @@ use crate::media::playback::Playback;
 use crate::media::queue::Queue;
 use crate::ui::assets::image_cache::view_image_cache;
 use crate::ui::assets::{ImageRequest, cover_uri};
+use crate::ui::components::scrollbar::PageScroll;
 
 use crate::ui::components::context_menu::{
     ContextMenu, QueueChanged, song_context_menu_items, song_in_playlist_context_menu_items,
@@ -1090,7 +1091,10 @@ impl SongTable {
 }
 
 impl Render for SongTable {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        cx.global::<PageScroll>()
+            .clone()
+            .claim(self.scroll_handle.clone(), window);
         let variables = *cx.global::<Variables>();
         let sort_method = *self.sort_method.read(cx);
         let views_model = self.views.clone();

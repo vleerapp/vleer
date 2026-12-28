@@ -2288,6 +2288,7 @@ impl Render for SettingsView {
             .size_full()
             .min_h_0()
             .overflow_y_scrollbar()
+            .page()
             .child(
                 flex_col()
                     .p(px(variables.padding_24))

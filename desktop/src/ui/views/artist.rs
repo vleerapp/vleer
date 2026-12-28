@@ -513,6 +513,7 @@ impl Render for ArtistView {
                     .size_full()
                     .min_h_0()
                     .overflow_y_scrollbar()
+                    .page()
                     .child(body)
                     .child(self.context_menu.clone()),
             )

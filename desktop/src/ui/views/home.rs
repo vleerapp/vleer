@@ -467,6 +467,7 @@ impl Render for HomeView {
                     .size_full()
                     .min_h_0()
                     .overflow_y_scrollbar()
+                    .page()
                     .child(
                         flex_col()
                             .id("home-content")

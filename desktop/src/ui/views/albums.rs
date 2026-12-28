@@ -1,3 +1,4 @@
+use crate::ui::components::scrollbar::PageScroll;
 use crate::ui::components::scroller::SmoothScrollable;
 use gpui::{Context, IntoElement, Render, prelude::FluentBuilder, *};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -296,6 +297,9 @@ impl AlbumsView {
 
 impl Render for AlbumsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        cx.global::<PageScroll>()
+            .clone()
+            .claim(self.scroll_handle.clone(), window);
         let variables = cx.global::<Variables>();
 
         self.container_width = Some(content_width(window, cx));

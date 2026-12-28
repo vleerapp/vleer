@@ -1,3 +1,4 @@
+use crate::ui::components::scrollbar::PageScroll;
 use gpui::{prelude::FluentBuilder, *};
 use rustc_hash::FxHashSet;
 use std::collections::{BTreeMap, HashSet};
@@ -293,7 +294,10 @@ impl MissingSongsView {
 }
 
 impl Render for MissingSongsView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        cx.global::<PageScroll>()
+            .clone()
+            .claim(self.scroll_handle.clone(), window);
         let variables = *cx.global::<Variables>();
         let view = cx.entity();
 
