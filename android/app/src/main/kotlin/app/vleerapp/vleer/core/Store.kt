@@ -93,7 +93,7 @@ object Store {
     fun dates() = peek("dates", emptyMap()) { songDates().associate { it.id to it.date } }
 
     fun recent() = peek("recent", emptyList()) {
-        libraryRecent(200).filter { it.kind == "Album" || it.kind == "Playlist" }.take(60)
+        libraryRecent(200).filter { it.kind == "Album" }.take(60)
     }
 
     fun played() = peek("played", emptyList()) { recentlyPlayed(12) }

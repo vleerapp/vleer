@@ -88,30 +88,18 @@ struct LibraryView: View {
         .task(id: engine.libraryRefresh) {
             let core = engine.core
             let entries = (try? await Task.detached { try core.libraryRecent(limit: 200) }.value) ?? []
-            let shown: Set<String> = ["Album", "Playlist"]
-            recent = entries.filter { shown.contains($0.kind) }.prefix(60).map { $0 }
+            recent = entries.filter { $0.kind == "Album" }.prefix(60).map { $0 }
             let added = (try? await Task.detached { try core.recentlyAdded(limit: 1) }.value) ?? []
             empty = recent.isEmpty && added.isEmpty
         }
     }
 
-    @ViewBuilder
     private func entryCard(_ entry: LibraryEntryInfo) -> some View {
-        switch entry.kind {
-        case "Album":
-            NavigationLink(value: AlbumInfo(id: entry.id, title: entry.title, artist: entry.subtitle, imageId: entry.imageId, year: nil)) {
-                MediaCard(imageId: entry.imageId, title: entry.title, subtitle: entry.subtitle)
-            }
-            .buttonStyle(.plain)
-            .menu(.album(AlbumInfo(id: entry.id, title: entry.title, artist: entry.subtitle, imageId: entry.imageId, year: nil)))
-        case "Playlist":
-            NavigationLink(value: PlaylistInfo(id: entry.id, name: entry.title, imageId: entry.imageId, songCount: 0)) {
-                MediaCard(imageId: entry.imageId, title: entry.title, subtitle: "Playlist")
-            }
-            .buttonStyle(.plain)
-            .menu(.playlist(PlaylistInfo(id: entry.id, name: entry.title, imageId: entry.imageId, songCount: 0)))
-        default:
-            EmptyView()
+        let album = AlbumInfo(id: entry.id, title: entry.title, artist: entry.subtitle, imageId: entry.imageId, year: nil)
+        return NavigationLink(value: album) {
+            MediaCard(imageId: entry.imageId, title: entry.title, subtitle: entry.subtitle)
         }
+        .buttonStyle(.plain)
+        .menu(.album(album))
     }
 }
