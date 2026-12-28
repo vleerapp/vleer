@@ -1508,12 +1508,10 @@ impl SettingsView {
                                 },
                             ),
                         ))
-                        .when(eq_enabled, |this| {
-                            this.child(EqSection {
-                                gain_inputs: self.gain_inputs.clone(),
-                                freq_inputs: self.freq_inputs.clone(),
-                                q_inputs: self.q_inputs.clone(),
-                            })
+                        .child(EqSection {
+                            gain_inputs: self.gain_inputs.clone(),
+                            freq_inputs: self.freq_inputs.clone(),
+                            q_inputs: self.q_inputs.clone(),
                         }),
                 ),
             )
@@ -2551,7 +2549,7 @@ impl Render for SettingsView {
             .child(
                 flex_col()
                     .p(px(variables.padding_24))
-                    .gap(px(variables.padding_24))
+                    .gap(px(variables.padding_16))
                     .child(tabs)
                     .child(content),
             )

@@ -714,7 +714,7 @@ impl Render for AlbumView {
                     flex_col()
                         .size_full()
                         .min_w_0()
-                        .gap(px(variables.padding_24))
+                        .gap(px(variables.padding_16))
                         .child(header)
                         .child(self.table.clone()),
                 )

@@ -594,6 +594,7 @@ pub(super) fn hero(
                 .size_full()
                 .items_end()
                 .p(px(variables.padding_24))
+                .pb(px(variables.padding_16))
                 .gap(px(variables.padding_24))
                 .child(cover(
                     AVATAR_SIZE,
@@ -736,6 +737,7 @@ impl Render for ArtistView {
                         flex_col()
                             .w_full()
                             .p(px(variables.padding_24))
+                            .pt(px(0.0))
                             .gap(px(variables.padding_24))
                             .when(!self.top_songs.is_empty(), |this| {
                                 this.child(section(

@@ -1290,7 +1290,7 @@ impl CatalogView {
                 flex_col()
                     .size_full()
                     .min_w_0()
-                    .gap(px(variables.padding_24))
+                    .gap(px(variables.padding_16))
                     .child(header)
                     .child(self.table.clone()),
             )
@@ -1334,6 +1334,7 @@ impl CatalogView {
                 flex_col()
                     .w_full()
                     .p(px(variables.padding_24))
+                    .pt(px(0.0))
                     .gap(px(variables.padding_24))
                     .when(!page.top_songs.is_empty(), |this| {
                         this.child(section(

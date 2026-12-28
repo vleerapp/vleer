@@ -515,7 +515,7 @@ impl Render for PlaylistView {
                 .child(
                     flex_col()
                         .size_full()
-                        .gap(px(variables.padding_24))
+                        .gap(px(variables.padding_16))
                         .child(header)
                         .child(self.table.clone()),
                 )

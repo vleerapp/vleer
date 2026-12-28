@@ -391,7 +391,7 @@ impl Render for MissingSongsView {
             div()
                 .id("missing-empty")
                 .w_full()
-                .pt(px(variables.padding_16))
+                .pt(px(variables.padding_8))
                 .text_color(variables.text_secondary)
                 .child(if self.files.is_empty() {
                     "No missing songs"
@@ -556,7 +556,7 @@ impl Render for MissingSongsView {
             )
             .track_scroll(&self.scroll_handle)
             .size_full()
-            .pt(px(variables.padding_16))
+            .pt(px(variables.padding_8))
             .pb(px(variables.padding_24 - variables.padding_16))
             .into_any_element()
         };
