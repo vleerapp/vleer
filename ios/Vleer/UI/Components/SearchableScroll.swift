@@ -8,15 +8,13 @@ struct LibrarySearchField: View {
     var onSubmit: () -> Void = {}
     @FocusState private var focused: Bool
 
-    @Namespace private var glass
-
     var body: some View {
         let fraction = max(0, min(1, reveal))
         let height = max(2, 48 * fraction)
         let focusBinding = focus ?? $focused
-        let active = focusBinding.wrappedValue || !text.isEmpty
+        let closeShown = focusBinding.wrappedValue || !text.isEmpty
         GlassEffectContainer(spacing: Theme.gapSmall) {
-            HStack(spacing: Theme.gapSmall) {
+            HStack(spacing: closeShown ? Theme.gapSmall : -48) {
                 HStack(spacing: Theme.gapSmall) {
                     DIcon(name: "search", color: Theme.textSecondary)
                     TextField("", text: $text, prompt: Text(prompt).foregroundStyle(Theme.textSecondary))
@@ -34,24 +32,24 @@ struct LibrarySearchField: View {
                 .frame(height: height)
                 .clipped()
                 .glassEffect(.regular, in: .capsule)
-                .glassEffectID("field", in: glass)
-                if active {
-                    Button {
-                        text = ""
-                        focusBinding.wrappedValue = false
-                    } label: {
-                        DIcon(name: "x", color: Theme.text)
-                            .frame(width: 48, height: height)
-                            .contentShape(Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .glassEffect(.regular.interactive(), in: .circle)
-                    .glassEffectID("close", in: glass)
-                    .accessibilityLabel("Close Search")
+                Button {
+                    text = ""
+                    focusBinding.wrappedValue = false
+                } label: {
+                    DIcon(name: "x", color: Theme.text)
+                        .opacity(closeShown ? 1 : 0)
+                        .frame(width: 48, height: closeShown ? height : max(0, height - 8))
+                        .contentShape(Circle())
                 }
+                .buttonStyle(.plain)
+                .glassEffect(.regular.interactive(), in: .circle)
+                .allowsHitTesting(closeShown)
+                .accessibilityHidden(!closeShown)
+                .accessibilityLabel("Close Search")
             }
         }
-        .animation(.smooth(duration: 0.3), value: active)
+        .animation(Theme.searchSpring, value: closeShown)
+        .geometryGroup()
         .opacity(min(1, fraction * 10))
         .allowsHitTesting(fraction > 0.95)
     }

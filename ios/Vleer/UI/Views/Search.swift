@@ -22,36 +22,7 @@ struct SearchView: View {
     var body: some View {
         let searching = searchFocused || !query.isEmpty
         NavigationStack(path: engine.pathBinding(.search)) {
-            VStack(spacing: 0) {
-                if !searching {
-                    RootTitle(title: "Search") {
-                        RootBar(tab: .search) { AccountButton() }
-                    }
-                    .barRow
-                        .padding(.horizontal, Theme.margin)
-                    .padding(.bottom, Theme.gap)
-                    .transition(.move(edge: .top).combined(with: .opacity))
-                }
-                LibrarySearchField(
-                    text: $query,
-                    prompt: "Songs, albums, artists",
-                    reveal: 1,
-                    focus: $searchFocused,
-                    onSubmit: { searchFocused = false }
-                )
-                .padding(.horizontal, Theme.margin)
-                .padding(.bottom, Theme.gapSmall)
-                if searching {
-                    Picker("Filter", selection: $filter) {
-                        ForEach(SearchFilter.allCases) { option in
-                            Text(option.rawValue).tag(option)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    .padding(.horizontal, Theme.margin)
-                    .padding(.bottom, Theme.gapSmall)
-                    .transition(.opacity)
-                }
+            Group {
                 if term != nil, [.artists, .albums, .playlists].contains(filter) {
                     grid
                         .id(filter)
@@ -67,20 +38,23 @@ struct SearchView: View {
                         }
                     }
                     .id(filter)
-                    .contentMargins(.top, Theme.gapSmall, for: .scrollContent)
+                    .contentMargins(.top, 0, for: .scrollContent)
                     .listStyle(.plain)
                     .scrollContentBackground(.hidden)
                     .scrollDismissesKeyboard(.immediately)
                     .environment(\.defaultMinListRowHeight, 0)
                 }
             }
-            .padding(.top, TitleMetrics.safeTop)
+            .safeAreaBar(edge: .top, spacing: 0) {
+                header(searching: searching)
+            }
+            .scrollEdgeEffectStyle(.hard, for: .top)
+            .scrollEdgeEffectHidden(false, for: .top)
             .ignoresSafeArea(.container, edges: .top)
-            .animation(.timingCurve(0.22, 1, 0.36, 1, duration: 0.3), value: searching)
+            .animation(Theme.searchSpring, value: searching)
             .screenBackground()
             .tabRoot("Search", tab: .search, follows: false)
             .appMenu(hidden: searching)
-            .scrollEdgeEffectHidden(true, for: .top)
             .onChange(of: searching) { _, now in
                 if !now {
                     filter = .all
@@ -123,6 +97,61 @@ struct SearchView: View {
                 page = next
             }
         }
+    }
+
+    private func header(searching: Bool) -> some View {
+        VStack(spacing: 0) {
+            if !searching {
+                RootTitle(title: "Search") {
+                    RootBar(tab: .search) { AccountButton() }
+                }
+                .barRow
+                .padding(.horizontal, Theme.margin)
+                .padding(.bottom, Theme.gap)
+                .transition(.move(edge: .top).combined(with: .opacity))
+            }
+            LibrarySearchField(
+                text: $query,
+                prompt: "Songs, albums, artists",
+                reveal: 1,
+                focus: $searchFocused,
+                onSubmit: { searchFocused = false }
+            )
+            .padding(.horizontal, Theme.margin)
+            .padding(.bottom, searching ? Theme.gapSmall : Theme.gap)
+            if searching {
+                filters
+                    .padding(.bottom, Theme.gap)
+                    .transition(.asymmetric(
+                        insertion: .opacity.animation(.easeOut(duration: 0.2).delay(0.18)),
+                        removal: .opacity.animation(.easeOut(duration: 0.1))
+                    ))
+            }
+        }
+        .padding(.top, TitleMetrics.safeTop)
+    }
+
+    private var filters: some View {
+        ScrollView(.horizontal) {
+            GlassEffectContainer(spacing: Theme.gapSmall) {
+                HStack(spacing: Theme.gapSmall) {
+                    ForEach(SearchFilter.allCases) { option in
+                        DesktopButton(
+                            title: option.rawValue,
+                            variant: option == filter ? .accent : .standard,
+                            height: Theme.buttonLabel
+                        ) {
+                            filter = option
+                        }
+                        .accessibilityAddTraits(option == filter ? .isSelected : [])
+                    }
+                }
+            }
+        }
+        .contentMargins(.horizontal, Theme.margin, for: .scrollContent)
+        .contentMargins(.vertical, 0, for: .scrollContent)
+        .scrollIndicators(.hidden)
+        .scrollClipDisabled()
     }
 
     private var term: String? {
@@ -212,7 +241,7 @@ struct SearchView: View {
             }
             .padding(.horizontal, Theme.margin)
         }
-        .contentMargins(.top, Theme.gapSmall, for: .scrollContent)
+        .contentMargins(.top, 0, for: .scrollContent)
         .scrollDismissesKeyboard(.immediately)
     }
 }
