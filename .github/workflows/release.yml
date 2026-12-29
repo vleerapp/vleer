@@ -236,7 +236,24 @@ jobs:
       - name: Build and Package
         shell: bash
         working-directory: desktop
-        run: cargo packager --profile dist
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/package.log"
+          bundles="$GITHUB_WORKSPACE/target/dist/bundles"
+          for attempt in {1..10}; do
+            if cargo packager --profile dist 2>&1 | tee "$log"; then
+              exit 0
+            fi
+            if [[ $RUNNER_OS != macOS || $attempt == 10 ]] || ! grep -Fq 'Resource busy' "$log"; then
+              exit 1
+            fi
+            echo "::warning::disk image busy, retrying after attempt $attempt of 10"
+            hdiutil info |
+              awk -v dir="$bundles/" '/^image-path/ { ours = index($0, dir) > 0 } ours && /^\/dev\/disk/ { print $1; ours = 0 }' |
+              while read -r disk; do hdiutil detach "$disk" -force || true; done
+            rm -f "$bundles"/rw.*.dmg
+            sleep 15
+          done
 
       - name: Dump WiX diagnostics (Windows)
         if: failure() && runner.os == 'Windows'
