@@ -163,6 +163,7 @@ pub fn play_catalog_item(item: Item, cx: &mut App) {
     let bg = cx.background_executor().clone();
     cx.spawn(async move |cx: &mut AsyncApp| {
         let kind = item.kind;
+        let station = item.is_station().then(|| item.id.clone());
         let target = bg.spawn(async move { catalog_target(&db, &item) }).await;
         cx.update(|cx| match target {
             Ok(Target::Library(id)) => match kind {
@@ -172,7 +173,13 @@ pub fn play_catalog_item(item: Item, cx: &mut App) {
                 ItemKind::Playlist => play_playlist_now(id, cx),
             },
             Ok(Target::Songs(ids)) if ids.is_empty() => report_unavailable(),
-            Ok(Target::Songs(ids)) => play_song_ids_now(ids, cx),
+            Ok(Target::Songs(mut ids)) => {
+                if let Some(station) = station {
+                    cx.global::<Queue>().prime_station(station, ids.clone());
+                    ids.truncate(1);
+                }
+                play_song_ids_now(ids, cx);
+            }
             Err(e) => report_failure(format!("{e:#}")),
         });
     })

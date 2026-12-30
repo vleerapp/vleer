@@ -1,12 +1,24 @@
 use crate::data::{
+    catalog,
     db::Database,
-    models::{Cuid, Song},
+    models::{Cuid, ItemKind, Song},
 };
+use anyhow::Context;
 use parking_lot::Mutex;
 use rand::seq::SliceRandom;
 use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::sync::Arc;
-use tracing::debug;
+use tracing::{debug, warn};
+
+const STATION_LOW: usize = 15;
+const STATION_REMEMBERED: usize = 50;
+
+struct Station {
+    id: String,
+    pending: VecDeque<Cuid>,
+    fetching: bool,
+}
 
 struct QueueState {
     items: Vec<Cuid>,
@@ -17,6 +29,8 @@ struct QueueState {
     repeat_mode: RepeatMode,
     current_song: RefCell<Option<(Cuid, Song)>>,
     current_playlist_id: Option<Cuid>,
+    station: Option<Station>,
+    primed: Option<Station>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -37,6 +51,8 @@ impl QueueState {
             repeat_mode: RepeatMode::Off,
             current_song: RefCell::new(None),
             current_playlist_id: None,
+            station: None,
+            primed: None,
         }
     }
 
@@ -59,6 +75,80 @@ impl QueueState {
         }
 
         debug!("Added song to queue. Queue size: {}", self.items.len());
+    }
+
+    fn prime_station(&mut self, id: String, songs: Vec<Cuid>) {
+        self.primed = Some(Station {
+            id,
+            pending: songs.into(),
+            fetching: false,
+        });
+    }
+
+    fn start_station(&mut self, song_ids: &[Cuid]) {
+        let starts = |station: &mut Station| station.pending.front() == song_ids.first();
+        if song_ids.len() == 1
+            && let Some(mut station) = self.primed.take_if(starts)
+        {
+            station.pending.pop_front();
+            self.station = Some(station);
+        }
+    }
+
+    fn has_upcoming(&self) -> bool {
+        let (position, len) = if self.shuffle {
+            (self.shuffle_position, self.shuffle_order.len())
+        } else {
+            (self.current_index, self.items.len())
+        };
+        position.is_some_and(|position| position + 1 < len)
+    }
+
+    fn feed_station(&mut self) {
+        if self.has_upcoming() {
+            return;
+        }
+        if let Some(song_id) = self
+            .station
+            .as_mut()
+            .and_then(|station| station.pending.pop_front())
+        {
+            self.add_song(song_id);
+        }
+    }
+
+    fn extend_station(&mut self, id: &str, songs: Vec<Cuid>) {
+        let recent = self.items.len().saturating_sub(STATION_REMEMBERED);
+        let current = self.get_current_song_id();
+        let Some(station) = self.station.as_mut().filter(|station| station.id == id) else {
+            return;
+        };
+        station.fetching = false;
+        let mut fresh: Vec<Cuid> = songs
+            .iter()
+            .filter(|song| !self.items[recent..].contains(song) && !station.pending.contains(song))
+            .cloned()
+            .collect();
+        if fresh.is_empty() && station.pending.is_empty() {
+            fresh = songs
+                .into_iter()
+                .filter(|song| Some(song) != current.as_ref())
+                .collect();
+        }
+        station.pending.extend(fresh);
+        self.feed_station();
+    }
+
+    fn clear_upcoming(&mut self) {
+        let current = self.get_current_song_id();
+        let station = self.station.take();
+        self.clear();
+        self.current_playlist_id = None;
+        if let Some(current) = current {
+            self.add_songs(vec![current]);
+        }
+        self.station = station;
+        self.feed_station();
     }
 
     pub fn add_song_at(&mut self, song_id: Cuid, position: usize) {
@@ -118,6 +208,9 @@ impl QueueState {
         let was_empty = self.items.is_empty();
         let start_idx = self.items.len();
         let count = song_ids.len();
+        if was_empty {
+            self.start_station(&song_ids);
+        }
         self.items.extend(song_ids);
 
         if self.shuffle {
@@ -431,6 +524,7 @@ impl QueueState {
         self.current_index = None;
         self.shuffle_order.clear();
         self.shuffle_position = None;
+        self.station = None;
         *self.current_song.borrow_mut() = None;
         debug!("Queue cleared");
     }
@@ -573,6 +667,11 @@ impl QueueState {
         }
 
         let mut order: Vec<usize> = (0..self.items.len()).collect();
+        if self.station.is_some() {
+            self.shuffle_order = order;
+            self.shuffle_position = self.current_index;
+            return;
+        }
         order.shuffle(&mut rand::rng());
 
         if let Some(current) = self.current_index
@@ -760,7 +859,56 @@ impl Queue {
     }
 
     pub fn add_songs(&self, song_ids: Vec<Cuid>) {
-        self.state.lock().add_songs(song_ids);
+        self.change(|state| state.add_songs(song_ids));
+    }
+
+    pub fn prime_station(&self, station_id: String, songs: Vec<Cuid>) {
+        self.state.lock().prime_station(station_id, songs);
+    }
+
+    pub fn clear_upcoming(&self) {
+        self.change(QueueState::clear_upcoming);
+    }
+
+    fn change<T>(&self, apply: impl FnOnce(&mut QueueState) -> T) -> T {
+        let result = {
+            let mut state = self.state.lock();
+            let result = apply(&mut state);
+            state.feed_station();
+            result
+        };
+        self.refill_station();
+        result
+    }
+
+    fn refill_station(&self) {
+        let id = {
+            let mut state = self.state.lock();
+            let Some(station) = state.station.as_mut() else {
+                return;
+            };
+            if station.fetching || station.pending.len() >= STATION_LOW {
+                return;
+            }
+            station.fetching = true;
+            station.id.clone()
+        };
+        let queue = self.clone();
+        std::thread::spawn(move || {
+            let songs = queue.station_songs(&id).unwrap_or_else(|e| {
+                warn!("could not get more station songs: {e:#}");
+                Vec::new()
+            });
+            queue.state.lock().extend_station(&id, songs);
+        });
+    }
+
+    fn station_songs(&self, station_id: &str) -> anyhow::Result<Vec<Cuid>> {
+        let server = catalog::source(&self.db)?.context("no Apple Music source is set up")?;
+        let songs = catalog::request(&self.db, &server, |catalog| {
+            catalog.tracks(ItemKind::Playlist, station_id)
+        })?;
+        catalog::playable(&self.db, &songs)
     }
 
     pub fn get_current_song(&self) -> Option<Song> {
@@ -789,7 +937,7 @@ impl Queue {
 
     #[allow(clippy::should_implement_trait)]
     pub fn next(&self) -> Option<Cuid> {
-        self.state.lock().next()
+        self.change(QueueState::next)
     }
 
     pub fn previous(&self) -> Option<Cuid> {
@@ -814,23 +962,19 @@ impl Queue {
     }
 
     pub fn set_current_index_display(&self, display_idx: usize) -> Option<Song> {
-        self.state
-            .lock()
-            .set_current_index_display(display_idx, &self.db)
+        self.change(|state| state.set_current_index_display(display_idx, &self.db))
     }
 
     pub fn remove_at_display(&self, display_idx: usize) -> Option<Cuid> {
-        self.state.lock().remove_at_display(display_idx)
+        self.change(|state| state.remove_at_display(display_idx))
     }
 
     pub fn move_song_display(&self, from_display: usize, to_display: usize) {
-        self.state
-            .lock()
-            .move_song_display(from_display, to_display);
+        self.change(|state| state.move_song_display(from_display, to_display));
     }
 
     pub fn set_current_index(&self, index: usize) -> Option<Song> {
-        self.state.lock().set_current_index(index, &self.db)
+        self.change(|state| state.set_current_index(index, &self.db))
     }
 
     pub fn clear(&self) {
@@ -838,7 +982,7 @@ impl Queue {
     }
 
     pub fn remove_at(&self, index: usize) -> Option<Cuid> {
-        self.state.lock().remove_at(index)
+        self.change(|state| state.remove_at(index))
     }
 
     pub fn get_items(&self) -> Vec<Cuid> {
@@ -846,7 +990,7 @@ impl Queue {
     }
 
     pub fn move_song(&self, from: usize, to: usize) {
-        self.state.lock().move_song(from, to);
+        self.change(|state| state.move_song(from, to));
     }
 
     pub fn set_shuffle(&self, shuffle: bool) {
@@ -854,7 +998,7 @@ impl Queue {
     }
 
     pub fn next_manual(&self) -> Option<Cuid> {
-        self.state.lock().next_manual()
+        self.change(QueueState::next_manual)
     }
 
     pub fn previous_manual(&self) -> Option<Cuid> {
@@ -891,5 +1035,66 @@ impl Queue {
 
     pub fn set_current_playlist_id(&self, id: Option<Cuid>) {
         self.state.lock().current_playlist_id = id;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Cuid, QueueState};
+
+    fn ids(names: &[&str]) -> Vec<Cuid> {
+        names
+            .iter()
+            .map(|name| Cuid::from(name.to_string()))
+            .collect()
+    }
+
+    fn started() -> QueueState {
+        let mut queue = QueueState::new();
+        queue.prime_station("ra.1".into(), ids(&["a", "b", "c"]));
+        queue.clear();
+        queue.add_songs(ids(&["a"]));
+        queue.feed_station();
+        queue
+    }
+
+    fn advance(queue: &mut QueueState) -> Option<Cuid> {
+        let next = queue.next();
+        queue.feed_station();
+        next
+    }
+
+    #[test]
+    fn station_shows_one_upcoming_song_and_keeps_going() {
+        let mut queue = started();
+        assert_eq!(queue.get_items(), ids(&["a", "b"]));
+
+        assert_eq!(advance(&mut queue), ids(&["b"]).pop());
+        assert_eq!(queue.get_items(), ids(&["a", "b", "c"]));
+
+        queue.extend_station("ra.1", ids(&["c", "d"]));
+        assert_eq!(advance(&mut queue), ids(&["c"]).pop());
+        assert_eq!(advance(&mut queue), ids(&["d"]).pop());
+    }
+
+    #[test]
+    fn station_survives_shuffle_and_clearing_upcoming() {
+        let mut queue = started();
+        advance(&mut queue);
+        queue.set_shuffle(true);
+        assert_eq!(queue.get_items(), ids(&["a", "b", "c"]));
+
+        queue.extend_station("ra.1", ids(&["d"]));
+        queue.clear_upcoming();
+        assert_eq!(queue.get_items(), ids(&["b", "d"]));
+    }
+
+    #[test]
+    fn playing_something_else_ends_the_station() {
+        let mut queue = started();
+        queue.clear();
+        queue.add_songs(ids(&["x"]));
+        queue.feed_station();
+        assert_eq!(queue.get_items(), ids(&["x"]));
     }
 }

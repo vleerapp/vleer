@@ -113,12 +113,7 @@ impl VleerCore {
     }
 
     pub fn queue_clear_upcoming(&self) {
-        let current = self.queue.get_current_song_id();
-        self.queue.clear();
-        self.queue.set_current_playlist_id(None);
-        if let Some(current) = current {
-            self.queue.add_songs(vec![current]);
-        }
+        self.queue.clear_upcoming();
         self.queue_changed();
     }
 }

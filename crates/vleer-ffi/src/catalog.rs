@@ -811,7 +811,8 @@ impl VleerCore {
     pub fn catalog_playable(&self, item: CatalogItem) -> Result<Vec<SongInfo>> {
         let kind = item.kind;
         let item: Item = item.into();
-        let owned = if item.is_station() {
+        let station = item.is_station().then(|| item.id.clone());
+        let owned = if station.is_some() {
             None
         } else {
             catalog::library_matches(&self.db, std::slice::from_ref(&item))?
@@ -839,7 +840,16 @@ impl VleerCore {
             }
         };
         let songs = songs.into_iter().map(Into::into).collect();
-        Ok(self.catalog_songs(songs)?.into_iter().flatten().collect())
+        let mut songs: Vec<SongInfo> = self.catalog_songs(songs)?.into_iter().flatten().collect();
+        if let Some(station) = station {
+            let ids = songs
+                .iter()
+                .map(|song| Cuid::from(song.id.clone()))
+                .collect();
+            self.queue.prime_station(station, ids);
+            songs.truncate(1);
+        }
+        Ok(songs)
     }
 
     pub fn unavailable_message(&self) -> String {
