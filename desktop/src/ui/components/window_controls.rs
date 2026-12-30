@@ -95,7 +95,7 @@ impl RenderOnce for WindowControls {
             WindowControlArea::Close,
             use_window_control_area,
             |window, cx| {
-                crate::tray::prepare_close(cx);
+                crate::ui::app::prepare_window_close(window, cx);
                 window.remove_window();
             },
         ))

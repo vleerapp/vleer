@@ -13,7 +13,11 @@ use tracing::{debug, error};
 
 use crate::{
     data::{
-        config::Config, db::Database, scanner::Scanner, sync::SyncManager, telemetry::Telemetry,
+        config::{Config, WindowSettings},
+        db::Database,
+        scanner::Scanner,
+        sync::SyncManager,
+        telemetry::Telemetry,
     },
     executor::Executor,
     media::{playback::Playback, queue::Queue},
@@ -669,6 +673,11 @@ fn refresh_servers(cx: &App) {
     }
 }
 
+const MIN_WINDOW_SIZE: Size<Pixels> = Size {
+    width: px(754.0),
+    height: px(443.0),
+};
+
 pub fn show_window(cx: &mut App, token: Option<String>) {
     match cx.windows().first().copied() {
         Some(window) => {
@@ -679,10 +688,84 @@ pub fn show_window(cx: &mut App, token: Option<String>) {
     }
 }
 
+fn initial_bounds(cx: &App) -> (WindowBounds, Option<DisplayId>) {
+    let default_size = size(px(1280.0), px(720.0));
+    let Some(saved) = cx.global::<Config>().get().window.clone() else {
+        return (
+            WindowBounds::Windowed(Bounds::centered(None, default_size, cx)),
+            None,
+        );
+    };
+
+    let size = size(
+        px(saved.width).max(MIN_WINDOW_SIZE.width),
+        px(saved.height).max(MIN_WINDOW_SIZE.height),
+    );
+    let bounds = Bounds::new(point(px(saved.x), px(saved.y)), size);
+    let display = saved.display.as_ref().and_then(|uuid| {
+        cx.displays()
+            .into_iter()
+            .find(|display| display.uuid().is_ok_and(|id| &id.to_string() == uuid))
+    });
+    let display_id = display.as_ref().map(|display| display.id());
+    let visible = display.is_some_and(|display| {
+        let mut area = display.bounds();
+        if cfg!(target_os = "macos") {
+            area.origin = Point::default();
+        }
+        area.contains(&bounds.center())
+    });
+    let bounds = if visible {
+        bounds
+    } else {
+        Bounds::centered(display_id, size, cx)
+    };
+
+    let bounds = if saved.maximized {
+        WindowBounds::Maximized(bounds)
+    } else {
+        WindowBounds::Windowed(bounds)
+    };
+    (bounds, display_id)
+}
+
+fn remember_window(window: &Window, cx: &mut App) {
+    let (bounds, maximized) = match window.window_bounds() {
+        WindowBounds::Windowed(bounds) => (bounds, false),
+        WindowBounds::Maximized(bounds) => (bounds, true),
+        WindowBounds::Fullscreen(bounds) => (bounds, false),
+    };
+    let state = WindowSettings {
+        x: bounds.origin.x.into(),
+        y: bounds.origin.y.into(),
+        width: bounds.size.width.into(),
+        height: bounds.size.height.into(),
+        maximized,
+        display: window
+            .display(cx)
+            .and_then(|display| display.uuid().ok())
+            .map(|uuid| uuid.to_string()),
+    };
+    let config = cx.global::<Config>();
+    if config.get().window.as_ref() != Some(&state) {
+        config.set(|settings| settings.window = Some(state));
+    }
+}
+
+pub fn prepare_window_close(window: &Window, cx: &mut App) {
+    remember_window(window, cx);
+    if let Err(e) = cx.global::<Config>().save() {
+        error!("Failed to save config: {}", e);
+    }
+    tray::prepare_close(cx);
+}
+
 pub fn open_main_window(cx: &mut App, token: Option<String>) {
     cx.set_quit_mode(QuitMode::Default);
 
     let throttle_inactive = cx.global::<Config>().get().appearance.throttle_inactive;
+
+    let (window_bounds, display_id) = initial_bounds(cx);
 
     let window = cx.open_window(
         WindowOptions {
@@ -693,12 +776,9 @@ pub fn open_main_window(cx: &mut App, token: Option<String>) {
             }),
             app_id: Some("vleer".to_string()),
             kind: WindowKind::Normal,
-            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                None,
-                size(px(1280.0), px(720.0)),
-                cx,
-            ))),
-            window_min_size: Some(Size::new(px(754.0), px(443.0))),
+            window_bounds: Some(window_bounds),
+            display_id,
+            window_min_size: Some(MIN_WINDOW_SIZE),
             inactive_frame_interval: if throttle_inactive {
                 Some(std::time::Duration::from_micros(33_333))
             } else {
@@ -708,8 +788,8 @@ pub fn open_main_window(cx: &mut App, token: Option<String>) {
         },
         |window, cx| {
             window.set_window_title("Vleer");
-            window.on_window_should_close(cx, |_window, cx| {
-                tray::prepare_close(cx);
+            window.on_window_should_close(cx, |window, cx| {
+                prepare_window_close(window, cx);
                 true
             });
 
@@ -727,6 +807,9 @@ pub fn open_main_window(cx: &mut App, token: Option<String>) {
                 let lyrics_entity = cx.new(LyricsPane::new);
 
                 let views = ViewRegistry::register_all(window, cx);
+
+                cx.observe_window_bounds(window, |_, window, cx| remember_window(window, cx))
+                    .detach();
 
                 cx.observe_window_activation(window, |_, window, cx| {
                     if window.is_window_active() {
