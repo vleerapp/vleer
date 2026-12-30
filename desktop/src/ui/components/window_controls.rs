@@ -1,7 +1,21 @@
 use gpui::*;
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 use raw_window_handle::RawWindowHandle;
+#[cfg(target_os = "linux")]
+use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle};
+#[cfg(target_os = "linux")]
+use wayland_backend::client::{Backend, ObjectId};
+#[cfg(target_os = "linux")]
+use wayland_client::globals::{GlobalListContents, registry_queue_init};
+#[cfg(target_os = "linux")]
+use wayland_client::protocol::wl_registry::{self, WlRegistry};
+#[cfg(target_os = "linux")]
+use wayland_client::protocol::wl_surface::WlSurface;
+#[cfg(target_os = "linux")]
+use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, delegate_noop};
+#[cfg(target_os = "linux")]
+use wayland_protocols::xdg::activation::v1::client::xdg_activation_v1::XdgActivationV1;
 #[cfg(target_os = "windows")]
 use windows::Win32::Foundation::HWND;
 #[cfg(target_os = "windows")]
@@ -81,7 +95,7 @@ impl RenderOnce for WindowControls {
             WindowControlArea::Close,
             use_window_control_area,
             |window, cx| {
-                crate::tray::prepare_close(cx);
+                crate::ui::app::prepare_window_close(window, cx);
                 window.remove_window();
             },
         ))
@@ -139,4 +153,65 @@ fn toggle_maximize_window(window: &Window) {
     }
 
     window.zoom_window();
+}
+
+pub fn raise_window(window: &Window, token: Option<String>) {
+    #[cfg(target_os = "linux")]
+    if let Some(token) = token {
+        match activate_wayland(window, token) {
+            Ok(true) => return,
+            Ok(false) => {}
+            Err(err) => tracing::warn!(?err, "Failed to activate the window"),
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    drop(token);
+
+    window.activate_window();
+}
+
+#[cfg(target_os = "linux")]
+struct Activator;
+
+#[cfg(target_os = "linux")]
+impl Dispatch<WlRegistry, GlobalListContents> for Activator {
+    fn event(
+        _: &mut Self,
+        _: &WlRegistry,
+        _: wl_registry::Event,
+        _: &GlobalListContents,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+#[cfg(target_os = "linux")]
+delegate_noop!(Activator: ignore XdgActivationV1);
+
+#[cfg(target_os = "linux")]
+fn activate_wayland(window: &Window, token: String) -> anyhow::Result<bool> {
+    let (Ok(display), Ok(surface)) = (
+        HasDisplayHandle::display_handle(window),
+        HasWindowHandle::window_handle(window),
+    ) else {
+        return Ok(false);
+    };
+    let (RawDisplayHandle::Wayland(display), RawWindowHandle::Wayland(surface)) =
+        (display.as_raw(), surface.as_raw())
+    else {
+        return Ok(false);
+    };
+
+    let backend = unsafe { Backend::from_foreign_display(display.display.as_ptr().cast()) };
+    let connection = Connection::from_backend(backend);
+    let (globals, queue) = registry_queue_init::<Activator>(&connection)?;
+    let activation: XdgActivationV1 = globals.bind(&queue.handle(), 1..=1, ())?;
+    let id =
+        unsafe { ObjectId::from_ptr(WlSurface::interface(), surface.surface.as_ptr().cast()) }?;
+    let surface = WlSurface::from_id(&connection, id)?;
+    activation.activate(token, &surface);
+    activation.destroy();
+    connection.flush()?;
+    Ok(true)
 }

@@ -6,13 +6,13 @@ use tracing::{info, warn};
 use crate::data::config::Config;
 use crate::media::playback::Playback;
 use crate::media::queue::Queue;
-use crate::ui::app::open_main_window;
+use crate::ui::app::show_window;
 use crate::ui::hotkeys::{Quit, quit};
 
 pub type Snapshot = (bool, Option<String>);
 
 pub enum TrayEvent {
-    Show,
+    Show(Option<String>),
     Quit,
 }
 
@@ -85,8 +85,8 @@ mod platform {
             ICON.clone().into_iter().collect()
         }
 
-        fn activate(&mut self, _x: i32, _y: i32, _token: Option<String>) {
-            let _ = self.events.unbounded_send(TrayEvent::Show);
+        fn activate(&mut self, _x: i32, _y: i32, token: Option<String>) {
+            let _ = self.events.unbounded_send(TrayEvent::Show(token));
         }
 
         fn menu(&self) -> Vec<MenuItem<Self>> {
@@ -94,7 +94,9 @@ mod platform {
                 StandardItem {
                     label: "Show Vleer".into(),
                     icon_name: "window-new".into(),
-                    activate: Self::event(|| TrayEvent::Show),
+                    activate: Box::new(|tray: &mut VleerTray, token| {
+                        let _ = tray.events.unbounded_send(TrayEvent::Show(token));
+                    }),
                     ..Default::default()
                 }
                 .into(),
@@ -239,7 +241,7 @@ mod platform {
                     MenuEvent::set_event_handler(Some(Arc::new(
                         move |event: MenuEvent| match event.id.as_ref() {
                             SHOW => {
-                                let _ = events.unbounded_send(TrayEvent::Show);
+                                let _ = events.unbounded_send(TrayEvent::Show(None));
                             }
                             QUIT => {
                                 let _ = events.unbounded_send(TrayEvent::Quit);
@@ -265,7 +267,7 @@ mod platform {
                     ..
                 } = event
                 {
-                    let _ = events.unbounded_send(TrayEvent::Show);
+                    let _ = events.unbounded_send(TrayEvent::Show(None));
                 }
             }));
 
@@ -328,7 +330,7 @@ pub fn init(cx: &mut App) {
     cx.spawn(async move |cx: &mut AsyncApp| {
         while let Some(event) = receiver.next().await {
             cx.update(|cx| match event {
-                TrayEvent::Show => show_window(cx),
+                TrayEvent::Show(token) => show_window(cx, token),
                 TrayEvent::Quit => quit(&Quit, cx),
             });
         }
@@ -353,16 +355,6 @@ fn close_to_tray_active(cx: &App) -> bool {
         && cx
             .try_global::<TrayState>()
             .is_some_and(|state| state.platform.is_some())
-}
-
-fn show_window(cx: &mut App) {
-    match cx.windows().first().copied() {
-        Some(window) => {
-            let _ = window.update(cx, |_, window, _| window.activate_window());
-            cx.activate(true);
-        }
-        None => open_main_window(cx),
-    }
 }
 
 fn snapshot(cx: &App) -> Snapshot {

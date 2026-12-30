@@ -293,6 +293,18 @@ pub struct ServerSettings {
     pub opensubsonic: Vec<ServerEntry>,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WindowSettings {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    #[serde(default)]
+    pub maximized: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SettingsConfig {
     #[serde(default = "defaults::version")]
@@ -313,6 +325,8 @@ pub struct SettingsConfig {
     pub integrations: IntegrationsSettings,
     #[serde(default)]
     pub updates: UpdatesSettings,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window: Option<WindowSettings>,
 }
 
 mod defaults {
@@ -360,6 +374,7 @@ impl Default for SettingsConfig {
             privacy: PrivacySettings::default(),
             integrations: IntegrationsSettings::default(),
             updates: UpdatesSettings::default(),
+            window: None,
         }
     }
 }
@@ -432,6 +447,7 @@ impl From<LegacyConfig> for SettingsConfig {
                 listenbrainz: ListenbrainzSettings::default(),
             },
             updates: legacy.updater,
+            window: None,
         }
     }
 }

@@ -80,7 +80,7 @@ fn main() -> anyhow::Result<()> {
 
     let skip_single_instance = std::env::args().any(|arg| arg == "--skip-single-instance");
 
-    let _instance_guard = if skip_single_instance {
+    let mut instance_guard = if skip_single_instance {
         None
     } else {
         match single_instance::try_acquire()? {
@@ -94,5 +94,9 @@ fn main() -> anyhow::Result<()> {
 
     tracing::info!("Starting application");
 
-    futures::executor::block_on(ui::app::run())
+    let launches = instance_guard
+        .as_mut()
+        .and_then(single_instance::SingleInstanceGuard::take_launches);
+
+    futures::executor::block_on(ui::app::run(launches))
 }

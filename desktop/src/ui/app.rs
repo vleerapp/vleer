@@ -1,5 +1,7 @@
 use crate::discord_rpc::DiscordPresence;
+use crate::single_instance::Launches;
 use crate::ui::components::scrollbar::PageScroll;
+use crate::ui::components::window_controls::raise_window;
 use anyhow::Ok;
 use futures::StreamExt;
 use gpui::prelude::FluentBuilder;
@@ -11,7 +13,11 @@ use tracing::{debug, error};
 
 use crate::{
     data::{
-        config::Config, db::Database, scanner::Scanner, sync::SyncManager, telemetry::Telemetry,
+        config::{Config, WindowSettings},
+        db::Database,
+        scanner::Scanner,
+        sync::SyncManager,
+        telemetry::Telemetry,
     },
     executor::Executor,
     media::{playback::Playback, queue::Queue},
@@ -444,7 +450,7 @@ pub fn find_fonts(cx: &mut App) -> Result<()> {
     results
 }
 
-pub async fn run() -> Result<()> {
+pub async fn run(launches: Option<Launches>) -> Result<()> {
     let data_dir = dirs::data_dir()
         .expect("couldn't get data directory")
         .join("vleer");
@@ -456,199 +462,207 @@ pub async fn run() -> Result<()> {
     let db_path = data_dir.join("library.db");
     let database = Database::new(&db_path)?;
 
-    application()
-        .with_assets(VleerAssetSource::new())
-        .run(move |cx| {
-            let (background_ui_tx, mut background_ui_rx) = futures::channel::mpsc::unbounded();
+    let app = application().with_assets(VleerAssetSource::new());
+    app.on_reopen(|cx| show_window(cx, None));
+    app.run(move |cx| {
+        let (background_ui_tx, mut background_ui_rx) = futures::channel::mpsc::unbounded();
 
-            cx.set_global(database);
-            cx.set_global(Search::default());
-            cx.set_global(ActiveView::default());
-            cx.set_global(SelectedAlbum::default());
-            cx.set_global(SelectedArtist::default());
-            cx.set_global(SelectedPlaylist::default());
-            cx.set_global(SelectedSource::default());
-            cx.set_global(NavState::default());
-            cx.set_global(BackgroundUiNotifier::new(background_ui_tx));
-            cx.set_global(PinnedItemsChanged);
-            cx.set_global(LibraryDataChanged);
-            cx.set_global(HomeDataChanged);
-            cx.set_global(SidePanel::default());
-            cx.set_global(ViewportWidth::default());
-            cx.set_global(QueueChanged);
-            cx.set_global(ServersChanged);
+        cx.set_global(database);
+        cx.set_global(Search::default());
+        cx.set_global(ActiveView::default());
+        cx.set_global(SelectedAlbum::default());
+        cx.set_global(SelectedArtist::default());
+        cx.set_global(SelectedPlaylist::default());
+        cx.set_global(SelectedSource::default());
+        cx.set_global(NavState::default());
+        cx.set_global(BackgroundUiNotifier::new(background_ui_tx));
+        cx.set_global(PinnedItemsChanged);
+        cx.set_global(LibraryDataChanged);
+        cx.set_global(HomeDataChanged);
+        cx.set_global(SidePanel::default());
+        cx.set_global(ViewportWidth::default());
+        cx.set_global(QueueChanged);
+        cx.set_global(ServersChanged);
 
-            let is_first_launch = Telemetry::is_first_launch(&data_dir);
+        let is_first_launch = Telemetry::is_first_launch(&data_dir);
 
-            let executor = Executor::new();
-            cx.set_global(executor.clone());
+        let executor = Executor::new();
+        cx.set_global(executor.clone());
 
-            cx.set_global(PageScroll::default());
-            cx.set_global(Config::load(&config_dir).expect("failed to initialize settings"));
-            let db = cx.global::<Database>().clone();
-            let config = cx.global::<Config>().clone();
-            let notifier = cx.try_global::<BackgroundUiNotifier>().cloned();
-            let queue = Queue::new(db.clone());
-            cx.set_global(queue.clone());
-            cx.observe_global::<QueueChanged>(|cx| cx.update_global::<Queue, _>(|_, _| {}))
-                .detach();
-            let playback = Playback::new(
-                db.clone(),
-                config.clone(),
-                queue.clone(),
-                executor.clone(),
-                notifier.clone(),
-            )
-            .expect("failed to initialize playback context");
-            cx.set_global(playback.clone());
-            DiscordPresence::start(
-                executor.clone(),
-                db.clone(),
-                config.clone(),
-                queue.clone(),
-                playback.clone(),
+        cx.set_global(PageScroll::default());
+        cx.set_global(Config::load(&config_dir).expect("failed to initialize settings"));
+        let db = cx.global::<Database>().clone();
+        let config = cx.global::<Config>().clone();
+        let notifier = cx.try_global::<BackgroundUiNotifier>().cloned();
+        let queue = Queue::new(db.clone());
+        cx.set_global(queue.clone());
+        cx.observe_global::<QueueChanged>(|cx| cx.update_global::<Queue, _>(|_, _| {}))
+            .detach();
+        let playback = Playback::new(
+            db.clone(),
+            config.clone(),
+            queue.clone(),
+            executor.clone(),
+            notifier.clone(),
+        )
+        .expect("failed to initialize playback context");
+        cx.set_global(playback.clone());
+        DiscordPresence::start(
+            executor.clone(),
+            db.clone(),
+            config.clone(),
+            queue.clone(),
+            playback.clone(),
+        );
+        Variables::init(cx);
+        cx.set_global(Telemetry::new(executor.clone(), data_dir.clone()));
+        cx.set_global(LastfmClient::new());
+        cx.set_global(LastfmAuthStatus::default());
+        cx.set_global(ListenbrainzClient::new());
+        cx.set_global(ListenbrainzStatus::default());
+        cx.set_global(LrclibClient::new());
+        LastfmScrobbler::start(
+            executor.clone(),
+            db.clone(),
+            config.clone(),
+            (queue.clone(), playback.clone()),
+            cx.global::<LastfmClient>().clone(),
+            cx.global::<ListenbrainzClient>().clone(),
+        );
+        Updater::init(cx, navbar::status());
+        let controller =
+            MediaController::new(Playback::command_sender(), db.clone(), executor.clone());
+        playback.set_media_controls(Arc::new(controller.clone()));
+        controller.start_monitor(playback.clone(), queue.clone());
+        cx.set_global(controller);
+        playback.start_monitor();
+        tray::init(cx);
+
+        if let Some(warning) = cx.global::<Config>().parse_warning() {
+            navbar::status().set(
+                "config.parse_error",
+                warning,
+                None,
+                crate::status::StatusColor::Destructive,
             );
-            Variables::init(cx);
-            cx.set_global(Telemetry::new(executor.clone(), data_dir.clone()));
-            cx.set_global(LastfmClient::new());
-            cx.set_global(LastfmAuthStatus::default());
-            cx.set_global(ListenbrainzClient::new());
-            cx.set_global(ListenbrainzStatus::default());
-            cx.set_global(LrclibClient::new());
-            LastfmScrobbler::start(
-                executor.clone(),
-                db.clone(),
-                config.clone(),
-                (queue.clone(), playback.clone()),
-                cx.global::<LastfmClient>().clone(),
-                cx.global::<ListenbrainzClient>().clone(),
+        }
+        if is_first_launch {
+            navbar::status().set(
+                "telemetry.consent",
+                "Enable telemetry in Settings: only OS, app version & song count →",
+                None,
+                crate::status::StatusColor::Accent,
             );
-            Updater::init(cx, navbar::status());
-            let controller =
-                MediaController::new(Playback::command_sender(), db.clone(), executor.clone());
-            playback.set_media_controls(Arc::new(controller.clone()));
-            controller.start_monitor(playback.clone(), queue.clone());
-            cx.set_global(controller);
-            playback.start_monitor();
-            tray::init(cx);
+        }
 
-            if let Some(warning) = cx.global::<Config>().parse_warning() {
-                navbar::status().set(
-                    "config.parse_error",
-                    warning,
-                    None,
-                    crate::status::StatusColor::Destructive,
-                );
-            }
-            if is_first_launch {
-                navbar::status().set(
-                    "telemetry.consent",
-                    "Enable telemetry in Settings: only OS, app version & song count →",
-                    None,
-                    crate::status::StatusColor::Accent,
-                );
-            }
-
-            cx.spawn(async move |cx: &mut AsyncApp| {
-                loop {
-                    cx.update(|cx| {
-                        let config = cx.global::<Config>().get().updates.clone();
-                        let updater = cx.global::<Updater>().clone();
-                        let idle = matches!(
-                            updater.status(),
-                            UpdateStatus::Idle | UpdateStatus::UpToDate | UpdateStatus::Failed(_)
+        cx.spawn(async move |cx: &mut AsyncApp| {
+            loop {
+                cx.update(|cx| {
+                    let config = cx.global::<Config>().get().updates.clone();
+                    let updater = cx.global::<Updater>().clone();
+                    let idle = matches!(
+                        updater.status(),
+                        UpdateStatus::Idle | UpdateStatus::UpToDate | UpdateStatus::Failed(_)
+                    );
+                    if config.auto_check && idle && !crate::updater::is_managed_externally() {
+                        crate::updater::run_check_in_background(
+                            updater,
+                            config.channel,
+                            cx.background_executor(),
                         );
-                        if config.auto_check && idle && !crate::updater::is_managed_externally() {
-                            crate::updater::run_check_in_background(
-                                updater,
-                                config.channel,
-                                cx.background_executor(),
-                            );
+                    }
+                });
+                cx.background_executor().timer(UPDATE_CHECK_INTERVAL).await;
+            }
+        })
+        .detach();
+
+        find_fonts(cx)
+            .inspect_err(|e| error!(?e, "Failed to load fonts"))
+            .ok();
+        cx.set_cursor_hide_mode(CursorHideMode::Never);
+        register_actions(cx);
+        bind_input_keys(cx);
+
+        cx.spawn(async move |cx: &mut AsyncApp| {
+            while let Some(event) = background_ui_rx.next().await {
+                cx.update(|cx| match event {
+                    BackgroundUiEvent::HomeDataChanged => {
+                        cx.set_global(HomeDataChanged);
+                    }
+                    BackgroundUiEvent::LibraryDataChanged => {
+                        cx.set_global(LibraryDataChanged);
+                    }
+                    BackgroundUiEvent::CoversChanged => {
+                        cx.set_global(CoversChanged);
+                    }
+                    BackgroundUiEvent::ServerConfigChanged => {
+                        crate::ui::core_glue::save_server_config(cx);
+                    }
+                    BackgroundUiEvent::ServersChanged => {
+                        cx.set_global(ServersChanged);
+                    }
+                    BackgroundUiEvent::QueueChanged => {
+                        cx.set_global(QueueChanged);
+                    }
+                    BackgroundUiEvent::SongsReplaced(change) => {
+                        if let Some(queue) = cx.try_global::<Queue>() {
+                            queue.replace_songs(&change.remapped, &change.deleted);
                         }
-                    });
-                    cx.background_executor().timer(UPDATE_CHECK_INTERVAL).await;
-                }
-            })
-            .detach();
+                        if let Some(playback) = cx.try_global::<Playback>() {
+                            playback.replace_current_song(&change.remapped);
+                        }
+                        cx.set_global(QueueChanged);
+                    }
+                    BackgroundUiEvent::DownloadFinished => {
+                        if let Some(playback) = cx.try_global::<Playback>() {
+                            playback.adopt_download();
+                        }
+                    }
+                    BackgroundUiEvent::LoudnessChanged => {
+                        if let Some(playback) = cx.try_global::<Playback>() {
+                            playback.refresh_normalization();
+                        }
+                    }
+                });
+            }
+        })
+        .detach();
 
-            find_fonts(cx)
-                .inspect_err(|e| error!(?e, "Failed to load fonts"))
-                .ok();
-            cx.set_cursor_hide_mode(CursorHideMode::Never);
-            register_actions(cx);
-            bind_input_keys(cx);
-
+        crate::ui::assets::image_cache::init(cx);
+        cx.observe_global::<crate::ui::views::ActiveView>(|_| {
+            crate::data::images::priority::clear_visible();
+        })
+        .detach();
+        open_main_window(cx, None);
+        if let Some(mut launches) = launches {
             cx.spawn(async move |cx: &mut AsyncApp| {
-                while let Some(event) = background_ui_rx.next().await {
-                    cx.update(|cx| match event {
-                        BackgroundUiEvent::HomeDataChanged => {
-                            cx.set_global(HomeDataChanged);
-                        }
-                        BackgroundUiEvent::LibraryDataChanged => {
-                            cx.set_global(LibraryDataChanged);
-                        }
-                        BackgroundUiEvent::CoversChanged => {
-                            cx.set_global(CoversChanged);
-                        }
-                        BackgroundUiEvent::ServerConfigChanged => {
-                            crate::ui::core_glue::save_server_config(cx);
-                        }
-                        BackgroundUiEvent::ServersChanged => {
-                            cx.set_global(ServersChanged);
-                        }
-                        BackgroundUiEvent::QueueChanged => {
-                            cx.set_global(QueueChanged);
-                        }
-                        BackgroundUiEvent::SongsReplaced(change) => {
-                            if let Some(queue) = cx.try_global::<Queue>() {
-                                queue.replace_songs(&change.remapped, &change.deleted);
-                            }
-                            if let Some(playback) = cx.try_global::<Playback>() {
-                                playback.replace_current_song(&change.remapped);
-                            }
-                            cx.set_global(QueueChanged);
-                        }
-                        BackgroundUiEvent::DownloadFinished => {
-                            if let Some(playback) = cx.try_global::<Playback>() {
-                                playback.adopt_download();
-                            }
-                        }
-                        BackgroundUiEvent::LoudnessChanged => {
-                            if let Some(playback) = cx.try_global::<Playback>() {
-                                playback.refresh_normalization();
-                            }
-                        }
-                    });
+                while let Some(token) = launches.next().await {
+                    cx.update(|cx| show_window(cx, token));
                 }
             })
             .detach();
+        }
 
-            crate::ui::assets::image_cache::init(cx);
-            cx.observe_global::<crate::ui::views::ActiveView>(|_| {
-                crate::data::images::priority::clear_visible();
-            })
-            .detach();
-            open_main_window(cx);
-
-            crate::ui::core_glue::load_server_config(cx);
-            let scanner =
-                Scanner::from_config(cx.global::<Config>(), executor.clone(), notifier.clone());
-            cx.set_global(scanner.clone());
-            crate::ui::core_glue::watch_library_paths(cx);
-            scanner.start(cx.global::<Config>(), &db, cx.global::<Telemetry>());
-            let sync = SyncManager::new(executor.clone(), notifier.clone(), db.clone());
-            cx.global::<Playback>().set_sync_manager(sync.clone());
-            cx.set_global(sync);
-            crate::data::streaming::sweep_cache();
-            let download_setting = cx.global::<Config>().get().servers.download.clone();
-            cx.set_global(crate::data::downloads::DownloadManager::new(
-                executor,
-                notifier,
-                db,
-                download_setting,
-            ));
-            trim_heap_periodically(cx);
-        });
+        crate::ui::core_glue::load_server_config(cx);
+        let scanner =
+            Scanner::from_config(cx.global::<Config>(), executor.clone(), notifier.clone());
+        cx.set_global(scanner.clone());
+        crate::ui::core_glue::watch_library_paths(cx);
+        scanner.start(cx.global::<Config>(), &db, cx.global::<Telemetry>());
+        let sync = SyncManager::new(executor.clone(), notifier.clone(), db.clone());
+        cx.global::<Playback>().set_sync_manager(sync.clone());
+        cx.set_global(sync);
+        crate::data::streaming::sweep_cache();
+        let download_setting = cx.global::<Config>().get().servers.download.clone();
+        cx.set_global(crate::data::downloads::DownloadManager::new(
+            executor,
+            notifier,
+            db,
+            download_setting,
+        ));
+        trim_heap_periodically(cx);
+    });
 
     Ok(())
 }
@@ -659,10 +673,99 @@ fn refresh_servers(cx: &App) {
     }
 }
 
-pub fn open_main_window(cx: &mut App) {
+const MIN_WINDOW_SIZE: Size<Pixels> = Size {
+    width: px(754.0),
+    height: px(443.0),
+};
+
+pub fn show_window(cx: &mut App, token: Option<String>) {
+    match cx.windows().first().copied() {
+        Some(window) => {
+            let _ = window.update(cx, |_, window, _| raise_window(window, token));
+            cx.activate(true);
+        }
+        None => open_main_window(cx, token),
+    }
+}
+
+fn initial_bounds(cx: &App) -> (WindowBounds, Option<DisplayId>) {
+    let default_size = size(px(1280.0), px(720.0));
+    let Some(saved) = cx.global::<Config>().get().window.clone() else {
+        return (
+            WindowBounds::Windowed(Bounds::centered(None, default_size, cx)),
+            None,
+        );
+    };
+
+    let size = size(
+        px(saved.width).max(MIN_WINDOW_SIZE.width),
+        px(saved.height).max(MIN_WINDOW_SIZE.height),
+    );
+    let bounds = Bounds::new(point(px(saved.x), px(saved.y)), size);
+    let display = saved.display.as_ref().and_then(|uuid| {
+        cx.displays()
+            .into_iter()
+            .find(|display| display.uuid().is_ok_and(|id| &id.to_string() == uuid))
+    });
+    let display_id = display.as_ref().map(|display| display.id());
+    let visible = display.is_some_and(|display| {
+        let mut area = display.bounds();
+        if cfg!(target_os = "macos") {
+            area.origin = Point::default();
+        }
+        area.contains(&bounds.center())
+    });
+    let bounds = if visible {
+        bounds
+    } else {
+        Bounds::centered(display_id, size, cx)
+    };
+
+    let bounds = if saved.maximized {
+        WindowBounds::Maximized(bounds)
+    } else {
+        WindowBounds::Windowed(bounds)
+    };
+    (bounds, display_id)
+}
+
+fn remember_window(window: &Window, cx: &mut App) {
+    let (bounds, maximized) = match window.window_bounds() {
+        WindowBounds::Windowed(bounds) => (bounds, false),
+        WindowBounds::Maximized(bounds) => (bounds, true),
+        WindowBounds::Fullscreen(bounds) => (bounds, false),
+    };
+    let state = WindowSettings {
+        x: bounds.origin.x.into(),
+        y: bounds.origin.y.into(),
+        width: bounds.size.width.into(),
+        height: bounds.size.height.into(),
+        maximized,
+        display: window
+            .display(cx)
+            .and_then(|display| display.uuid().ok())
+            .map(|uuid| uuid.to_string()),
+    };
+    let config = cx.global::<Config>();
+    if config.get().window.as_ref() != Some(&state) {
+        config.set(|settings| settings.window = Some(state));
+    }
+}
+
+pub fn prepare_window_close(window: &Window, cx: &mut App) {
+    remember_window(window, cx);
+    if let Err(e) = cx.global::<Config>().save() {
+        error!("Failed to save config: {}", e);
+    }
+    tray::prepare_close(cx);
+}
+
+pub fn open_main_window(cx: &mut App, token: Option<String>) {
     cx.set_quit_mode(QuitMode::Default);
 
     let throttle_inactive = cx.global::<Config>().get().appearance.throttle_inactive;
+
+    let (window_bounds, display_id) = initial_bounds(cx);
 
     let window = cx.open_window(
         WindowOptions {
@@ -673,12 +776,9 @@ pub fn open_main_window(cx: &mut App) {
             }),
             app_id: Some("vleer".to_string()),
             kind: WindowKind::Normal,
-            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                None,
-                size(px(1280.0), px(720.0)),
-                cx,
-            ))),
-            window_min_size: Some(Size::new(px(754.0), px(443.0))),
+            window_bounds: Some(window_bounds),
+            display_id,
+            window_min_size: Some(MIN_WINDOW_SIZE),
             inactive_frame_interval: if throttle_inactive {
                 Some(std::time::Duration::from_micros(33_333))
             } else {
@@ -688,8 +788,8 @@ pub fn open_main_window(cx: &mut App) {
         },
         |window, cx| {
             window.set_window_title("Vleer");
-            window.on_window_should_close(cx, |_window, cx| {
-                tray::prepare_close(cx);
+            window.on_window_should_close(cx, |window, cx| {
+                prepare_window_close(window, cx);
                 true
             });
 
@@ -707,6 +807,9 @@ pub fn open_main_window(cx: &mut App) {
                 let lyrics_entity = cx.new(LyricsPane::new);
 
                 let views = ViewRegistry::register_all(window, cx);
+
+                cx.observe_window_bounds(window, |_, window, cx| remember_window(window, cx))
+                    .detach();
 
                 cx.observe_window_activation(window, |_, window, cx| {
                     if window.is_window_active() {
@@ -731,8 +834,11 @@ pub fn open_main_window(cx: &mut App) {
             })
         },
     );
-    cx.spawn(async move |_| {
-        window.await.expect("failed to open main window");
+    cx.spawn(async move |cx: &mut AsyncApp| {
+        let window = window.await.expect("failed to open main window");
+        if token.is_some() {
+            let _ = window.update(cx, |_, window, _| raise_window(window, token));
+        }
     })
     .detach();
 
