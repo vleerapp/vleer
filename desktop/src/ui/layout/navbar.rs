@@ -74,7 +74,7 @@ impl Render for Navbar {
             .child(
                 flex_row()
                     .p(px(variables.padding_16))
-                    .gap(px(variables.padding_16))
+                    .gap(px(variables.padding_24))
                     .child(NavButton::new(HOME, Some("Home"), None, AppView::Home))
                     .child(NavButton::new(
                         SEARCH,
