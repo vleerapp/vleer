@@ -45,6 +45,9 @@ rodio = { workspace = true, features = ["pipewire"] }
 mpris-server = "0.11.0"
 zbus = "6.9.0"
 ksni = { version = "0.4.0", default-features = false, features = ["zruntime", "blocking"] }
+wayland-backend = { version = "0.3.17", features = ["client_system"] }
+wayland-client = "0.31.15"
+wayland-protocols = { version = "0.32.13", features = ["client", "staging"] }
 
 [target.'cfg(any(target_os = "windows", target_os = "macos"))'.dependencies]
 tray-icon = "0.29.0"

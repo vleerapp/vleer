@@ -1,8 +1,9 @@
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Write};
 #[cfg(unix)]
 use std::path::PathBuf;
-use std::sync::mpsc;
 use std::thread;
+
+use futures::channel::mpsc::{UnboundedReceiver, unbounded};
 
 #[cfg(unix)]
 use interprocess::local_socket::GenericFilePath;
@@ -40,8 +41,16 @@ pub enum AcquireResult {
     AlreadyRunning,
 }
 
+pub type Launches = UnboundedReceiver<Option<String>>;
+
 pub struct SingleInstanceGuard {
-    _rx: mpsc::Receiver<()>,
+    launches: Option<Launches>,
+}
+
+impl SingleInstanceGuard {
+    pub fn take_launches(&mut self) -> Option<Launches> {
+        self.launches.take()
+    }
 }
 
 #[cfg(unix)]
@@ -66,8 +75,26 @@ fn make_name() -> interprocess::local_socket::Name<'static> {
     }
 }
 
+fn forward_launch() -> bool {
+    let Ok(mut stream) = Stream::connect(make_name()) else {
+        return false;
+    };
+
+    #[cfg(target_os = "windows")]
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow};
+        let _ = AllowSetForegroundWindow(ASFW_ANY);
+    }
+
+    let token = std::env::var("XDG_ACTIVATION_TOKEN").unwrap_or_default();
+    if let Err(err) = writeln!(stream, "{token}") {
+        tracing::warn!(?err, "Failed to notify the running instance");
+    }
+    true
+}
+
 pub fn try_acquire() -> anyhow::Result<AcquireResult> {
-    if Stream::connect(make_name()).is_ok() {
+    if forward_launch() {
         return Ok(AcquireResult::AlreadyRunning);
     }
 
@@ -87,7 +114,7 @@ pub fn try_acquire() -> anyhow::Result<AcquireResult> {
     let listener = match ListenerOptions::new().name(make_name()).create_sync() {
         Ok(l) => l,
         Err(e) => {
-            if Stream::connect(make_name()).is_ok() {
+            if forward_launch() {
                 return Ok(AcquireResult::AlreadyRunning);
             }
             return Err(anyhow::anyhow!(
@@ -96,18 +123,21 @@ pub fn try_acquire() -> anyhow::Result<AcquireResult> {
         }
     };
 
-    let (tx, rx) = mpsc::channel::<()>();
+    let (tx, rx) = unbounded();
 
     thread::spawn(move || {
         for conn in listener.incoming().filter_map(|c| c.ok()) {
             let mut line = String::new();
             if BufReader::new(conn).read_line(&mut line).is_ok() {
-                let _ = tx.send(());
+                let token = line.trim();
+                let _ = tx.unbounded_send((!token.is_empty()).then(|| token.to_string()));
             }
         }
     });
 
-    Ok(AcquireResult::Acquired(SingleInstanceGuard { _rx: rx }))
+    Ok(AcquireResult::Acquired(SingleInstanceGuard {
+        launches: Some(rx),
+    }))
 }
 
 #[cfg(test)]
@@ -116,7 +146,7 @@ mod tests {
 
     #[test]
     fn acquire_then_second_instance_detected() {
-        let _guard = match try_acquire().expect("first acquire should not error") {
+        let mut guard = match try_acquire().expect("first acquire should not error") {
             AcquireResult::Acquired(guard) => guard,
             AcquireResult::AlreadyRunning => return,
         };
@@ -124,5 +154,7 @@ mod tests {
             AcquireResult::AlreadyRunning => {}
             AcquireResult::Acquired(_) => panic!("second instance should see the first"),
         }
+        let mut launches = guard.take_launches().expect("launch receiver");
+        assert!(futures::executor::block_on(futures::StreamExt::next(&mut launches)).is_some());
     }
 }
