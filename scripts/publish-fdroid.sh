@@ -35,6 +35,12 @@ else
         ;;
     esac
   done
+  urls=$(gh api --paginate "repos/${GITHUB_REPOSITORY:-vleerapp/vleer}/releases" \
+    --jq '.[] | select((.draft or .prerelease) | not) | .assets[] | select(.name | endswith(".apk")) | .browser_download_url')
+  for url in $urls; do
+    curl --silent --show-error --fail --location --retry 3 --output "$work/history.apk" "$url"
+    add_apk "$work/history.apk"
+  done
 fi
 cp "$root/assets/images/icon-512.png" "$work/icon.png"
 for id in app.vleerapp.vleer app.vleerapp.vleer.nightly; do
