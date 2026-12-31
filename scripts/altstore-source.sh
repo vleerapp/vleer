@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-channel="${1:?usage: altstore-source.sh <release|nightly>}"
+channel="${1:?usage: altstore-source.sh <release|nightly> [previous.json]}"
+previous="${2:-/dev/null}"
 : "${FILE:?}" "${SIZE:?}" "${VERSION:?}" "${BUILD:?}" "${NOTES?}"
 
 case "$channel" in
@@ -22,7 +23,8 @@ plain=$(printf '%s\n' "$NOTES" | sed -E \
 jq -n --arg name "$name" --arg id "$id" --arg description "$description" \
   --arg version "$VERSION" --arg build "$BUILD" --argjson size "$SIZE" \
   --arg url "https://cdn.vleer.app/${channel}/${FILE}" \
-  --arg date "$(date -u +%FT%TZ)" --arg notes "$plain" '
+  --arg date "$(date -u +%FT%TZ)" --arg notes "$plain" \
+  --slurpfile previous "$previous" '
     "Music, but without the subscription." as $tagline
     | "https://raw.githubusercontent.com/vleerapp/vleer/main/assets/images/icon-512.png" as $icon
     | {
@@ -43,7 +45,7 @@ jq -n --arg name "$name" --arg id "$id" --arg description "$description" \
           tintColor: "#A058FF",
           screenshots: [],
           appPermissions: {entitlements: [], privacy: {NSLocalNetworkUsageDescription: "Vleer connects to music servers on your local network."}},
-          versions: [{
+          versions: ([{
             version: $version,
             buildVersion: $build,
             date: $date,
@@ -51,7 +53,7 @@ jq -n --arg name "$name" --arg id "$id" --arg description "$description" \
             downloadURL: $url,
             size: $size,
             minOSVersion: "26.1"
-          }]
+          }] + [$previous[].apps[0].versions[] | select(.downloadURL != $url)])
         }],
         news: []
       }
