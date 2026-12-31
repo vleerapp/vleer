@@ -8028,7 +8028,7 @@ dependencies = [
 
 [[package]]
 name = "vleer"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "anyhow",
  "block2 0.6.2",
@@ -8080,7 +8080,7 @@ dependencies = [
 
 [[package]]
 name = "vleer-audio"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "parking_lot 0.13.0",
  "rodio",
@@ -8093,7 +8093,7 @@ dependencies = [
 
 [[package]]
 name = "vleer-core"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "anyhow",
  "apple-native-keyring-store",
@@ -8139,7 +8139,7 @@ dependencies = [
 
 [[package]]
 name = "vleer-db"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "anyhow",
  "cuid2",
@@ -8155,7 +8155,7 @@ dependencies = [
 
 [[package]]
 name = "vleer-ffi"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "anyhow",
  "dirs 7.0.0",
