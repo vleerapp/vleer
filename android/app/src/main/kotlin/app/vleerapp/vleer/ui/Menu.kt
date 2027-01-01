@@ -179,7 +179,6 @@ private fun VleerCore.entries(target: Target, navigate: Navigate, pick: () -> Un
             val song = target.song
             download(ItemKind.SONG, song.id)
             queueItems()
-            divide()
             playlistItem()
             divide()
             favoritePin(ItemKind.SONG, song.id)
@@ -213,7 +212,6 @@ private fun VleerCore.entries(target: Target, navigate: Navigate, pick: () -> Un
             val id = target.album.id
             download(ItemKind.ALBUM, id)
             queueItems()
-            divide()
             playlistItem()
             divide()
             favoritePin(ItemKind.ALBUM, id)
@@ -287,7 +285,6 @@ private fun VleerCore.entries(target: Target, navigate: Navigate, pick: () -> Un
             }
             add("Play Next", R.drawable.ic_play_next) { queue { queueSongsNext(it) } }
             add("Add to Queue", R.drawable.ic_play_last) { queue { queueSongsLast(it) } }
-            divide()
             playlistItem()
             divide()
             add("Favorite", R.drawable.ic_favorite) { save { setItemFavorite(ItemKind.SONG, it, true) } }

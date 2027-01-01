@@ -294,7 +294,6 @@ struct MenuItems {
     private func songItems(_ song: SongInfo, queueIndex: Int?, playlistId: String?) -> some View {
         downloadItem(.song, song.id)
         queueItems()
-        Divider()
         playlistMenu()
         Divider()
         favoritePin(.song, song.id)
@@ -343,7 +342,6 @@ struct MenuItems {
     private func albumItems(_ album: AlbumInfo) -> some View {
         downloadItem(.album, album.id)
         queueItems()
-        Divider()
         playlistMenu()
         Divider()
         favoritePin(.album, album.id)
