@@ -46,7 +46,7 @@ pub fn dylib(patched: &Patched, name: &str, platform: Platform) -> Vec<u8> {
     let elf_data = (text_size, image_end.saturating_sub(text_size));
     let text_sections = [
         (
-            "__tramp",
+            "__text",
             HEADER,
             patched.trampolines.len() as u64,
             EXECUTABLE,
