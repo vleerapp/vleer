@@ -15,7 +15,7 @@ actions!(
     vleer,
     [Quit, ReloadConfig, Scan, ForceScan, CheckForUpdates]
 );
-actions!(navigation, [GoBack, GoForward, OpenSettings]);
+actions!(navigation, [GoBack, GoForward, OpenSettings, FocusSearch]);
 actions!(
     player,
     [PlayPause, Next, Previous, SeekForward, SeekBackward]
@@ -36,6 +36,7 @@ pub fn register_actions(cx: &mut App) {
     cx.on_action(go_back);
     cx.on_action(go_forward);
     cx.on_action(open_settings);
+    cx.on_action(focus_search);
     cx.on_action(play_pause);
     cx.on_action(next);
     cx.on_action(previous);
@@ -68,6 +69,7 @@ pub fn register_actions(cx: &mut App) {
     cx.bind_keys([binding(back_key, GoBack, None, cx)]);
     cx.bind_keys([binding(forward_key, GoForward, None, cx)]);
     cx.bind_keys([binding("secondary-,", OpenSettings, None, cx)]);
+    cx.bind_keys([binding("secondary-f", FocusSearch, None, cx)]);
     cx.bind_keys([binding("space", PlayPause, None, cx)]);
 
     debug!("Actions: {:?}", cx.all_action_names());
@@ -114,6 +116,10 @@ fn open_settings(_: &OpenSettings, cx: &mut App) {
     navigate(cx, |view, window, cx| {
         view.set_current_view(AppView::Settings, window, cx)
     });
+}
+
+fn focus_search(_: &FocusSearch, cx: &mut App) {
+    navigate(cx, MainWindow::focus_search);
 }
 
 fn play_pause(_: &PlayPause, cx: &mut App) {

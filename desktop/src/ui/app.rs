@@ -120,10 +120,14 @@ impl MainWindow {
         }
     }
 
-    pub fn open_search_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.set_current_view(AppView::CatalogSearch, window, cx);
+    pub fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.library
             .update(cx, |library, cx| library.focus_search(window, cx));
+    }
+
+    pub fn open_search_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_current_view(AppView::CatalogSearch, window, cx);
+        self.focus_search(window, cx);
     }
 
     pub fn open_general_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
