@@ -1,6 +1,7 @@
 mod macho;
 mod patch;
 
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
@@ -53,7 +54,7 @@ fn run() -> Result<(), String> {
         let stem = name.trim_end_matches(".so").replace('+', "x");
         let framework = out.join(format!("{stem}.framework"));
         create(&framework)?;
-        write(
+        write_executable(
             &framework.join(&stem),
             &macho::dylib(&patched, &stem, platform),
         )?;
@@ -72,6 +73,12 @@ fn create(dir: &Path) -> Result<(), String> {
 
 fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     std::fs::write(path, bytes).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+fn write_executable(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    write(path, bytes)?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
+        .map_err(|e| format!("{}: {e}", path.display()))
 }
 
 fn fetch(dir: &Path, name: &str, sum: &str) -> Result<Vec<u8>, String> {

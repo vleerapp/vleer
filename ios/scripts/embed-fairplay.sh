@@ -18,6 +18,7 @@ for framework in "$SOURCE"/*.framework; do
   name="$(basename "$framework")"
   rm -rf "$DESTINATION/$name"
   cp -R "$framework" "$DESTINATION/$name"
+  chmod 755 "$DESTINATION/$name/$name"
   if [ "${CODE_SIGNING_ALLOWED:-YES}" != "NO" ] && [ -n "${EXPANDED_CODE_SIGN_IDENTITY:-}" ]; then
     codesign --force --sign "$EXPANDED_CODE_SIGN_IDENTITY" --timestamp=none "$DESTINATION/$name"
   fi
