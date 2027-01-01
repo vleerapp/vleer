@@ -1638,7 +1638,7 @@ impl Database {
         Ok(())
     }
 
-    pub fn request_downloads(&self, songs: &[Cuid]) -> Result<usize> {
+    pub fn request_downloads(&self, songs: &[Cuid], allow_apple: bool) -> Result<usize> {
         let mut requested = 0;
         let mut conn = self.conn.lock();
         let tx = conn.transaction()?;
@@ -1647,18 +1647,39 @@ impl Database {
                 "UPDATE sources SET download_requested = 1
                  WHERE id = (SELECT src.id FROM sources src
                              JOIN servers sv ON sv.id = src.server_id AND sv.config_state != 2
-                             WHERE src.kind = 'song' AND src.local_id = ?1 AND sv.kind != 'apple'
-                             ORDER BY sv.priority, sv.id, src.rowid LIMIT 1)
+                             WHERE src.kind = 'song' AND src.local_id = ?1
+                               AND (?2 OR sv.kind != 'apple')
+                             ORDER BY sv.kind = 'apple', sv.priority, sv.id, src.rowid LIMIT 1)
                    AND download_file IS NULL AND download_requested != 1
                    AND NOT EXISTS (SELECT 1 FROM sources local WHERE local.kind = 'song'
                                      AND local.local_id = ?1 AND local.server_id IS NULL)
                    AND NOT EXISTS (SELECT 1 FROM sources done WHERE done.kind = 'song'
                                      AND done.local_id = ?1 AND done.download_file IS NOT NULL)",
-                params![song],
+                params![song, allow_apple],
             )?;
         }
         tx.commit()?;
         Ok(requested)
+    }
+
+    pub fn downloadable_songs(&self, songs: &[Cuid], allow_apple: bool) -> Result<HashSet<Cuid>> {
+        let streamed: Vec<&Cuid> = songs
+            .iter()
+            .filter(|song| self.song_origin(song).streamed > 0)
+            .collect();
+        let conn = self.conn.lock();
+        let mut stmt = conn.prepare_cached(
+            "SELECT 1 FROM sources src
+             JOIN servers sv ON sv.id = src.server_id AND sv.config_state != 2
+             WHERE src.kind = 'song' AND src.local_id = ?1 AND (?2 OR sv.kind != 'apple')",
+        )?;
+        let mut downloadable = HashSet::new();
+        for song in streamed {
+            if stmt.exists(params![song, allow_apple])? {
+                downloadable.insert(song.clone());
+            }
+        }
+        Ok(downloadable)
     }
 
     pub fn pending_downloads(&self) -> Result<Vec<PendingDownload>> {
@@ -2272,6 +2293,18 @@ impl Database {
         Ok(())
     }
 
+    pub fn source_cover_id(&self, source_id: &Cuid) -> Option<String> {
+        self.conn
+            .lock()
+            .query_row(
+                "SELECT cover_id FROM sources WHERE id = ?1",
+                params![source_id],
+                |row| row.get(0),
+            )
+            .ok()
+            .flatten()
+    }
+
     pub fn songs_needing_server_cover(&self, server_id: &Cuid) -> Result<Vec<(Cuid, String)>> {
         let conn = self.conn.lock();
         let mut stmt = conn.prepare_cached(
@@ -2705,7 +2738,7 @@ mod tests {
     use super::*;
     use crate::db::BatchTrack;
     use crate::db::test_util::*;
-    use crate::models::{EventType, Song};
+    use crate::models::{BadgeIcon, EventType, Song};
 
     fn remote(id: &str, title: &str, artist: &str, album: &str) -> RemoteSong {
         RemoteSong {
@@ -3505,11 +3538,12 @@ mod tests {
         db.rebuild_origins();
 
         assert_eq!(
-            db.request_downloads(&[local, remote_only.clone()]).unwrap(),
+            db.request_downloads(&[local, remote_only.clone()], true)
+                .unwrap(),
             1
         );
         assert_eq!(
-            db.request_downloads(std::slice::from_ref(&remote_only))
+            db.request_downloads(std::slice::from_ref(&remote_only), true)
                 .unwrap(),
             0
         );
@@ -3540,7 +3574,7 @@ mod tests {
             Some("abc.flac")
         );
         assert_eq!(
-            db.request_downloads(std::slice::from_ref(&remote_only))
+            db.request_downloads(std::slice::from_ref(&remote_only), true)
                 .unwrap(),
             0
         );
@@ -3558,7 +3592,7 @@ mod tests {
         );
         assert_eq!(db.downloaded_file(&remote_only).unwrap(), None);
         assert_eq!(db.song_origin(&remote_only).state, SourceState::Remote);
-        db.request_downloads(std::slice::from_ref(&remote_only))
+        db.request_downloads(std::slice::from_ref(&remote_only), true)
             .unwrap();
         let again = db.pending_downloads().unwrap();
         assert!(
@@ -3590,7 +3624,7 @@ mod tests {
                 .collect::<rusqlite::Result<_>>()
                 .unwrap()
         };
-        db.request_downloads(&songs).unwrap();
+        db.request_downloads(&songs, true).unwrap();
         let pending = db.pending_downloads().unwrap();
         db.finish_download(&pending[0].source_id, "one.flac", None)
             .unwrap();
@@ -3603,7 +3637,7 @@ mod tests {
 
         db.end_download_batch().unwrap();
         assert_eq!(db.download_batch().unwrap(), (0, 0));
-        assert_eq!(db.request_downloads(&songs).unwrap(), 1);
+        assert_eq!(db.request_downloads(&songs, true).unwrap(), 1);
         cleanup(&path);
     }
 
@@ -3639,6 +3673,91 @@ mod tests {
                 .unwrap(),
             Some(a)
         );
+        cleanup(&path);
+    }
+
+    #[test]
+    fn apple_songs_can_be_downloaded_and_regular_copies_stay_preferred() {
+        let (db, path) = named_db("downloadable_apple");
+        let apple = Cuid::new();
+        db.add_apple_server(&apple, "Apple Music", Some("me"))
+            .unwrap();
+        let other = server(&db, "a");
+        apply(
+            &db,
+            &apple,
+            &[
+                remote("a1", "Apple Only", "Ellis", "Dawn"),
+                remote("a2", "Both", "Ellis", "Dawn"),
+            ],
+        );
+        apply(&db, &other, &[remote("s1", "Both", "Ellis", "Dawn")]);
+        db.rebuild_origins();
+        let id = |title: &str| -> Cuid {
+            db.conn
+                .lock()
+                .query_row("SELECT id FROM songs WHERE title = ?1", [title], |row| {
+                    row.get(0)
+                })
+                .unwrap()
+        };
+        let (apple_only, both) = (id("Apple Only"), id("Both"));
+        let songs = [apple_only.clone(), both.clone()];
+
+        assert_eq!(
+            db.downloadable_songs(&songs, false).unwrap(),
+            HashSet::from([both.clone()])
+        );
+        assert_eq!(db.request_downloads(&songs, false).unwrap(), 1);
+        assert_eq!(
+            db.downloadable_songs(&songs, true).unwrap(),
+            HashSet::from(songs.clone())
+        );
+        assert_eq!(db.request_downloads(&songs, true).unwrap(), 1);
+        let pending = db.pending_downloads().unwrap();
+        assert_eq!(pending.len(), 2);
+        let apple_pending = pending
+            .iter()
+            .find(|download| download.song_id == apple_only)
+            .unwrap();
+        assert_eq!(apple_pending.choice.server.kind, ServerKind::Apple);
+        assert_eq!(apple_pending.choice.remote_id, "a1");
+        let both_pending = pending
+            .iter()
+            .find(|download| download.song_id == both)
+            .unwrap();
+        assert_eq!(both_pending.choice.server.kind, ServerKind::Subsonic);
+        assert_eq!(both_pending.choice.remote_id, "s1");
+        cleanup(&path);
+    }
+
+    #[test]
+    fn a_downloaded_apple_song_shows_the_downloaded_badge() {
+        let (db, path) = named_db("apple_download_badge");
+        let apple = Cuid::new();
+        db.add_apple_server(&apple, "Apple Music", Some("me"))
+            .unwrap();
+        apply(&db, &apple, &[remote("a1", "Song", "Ellis", "Dawn")]);
+        db.rebuild_origins();
+        let (source_id, song_id): (Cuid, Cuid) = db
+            .conn
+            .lock()
+            .query_row(
+                "SELECT id, local_id FROM sources WHERE kind = 'song' AND server_id = ?1",
+                [&apple],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            db.request_downloads(std::slice::from_ref(&song_id), true)
+                .unwrap(),
+            1
+        );
+        assert!(db.finish_download(&source_id, "song.m4a", None).unwrap());
+        db.rebuild_origins();
+        let badges = db.song_origin(&song_id).badges();
+        assert_eq!(badges.len(), 1);
+        assert_eq!(badges[0].icon, BadgeIcon::Downloaded);
         cleanup(&path);
     }
 

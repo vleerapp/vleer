@@ -671,6 +671,14 @@ impl Client {
     }
 
     pub fn cover_art(&self, id: &str, size: u32) -> Result<Vec<u8>> {
+        self.fetch_cover(id, Some(size))
+    }
+
+    pub fn original_cover_art(&self, id: &str) -> Result<Vec<u8>> {
+        self.fetch_cover(id, None)
+    }
+
+    fn fetch_cover(&self, id: &str, size: Option<u32>) -> Result<Vec<u8>> {
         use std::io::Read;
         let mut query: Vec<(String, String)> = vec![
             ("v".into(), API_VERSION.into()),
@@ -678,7 +686,9 @@ impl Client {
         ];
         query.extend(self.credentials().into_iter().map(|(k, v)| (k.into(), v)));
         query.push(("id".into(), id.into()));
-        query.push(("size".into(), size.to_string()));
+        if let Some(size) = size {
+            query.push(("size".into(), size.to_string()));
+        }
         let response = self
             .agent
             .get(format!("{}/rest/getCoverArt.view", self.base))
@@ -1405,6 +1415,17 @@ mod tests {
         let asked = requests.iter().find(|r| r.contains("getCoverArt")).unwrap();
         assert_eq!(param(asked, "size"), Some("600"));
         assert!(!asked.contains("pw"));
+        drop(requests);
+        assert_eq!(
+            client.original_cover_art("good").unwrap(),
+            b"GIF89afake-image"
+        );
+        let requests = server.requests.lock().unwrap();
+        let last = requests
+            .iter()
+            .rfind(|r| r.contains("getCoverArt"))
+            .unwrap();
+        assert_eq!(param(last, "size"), None);
     }
 
     #[test]

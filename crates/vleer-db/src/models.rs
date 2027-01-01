@@ -219,7 +219,7 @@ impl Origin {
         }
         badges.extend(self.servers.iter().map(|tag| {
             let mut badge = SourceBadge::server(tag);
-            if downloaded && tag.kind == ServerKind::Subsonic {
+            if downloaded {
                 badge.icon = BadgeIcon::Downloaded;
             }
             badge

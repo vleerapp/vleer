@@ -1,15 +1,15 @@
 use anyhow::{Context, Result};
 use image::{DynamicImage, GenericImageView, imageops::FilterType, load_from_memory};
 use lofty::ape::ApeTag;
-use lofty::config::ParseOptions;
+use lofty::config::{ParseOptions, WriteOptions};
 use lofty::file::{AudioFile, FileType, TaggedFileExt};
 use lofty::id3::v2::{Frame, Id3v2Tag};
 use lofty::mp4::{AtomData, AtomIdent, Ilst, Mp4Codec, Mp4File};
 use lofty::ogg::tag::VorbisComments;
-use lofty::picture::PictureType;
+use lofty::picture::{MimeType, Picture, PictureType};
 use lofty::probe::Probe;
 use lofty::properties::FileProperties;
-use lofty::tag::{Accessor, ItemKey, Tag, TagType};
+use lofty::tag::{Accessor, ItemKey, ItemValue, Tag, TagExt, TagItem, TagType};
 use rodio::Decoder;
 use rodio::decoder::DecoderBuilder;
 use std::cell::RefCell;
@@ -539,6 +539,159 @@ pub(crate) fn read_tag_images(path: &Path) -> Result<TagImages> {
         .map(|picture| picture.data().to_vec());
 
     Ok(TagImages { cover, artist })
+}
+
+pub fn write_download_metadata(
+    db: &crate::data::db::Database,
+    song_id: &Cuid,
+    path: &Path,
+    full_cover: Option<Vec<u8>>,
+) -> Result<()> {
+    let Some(song) = db.get_song(song_id)? else {
+        return Ok(());
+    };
+    let album = song
+        .album_id
+        .as_ref()
+        .and_then(|id| db.get_album(id).ok().flatten());
+    let tagged = open_probe(path)?
+        .guess_file_type()?
+        .options(ParseOptions::new().read_properties(false))
+        .read()?;
+    let mut tag = tagged
+        .primary_tag()
+        .or_else(|| tagged.first_tag())
+        .cloned()
+        .unwrap_or_else(|| Tag::new(tagged.primary_tag_type()));
+    write_field(&mut tag, ItemKey::TrackTitle, &song.title);
+    let artists = if song.artists.is_empty() {
+        None
+    } else {
+        Some(song.artists.clone())
+    };
+    let album_artists = album
+        .as_ref()
+        .map(|album| album.artists.clone())
+        .filter(|artists| !artists.is_empty())
+        .or_else(|| artists.clone());
+    write_people(
+        &mut tag,
+        ItemKey::TrackArtist,
+        ItemKey::TrackArtists,
+        artists,
+    );
+    write_people(
+        &mut tag,
+        ItemKey::AlbumArtist,
+        ItemKey::AlbumArtists,
+        album_artists,
+    );
+    if let Some(album) = &album {
+        write_field(&mut tag, ItemKey::AlbumTitle, &album.title);
+        if let Some(upc) = &album.upc {
+            write_field(&mut tag, ItemKey::Barcode, upc);
+        }
+    }
+    if !song.genres.is_empty() {
+        write_field(&mut tag, ItemKey::Genre, &song.genres.join("; "));
+    }
+    if let Some(date) = song.date.as_deref() {
+        let year: String = date.chars().take(4).collect();
+        if year.len() == 4 && year.chars().all(|c| c.is_ascii_digit()) {
+            write_field(&mut tag, ItemKey::Year, &year);
+            let stamp: String = date
+                .chars()
+                .take(10)
+                .take_while(|c| c.is_ascii_digit() || *c == '-')
+                .collect();
+            if stamp.len() == 10 {
+                write_field(&mut tag, ItemKey::RecordingDate, &stamp);
+            }
+        }
+    }
+    if let Some(track) = song.track_number {
+        tag.set_track(track.max(0) as u32);
+    }
+    if song.duration > 0 {
+        tag.insert_text(ItemKey::Length, song.duration.to_string());
+    }
+    if let Some(isrc) = &song.isrc {
+        write_field(&mut tag, ItemKey::Isrc, isrc);
+    }
+
+    let image_id = song
+        .image_id
+        .clone()
+        .or_else(|| album.as_ref().and_then(|album| album.image_id.clone()));
+    let stored_cover = || {
+        image_id
+            .as_deref()
+            .and_then(|id| db.get_image(id).ok().flatten())
+            .map(|image| image.data)
+            .filter(|data| !data.is_empty())
+    };
+    let picture = full_cover
+        .and_then(|bytes| cover_picture(bytes).ok())
+        .or_else(|| stored_cover().and_then(|bytes| cover_picture(bytes).ok()));
+    if let Some(picture) = picture {
+        tag.set_picture(0, picture);
+    }
+
+    let stored = |db: &crate::data::db::Database| {
+        db.get_lyrics(song_id, 0)
+            .ok()
+            .flatten()
+            .filter(|stored| !stored.source.ends_with("none"))
+            .map(|stored| stored.content)
+            .filter(|content| !content.is_empty())
+    };
+    let lyrics = stored(db).or_else(|| {
+        let _ =
+            crate::data::lyrics::resolve(db, &crate::services::lrclib::LrclibClient::new(), &song);
+        stored(db)
+    });
+    if let Some(lyrics) = lyrics
+        && !tag.insert_text(ItemKey::Lyrics, lyrics.clone())
+    {
+        tag.insert_text(ItemKey::UnsyncLyrics, lyrics);
+    }
+
+    tag.save_to_path(path, WriteOptions::default())?;
+    Ok(())
+}
+
+fn cover_picture(bytes: Vec<u8>) -> Result<Picture> {
+    let (bytes, mime) = if bytes.starts_with(b"\x89PNG") {
+        (bytes, MimeType::Png)
+    } else if bytes.starts_with(&[0xFF, 0xD8]) {
+        (bytes, MimeType::Jpeg)
+    } else {
+        let mut buffer = Cursor::new(Vec::new());
+        let encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buffer, 92);
+        load_from_memory(&bytes)?
+            .write_with_encoder(encoder)
+            .context("Failed to encode image as JPEG")?;
+        (buffer.into_inner(), MimeType::Jpeg)
+    };
+    Ok(Picture::unchecked(bytes)
+        .pic_type(PictureType::CoverFront)
+        .mime_type(mime)
+        .build())
+}
+
+fn write_field(tag: &mut Tag, key: ItemKey, value: &str) {
+    tag.insert_text(key, value.to_string());
+}
+
+fn write_people(tag: &mut Tag, single: ItemKey, listed: ItemKey, names: Option<Vec<String>>) {
+    let Some(names) = names else {
+        return;
+    };
+    tag.insert_text(single, names.join("; "));
+    tag.remove_key(listed);
+    for name in names {
+        tag.push(TagItem::new(listed, ItemValue::Text(name)));
+    }
 }
 
 pub(crate) fn encode_cover(bytes: &[u8]) -> Result<Vec<u8>> {

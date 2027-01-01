@@ -282,6 +282,16 @@ fn artwork_urls_are_square_and_capped_to_the_smaller_side() {
 }
 
 #[test]
+fn full_size_covers_swap_only_the_size_in_the_file_name() {
+    assert_eq!(
+        sized_cover("https://img.test/a/b.jpg/600x600bb.jpg", 10_000).as_deref(),
+        Some("https://img.test/a/b.jpg/10000x10000bb.jpg")
+    );
+    assert_eq!(sized_cover("https://img.test/a/cover.jpg", 10_000), None);
+    assert_eq!(sized_cover("https://img.test/a/x600bb.jpg", 10_000), None);
+}
+
+#[test]
 fn covers_must_be_https_images() {
     let session = Session::with_base("http://127.0.0.1:1", "dev", "music");
     assert!(session.cover("http://img.test/a.jpg").is_err());

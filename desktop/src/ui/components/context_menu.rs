@@ -561,7 +561,7 @@ fn suggest_items(db: &Database, song_id: &Cuid) -> Vec<ContextMenuItem> {
         return Vec::new();
     }
     let current = catalog::suggested(song_id);
-    [
+    let entries = [
         (
             Suggest::More,
             icons::ARROW_UP,
@@ -583,8 +583,10 @@ fn suggest_items(db: &Database, song_id: &Cuid) -> Vec<ContextMenuItem> {
         ContextMenuItem::entry(if active { undo } else { label }, icon, move |_, cx| {
             suggest(song_id.clone(), wanted, cx)
         })
-    })
-    .collect()
+    });
+    std::iter::once(ContextMenuItem::separator())
+        .chain(entries)
+        .collect()
 }
 
 fn suggest(song_id: Cuid, wanted: Option<Suggest>, cx: &mut App) {
@@ -604,16 +606,17 @@ fn catalog_song_context_menu_items(
     let playlists = db.get_playlists("", 0, 1000).unwrap_or_default();
     let song = db.get_song(held).ok().flatten();
 
-    let mut items = Vec::new();
-    if APPLE_PLAYABLE && song.is_some() {
-        items.extend(queue_menu_items(held.clone()));
-        items.push(ContextMenuItem::separator());
-    }
-    items.extend([
+    let mut items = vec![
         ContextMenuItem::entry("Add to Library", icons::PLUS, {
             let id = catalog_id.to_string();
             move |_, cx| save_then(id.clone(), false, |_, _| Ok(()), cx)
         }),
+        ContextMenuItem::separator(),
+    ];
+    if APPLE_PLAYABLE && song.is_some() {
+        items.extend(queue_menu_items(held.clone()));
+    }
+    items.extend([
         ContextMenuItem::with_submenu("Add to Playlist", icons::PLAYLIST, playlists, {
             let id = catalog_id.to_string();
             move |playlist_id, cx| {
@@ -625,6 +628,7 @@ fn catalog_song_context_menu_items(
                 )
             }
         }),
+        ContextMenuItem::separator(),
         ContextMenuItem::entry("Favorite", icons::FAVORITE, {
             let id = catalog_id.to_string();
             move |_, cx| {
@@ -753,7 +757,6 @@ fn base_song_context_menu_items(song_id: Cuid, cx: &App) -> Vec<ContextMenuItem>
 
     let mut items = Vec::from(queue_menu_items(song_id.clone()));
     items.extend([
-        ContextMenuItem::separator(),
         ContextMenuItem::with_submenu("Add to Playlist", icons::PLAYLIST, playlists, {
             let song_id = song_id.clone();
             move |playlist_id, cx| {
@@ -858,7 +861,6 @@ fn base_album_context_menu_items(album_id: Cuid, cx: &App) -> Vec<ContextMenuIte
             let id = album_id.clone();
             move |_, cx| play_album_last(id.clone(), cx)
         }),
-        ContextMenuItem::separator(),
         ContextMenuItem::with_submenu("Add to Playlist", icons::PLAYLIST, playlists, {
             let album_id = album_id.clone();
             move |playlist_id, cx| {
@@ -1036,13 +1038,14 @@ fn base_playlist_context_menu_items(playlist_id: Cuid, cx: &App) -> Vec<ContextM
 
 fn download_items(
     origin: &Origin,
+    downloadable: usize,
     songs: Vec<Cuid>,
     noun: &str,
     pending: usize,
 ) -> (Vec<ContextMenuItem>, Option<ContextMenuItem>) {
     let mut items = Vec::new();
     let mut remove = None;
-    if origin.streamed as usize > pending {
+    if downloadable > pending {
         let ids = songs.clone();
         items.push(ContextMenuItem::entry(
             if origin.songs == 1 {
@@ -1093,7 +1096,11 @@ fn with_downloads(
         .iter()
         .filter(|download| songs.contains(&download.song_id))
         .count();
-    let (extra, remove) = download_items(&origin, songs, noun, pending);
+    let downloadable = db
+        .downloadable_songs(&songs, APPLE_PLAYABLE)
+        .unwrap_or_default()
+        .len();
+    let (extra, remove) = download_items(&origin, downloadable, songs, noun, pending);
     for (offset, item) in extra.into_iter().enumerate() {
         items.insert(offset, item);
     }

@@ -8,7 +8,7 @@ use parking_lot::{Condvar, Mutex};
 use std::collections::HashMap;
 use std::fs::OpenOptions;
 use std::io::Read;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -24,16 +24,7 @@ pub fn open(db: &Database, remote_id: &str) -> Result<RemoteReader> {
         debug!("apple sent the uploaded file for {remote_id}");
         return crate::data::streaming::start_upload_stream(remote_id, url);
     };
-    let engine = engine(db)?;
-    let playlist = engine
-        .playlist(adam)
-        .map_err(|e| anyhow!("apple would not lease a stream for this song: {e}"))?;
-    debug!("apple leased a stream for {adam}: {playlist}");
-
-    let media_url = media_playlist(&playlist)?;
-    let media = get_text(&media_url)?;
-    let base = format!("{}/", dir_of(&media_url)?);
-    let plan = parse_media(&media, &base)?;
+    let (engine, plan) = lease(db, adam)?;
 
     let init_raw = get_range(
         &plan.init_url,
@@ -123,6 +114,97 @@ pub fn open(db: &Database, remote_id: &str) -> Result<RemoteReader> {
     Ok(RemoteReader::from_shared(shared))
 }
 
+fn lease(db: &Database, adam: u64) -> Result<(Arc<Engine>, Plan)> {
+    let engine = engine(db)?;
+    let playlist = engine
+        .playlist(adam)
+        .map_err(|e| anyhow!("apple would not lease a stream for this song: {e}"))?;
+    debug!("apple leased a stream for {adam}: {playlist}");
+
+    let media_url = media_playlist(&playlist)?;
+    let media = get_text(&media_url)?;
+    let base = format!("{}/", dir_of(&media_url)?);
+    let plan = parse_media(&media, &base)?;
+    Ok((engine, plan))
+}
+
+fn key_for(engine: &Engine, keys: &mut HashMap<String, Key>, adam: u64, uri: &str) -> Result<Key> {
+    if let Some(key) = keys.get(uri) {
+        return Ok(*key);
+    }
+    let adam = if uri.contains("P000000000") {
+        "0".to_string()
+    } else {
+        adam.to_string()
+    };
+    debug!("requesting the apple key for {adam}: {uri}");
+    let key = engine
+        .key(&adam, uri)
+        .map_err(|e| anyhow!("apple would not hand out a key: {e}"))?;
+    debug!("apple key for {adam} arrived");
+    keys.insert(uri.to_string(), key);
+    Ok(key)
+}
+
+#[cfg(apple_playback)]
+pub fn download(
+    db: &Database,
+    remote_id: &str,
+    destination: &Path,
+    progress: &dyn Fn(u64, u64) -> bool,
+) -> Result<&'static str> {
+    let Some(adam) = adam_id(db, remote_id)? else {
+        bail!("this song is not on Apple Music");
+    };
+    let (engine, plan) = lease(db, adam)?;
+    let init_raw = get_range(
+        &plan.init_url,
+        plan.init_start,
+        plan.init_start + plan.init_len - 1,
+    )?;
+    let init = vleer_fairplay::clear_init(&init_raw)
+        .map_err(|e| anyhow!("apple's song could not be prepared: {e}"))?;
+    let format = if init.windows(4).any(|tag| tag == b"alac") {
+        "alac"
+    } else {
+        "aac"
+    };
+    let total: u64 = plan.segments.iter().map(|(_, _, len, _)| *len).sum();
+    let mut done = 0u64;
+    let mut keys = HashMap::new();
+    let mut segments = Vec::with_capacity(plan.segments.len());
+    for (url, start, len, key_uri) in &plan.segments {
+        let mut raw = get_range(url, *start, start + len - 1)?;
+        if let Some(uri) = key_uri {
+            let key = key_for(&engine, &mut keys, adam, uri)?;
+            engine
+                .decrypt_segment(&key, &mut raw)
+                .map_err(|e| anyhow!("apple could not decrypt a segment: {e}"))?;
+        }
+        let rebuilt = vleer_fairplay::rebuild_segment(&raw)
+            .map_err(|e| anyhow!("apple sent an unusable audio segment: {e}"))?;
+        segments.push(rebuilt);
+        done += len;
+        if !progress(done, total) {
+            bail!("the download was cancelled");
+        }
+    }
+    let file = vleer_fairplay::defragment(&init, &segments)
+        .map_err(|e| anyhow!("apple's audio could not be assembled: {e}"))?;
+    if file.is_empty() {
+        bail!("apple sent no audio");
+    }
+    if !progress(total, total) {
+        bail!("the download was cancelled");
+    }
+    let mut out = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(destination)?;
+    std::io::Write::write_all(&mut out, &file)?;
+    Ok(format)
+}
+
 pub(crate) struct AppleSource {
     engine: Arc<Engine>,
     adam: u64,
@@ -151,23 +233,7 @@ impl AppleSource {
     }
 
     fn key(&self, uri: &str) -> Result<Key> {
-        if let Some(key) = self.keys.lock().get(uri) {
-            return Ok(*key);
-        }
-
-        let adam = if uri.contains("P000000000") {
-            "0".to_string()
-        } else {
-            self.adam.to_string()
-        };
-        debug!("requesting the apple key for {adam}: {uri}");
-        let key = self
-            .engine
-            .key(&adam, uri)
-            .map_err(|e| anyhow!("apple would not hand out a key: {e}"))?;
-        debug!("apple key for {adam} arrived");
-        self.keys.lock().insert(uri.to_string(), key);
-        Ok(key)
+        key_for(&self.engine, &mut self.keys.lock(), self.adam, uri)
     }
 }
 

@@ -1,7 +1,9 @@
 use crate::data::config::QualitySetting;
 use crate::data::db::Database;
-use crate::data::models::{Cuid, PendingDownload};
-use crate::data::streaming::{StreamQuality, client_for, native_quality, quality_for};
+use crate::data::models::{Cuid, PendingDownload, ServerKind};
+use crate::data::streaming::{
+    APPLE_PLAYABLE, StreamQuality, client_for, native_quality, quality_for,
+};
 use crate::data::subsonic::{Client, looks_like_error_body};
 use crate::events::{BackgroundUiEvent, BackgroundUiNotifier};
 
@@ -27,6 +29,26 @@ const FAILED_STATUS_KEY: &str = "downloads.failed";
 
 pub fn downloads_dir() -> PathBuf {
     crate::paths::data_dir().join("downloads")
+}
+
+fn full_cover(db: &Database, download: &PendingDownload) -> Option<Vec<u8>> {
+    let cover = db.source_cover_id(&download.source_id)?;
+    let server = &download.choice.server;
+    let fetched = if server.kind == ServerKind::Apple {
+        vleer_apple::full_cover(&cover)
+    } else {
+        client_for(db, &download.choice).and_then(|client| client.original_cover_art(&cover))
+    };
+    match fetched {
+        Ok(bytes) => Some(bytes),
+        Err(e) => {
+            warn!(
+                "could not fetch the full size cover for {}: {e:#}",
+                download.song_id
+            );
+            None
+        }
+    }
 }
 
 fn extension_for(format: Option<&str>, quality: Option<&StreamQuality>) -> &'static str {
@@ -62,6 +84,14 @@ pub fn file_name(download: &PendingDownload, quality: Option<&StreamQuality>) ->
         xxh3_128(key.as_bytes()),
         extension_for(download.choice.format.as_deref(), quality)
     )
+}
+
+fn apple_file_name(download: &PendingDownload, format: &str) -> String {
+    let key = format!(
+        "{}\u{1f}{}\u{1f}{}",
+        download.choice.server.id, download.choice.remote_id, format
+    );
+    format!("{:032x}.m4a", xxh3_128(key.as_bytes()))
 }
 
 pub fn download_to(
@@ -220,7 +250,7 @@ impl DownloadManager {
     }
 
     pub fn request(&self, db: Database, songs: Vec<Cuid>, setting: QualitySetting) {
-        match db.request_downloads(&songs) {
+        match db.request_downloads(&songs, APPLE_PLAYABLE) {
             Ok(0) => {}
             Ok(_) => self.start(db, setting),
             Err(e) => warn!("could not queue downloads: {e}"),
@@ -356,43 +386,57 @@ impl DownloadManager {
         setting: &QualitySetting,
         progress: &dyn Fn(u64, u64) -> bool,
     ) -> Result<()> {
-        let client = client_for(db, &download.choice)?;
-        let pick = if cfg!(target_os = "ios") {
-            native_quality
+        let (name, bitrate, destination) = if download.choice.server.kind == ServerKind::Apple {
+            let (name, destination) = self.fetch_apple(db, download, progress)?;
+            (name, download.choice.bitrate, destination)
         } else {
-            quality_for
+            let client = client_for(db, &download.choice)?;
+            let pick = if cfg!(target_os = "ios") {
+                native_quality
+            } else {
+                quality_for
+            };
+            let quality = pick(
+                setting,
+                download.choice.format.as_deref(),
+                download.choice.bitrate,
+            );
+            let name = file_name(download, quality.as_ref());
+            let dir = downloads_dir();
+            std::fs::create_dir_all(&dir)?;
+            let destination = dir.join(&name);
+            let expected = quality
+                .is_none()
+                .then_some(download.size)
+                .flatten()
+                .and_then(|size| u64::try_from(size).ok());
+            download_to(
+                &client,
+                &download.choice.remote_id,
+                quality.as_ref(),
+                expected,
+                &destination,
+                progress,
+            )
+            .with_context(|| format!("downloading {}", download.choice.remote_id))?;
+            let bitrate = quality
+                .map(|quality| quality.bitrate as i32)
+                .or(download.choice.bitrate);
+            (name, bitrate, destination)
         };
-        let quality = pick(
-            setting,
-            download.choice.format.as_deref(),
-            download.choice.bitrate,
-        );
-        let name = file_name(download, quality.as_ref());
-        let dir = downloads_dir();
-        std::fs::create_dir_all(&dir)?;
-        let destination = dir.join(&name);
-        let expected = quality
-            .is_none()
-            .then_some(download.size)
-            .flatten()
-            .and_then(|size| u64::try_from(size).ok());
-        download_to(
-            &client,
-            &download.choice.remote_id,
-            quality.as_ref(),
-            expected,
-            &destination,
-            progress,
-        )
-        .with_context(|| format!("downloading {}", download.choice.remote_id))?;
-        let bitrate = quality
-            .map(|quality| quality.bitrate as i32)
-            .or(download.choice.bitrate);
         if !db.finish_download(&download.source_id, &name, bitrate)? {
             let _ = std::fs::remove_file(&destination);
             return Ok(());
         }
         db.mark_downloaded(&download.song_id);
+        if let Err(e) = crate::data::metadata::write_download_metadata(
+            db,
+            &download.song_id,
+            &destination,
+            full_cover(db, download),
+        ) {
+            warn!("could not write metadata for {}: {e:#}", download.song_id);
+        }
         if db
             .get_song(&download.song_id)?
             .is_some_and(|song| song.lufs.is_none())
@@ -405,6 +449,43 @@ impl DownloadManager {
             );
         }
         Ok(())
+    }
+
+    #[cfg(apple_playback)]
+    fn fetch_apple(
+        &self,
+        db: &Database,
+        download: &PendingDownload,
+        progress: &dyn Fn(u64, u64) -> bool,
+    ) -> Result<(String, PathBuf)> {
+        let dir = downloads_dir();
+        std::fs::create_dir_all(&dir)?;
+        let part = dir.join(format!("{}.part", Cuid::new()));
+        let outcome =
+            crate::data::apple_stream::download(db, &download.choice.remote_id, &part, progress)
+                .with_context(|| format!("downloading {}", download.choice.remote_id));
+        match outcome {
+            Ok(format) => {
+                let name = apple_file_name(download, format);
+                let destination = dir.join(&name);
+                std::fs::rename(&part, &destination)?;
+                Ok((name, destination))
+            }
+            Err(e) => {
+                let _ = std::fs::remove_file(&part);
+                Err(e)
+            }
+        }
+    }
+
+    #[cfg(not(apple_playback))]
+    fn fetch_apple(
+        &self,
+        _db: &Database,
+        _download: &PendingDownload,
+        _progress: &dyn Fn(u64, u64) -> bool,
+    ) -> Result<(String, PathBuf)> {
+        bail!("{}", crate::data::streaming::APPLE_UNAVAILABLE);
     }
 }
 
@@ -555,5 +636,117 @@ mod tests {
         assert_ne!(name, file_name(&evil, Some(&opus)));
         assert!(file_name(&evil, Some(&opus)).ends_with(".opus"));
         assert_eq!(name, file_name(&download("../../etc/passwd"), None));
+    }
+
+    #[test]
+    #[ignore = "needs a signed-in FairPlay session"]
+    fn live_apple_download_goes_through_the_queue() {
+        use crate::data::models::RemoteSong;
+        use crate::executor::Executor;
+        use lofty::file::TaggedFileExt;
+        use lofty::tag::Accessor;
+
+        let dir = std::env::temp_dir().join(format!("vleer_apple_queue_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let session = dirs::data_dir().unwrap().join("am-dl/session");
+        fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
+            std::fs::create_dir_all(to)?;
+            for entry in std::fs::read_dir(from)? {
+                let entry = entry?;
+                let target = to.join(entry.file_name());
+                if entry.file_type()?.is_dir() {
+                    copy_tree(&entry.path(), &target)?;
+                } else {
+                    std::fs::copy(entry.path(), target)?;
+                }
+            }
+            Ok(())
+        }
+        if session.exists() {
+            copy_tree(&session, &dir.join("fairplay/session")).unwrap();
+        }
+        crate::paths::set_data_dir(dir.clone());
+        let db = Database::new(&dir.join("library.db")).unwrap();
+        let apple = Cuid::new();
+        db.add_apple_server(&apple, "Apple Music", None).unwrap();
+        db.apply_server_listing(
+            &apple,
+            &[RemoteSong {
+                id: "1884145093".to_string(),
+                title: "Dawn".to_string(),
+                artists: vec!["Ellis".to_string()],
+                album: Some("Dawn".to_string()),
+                album_id: Some("remote-Dawn".to_string()),
+                duration: 180_000,
+                cover_id: Some("https://is1-ssl.mzstatic.com/image/thumb/Music115/v4/e8/43/5f/e8435ffa-b6b9-b171-40ab-4ff3959ab661/886443919266.jpg/600x600bb.jpg".to_string()),
+                ..Default::default()
+            }],
+            false,
+            None,
+            None,
+        )
+        .unwrap();
+        db.rebuild_search_index();
+        let song_id = db
+            .get_song_ids("", crate::data::models::SongSort::Default, true, 0)
+            .unwrap()
+            .into_iter()
+            .next()
+            .unwrap();
+        let mut jpeg = Vec::new();
+        let encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 80);
+        image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(
+            4,
+            4,
+            image::Rgb([200, 100, 50]),
+        ))
+        .write_with_encoder(encoder)
+        .unwrap();
+        db.store_song_image(&song_id, "cover", Some(&jpeg)).unwrap();
+        db.upsert_lyrics(&song_id, "lrclib", true, false, "[00:01.00]line\n")
+            .unwrap();
+        let setting = QualitySetting {
+            format: "original".into(),
+            bitrate: 128,
+        };
+        let manager = DownloadManager::new(Executor::new(), None, db.clone(), setting.clone());
+        manager.request(db.clone(), vec![song_id.clone()], setting);
+        let mut file = None;
+        for _ in 0..120 {
+            file = db.downloaded_file(&song_id).unwrap();
+            if file.is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        let file = file.expect("the apple download did not finish");
+        assert!(file.ends_with(".m4a"));
+        let path = dir.join("downloads").join(&file);
+        let data = std::fs::read(&path).unwrap();
+        assert!(data.len() > 1_000_000, "only {} bytes arrived", data.len());
+        assert_eq!(&data[4..8], b"ftyp");
+        assert!(data.windows(4).any(|tag| tag == b"moov"));
+        assert!(data.windows(4).any(|tag| tag == b"mdat"));
+        assert!(!data.windows(4).any(|tag| tag == b"moof"));
+        crate::data::metadata::open_decoder(path.to_str().unwrap()).expect("downloaded file");
+        let tagged = lofty::read_from_path(&path).expect("tags");
+        let tag = tagged.primary_tag().expect("primary tag");
+        assert_eq!(tag.title().as_deref(), Some("Dawn"));
+        assert_eq!(tag.artist().as_deref(), Some("Ellis"));
+        assert_eq!(tag.album().as_deref(), Some("Dawn"));
+        assert_eq!(tag.pictures().len(), 1);
+        let cover = image::load_from_memory(tag.pictures()[0].data()).unwrap();
+        assert!(
+            cover.width() > 600,
+            "cover is only {}px wide",
+            cover.width()
+        );
+        let lyrics = tag
+            .get_string(lofty::tag::ItemKey::Lyrics)
+            .or_else(|| tag.get_string(lofty::tag::ItemKey::UnsyncLyrics));
+        assert_eq!(lyrics, Some("[00:01.00]line\n"));
+        assert_eq!(db.song_origin(&song_id).downloaded, 1);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

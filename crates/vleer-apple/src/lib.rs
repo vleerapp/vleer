@@ -33,6 +33,7 @@ const USER_AGENT: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 \
 const PAGE_SIZE: usize = 100;
 const MAX_PAGES: usize = 10_000;
 const MAX_COVER_BYTES: u64 = 16 * 1024 * 1024;
+const FULL_COVER_SIZE: u32 = 10_000;
 const FALLBACK_LANGUAGES: [&str; 2] = ["en-GB", "en-US"];
 
 #[derive(Clone)]
@@ -253,20 +254,41 @@ impl Session {
     }
 
     pub fn cover(&self, cover_id: &str) -> Result<Vec<u8>> {
-        if !cover_id.starts_with("https://") {
-            bail!("artwork address must be an https url");
-        }
-        let response = self
-            .media
-            .get(cover_id)
-            .send()
-            .context("could not fetch the artwork")?;
-        let status = response.status();
-        if !status.is_success() {
-            bail!("artwork request returned status {status}");
-        }
-        read_image(response)
+        fetch_cover(&self.media, cover_id)
     }
+}
+
+pub fn full_cover(cover_id: &str) -> Result<Vec<u8>> {
+    let http = http_client(Policy::default())?;
+    match sized_cover(cover_id, FULL_COVER_SIZE) {
+        Some(url) => fetch_cover(&http, &url).or_else(|_| fetch_cover(&http, cover_id)),
+        None => fetch_cover(&http, cover_id),
+    }
+}
+
+fn fetch_cover(http: &Http, cover_id: &str) -> Result<Vec<u8>> {
+    if !cover_id.starts_with("https://") {
+        bail!("artwork address must be an https url");
+    }
+    let response = http
+        .get(cover_id)
+        .send()
+        .context("could not fetch the artwork")?;
+    let status = response.status();
+    if !status.is_success() {
+        bail!("artwork request returned status {status}");
+    }
+    read_image(response)
+}
+
+fn sized_cover(url: &str, size: u32) -> Option<String> {
+    let (head, name) = url.rsplit_once('/')?;
+    let (width, rest) = name.split_once('x')?;
+    let digits = rest.chars().take_while(char::is_ascii_digit).count();
+    if width.is_empty() || digits == 0 || !width.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    Some(format!("{head}/{size}x{size}{}", &rest[digits..]))
 }
 
 fn send(request: RequestBuilder) -> Result<Response> {

@@ -1,7 +1,8 @@
 use std::collections::HashSet;
 
 use vleer_core::data::downloads::downloads_dir;
-use vleer_core::data::models::{Cuid, Origin, ServerKind};
+use vleer_core::data::models::{Cuid, Origin};
+use vleer_core::data::streaming::APPLE_PLAYABLE;
 use vleer_core::status::status;
 
 use crate::core::{VleerCore, ids};
@@ -44,31 +45,7 @@ impl VleerCore {
         }
     }
 
-    fn undownloadable(&self, songs: &[Cuid]) -> HashSet<Cuid> {
-        let has_apple = self.db.get_servers().is_ok_and(|servers| {
-            servers
-                .iter()
-                .any(|server| server.kind == ServerKind::Apple)
-        });
-        if !has_apple {
-            return HashSet::new();
-        }
-        songs
-            .iter()
-            .filter(|song| {
-                self.db.remote_choices(song).is_ok_and(|choices| {
-                    choices
-                        .first()
-                        .is_some_and(|choice| choice.server.kind == ServerKind::Apple)
-                })
-            })
-            .cloned()
-            .collect()
-    }
-
-    fn request_downloads(&self, mut songs: Vec<Cuid>) {
-        let skipped = self.undownloadable(&songs);
-        songs.retain(|song| !skipped.contains(song));
+    fn request_downloads(&self, songs: Vec<Cuid>) {
         let setting = self.config.get().servers.download.clone();
         self.downloads.request(self.db.clone(), songs, setting);
     }
@@ -107,12 +84,12 @@ impl VleerCore {
         } else {
             "songs"
         };
-        let blocked = self
-            .undownloadable(&songs)
-            .iter()
-            .filter(|song| self.db.song_origin(song).streamed > 0)
-            .count();
-        let download = ((origin.streamed as usize).saturating_sub(blocked) > pending).then(|| {
+        let downloadable = self
+            .db
+            .downloadable_songs(&songs, APPLE_PLAYABLE)
+            .unwrap_or_default()
+            .len();
+        let download = (downloadable > pending).then(|| {
             if origin.songs == 1 {
                 "Download".to_string()
             } else {
@@ -142,15 +119,15 @@ impl VleerCore {
 
     pub fn download_state(&self, song_ids: Vec<String>) -> DownloadState {
         let songs: HashSet<Cuid> = ids(song_ids).into_iter().collect();
-        let blocked = self.undownloadable(&songs.iter().cloned().collect::<Vec<_>>());
-        let (mut streamed, mut downloaded) = (0, 0);
-        for song in &songs {
-            let origin = self.db.song_origin(song);
-            if !blocked.contains(song) {
-                streamed += origin.streamed as usize;
-            }
-            downloaded += origin.downloaded as usize;
-        }
+        let downloadable = self
+            .db
+            .downloadable_songs(&songs.iter().cloned().collect::<Vec<_>>(), APPLE_PLAYABLE)
+            .unwrap_or_default()
+            .len();
+        let downloaded: usize = songs
+            .iter()
+            .map(|song| self.db.song_origin(song).downloaded as usize)
+            .sum();
         let pending = self
             .db
             .pending_downloads()
@@ -163,7 +140,7 @@ impl VleerCore {
                 downloaded: downloaded as u32,
                 pending: pending as u32,
             }
-        } else if streamed > 0 {
+        } else if downloadable > 0 {
             DownloadState::Available
         } else if downloaded > 0 {
             DownloadState::Downloaded
