@@ -43,7 +43,7 @@ rodio = { workspace = true, features = ["pipewire"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 mpris-server = "0.11.0"
-zbus = "6.9.0"
+zbus = "6.12.0"
 ksni = { version = "0.4.0", default-features = false, features = ["zruntime", "blocking"] }
 
 [target.'cfg(any(target_os = "windows", target_os = "macos"))'.dependencies]
