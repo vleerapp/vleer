@@ -16,9 +16,10 @@ DESTINATION="$TARGET_BUILD_DIR/$FRAMEWORKS_FOLDER_PATH"
 mkdir -p "$DESTINATION"
 for framework in "$SOURCE"/*.framework; do
   name="$(basename "$framework")"
+  stem="${name%.framework}"
   rm -rf "$DESTINATION/$name"
   cp -R "$framework" "$DESTINATION/$name"
-  chmod 755 "$DESTINATION/$name/$name"
+  chmod 755 "$DESTINATION/$name/$stem"
   if [ "${CODE_SIGNING_ALLOWED:-YES}" != "NO" ] && [ -n "${EXPANDED_CODE_SIGN_IDENTITY:-}" ]; then
     codesign --force --sign "$EXPANDED_CODE_SIGN_IDENTITY" --timestamp=none "$DESTINATION/$name"
   fi
