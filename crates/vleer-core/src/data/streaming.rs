@@ -340,6 +340,8 @@ impl Read for RemoteReader {
                 self.shared.cv.notify_all();
                 if self.shared.cv.wait_until(&mut state, deadline).timed_out() && !state.have[block]
                 {
+                    debug!("remote read of block {block} timed out, marking the stream broken");
+                    self.shared.broken.store(true, Ordering::SeqCst);
                     return Err(io::ErrorKind::TimedOut.into());
                 }
             }

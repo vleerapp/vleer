@@ -54,6 +54,7 @@ enum PlaybackInput {
 
 const PRELOAD_AFTER: f32 = 5.0;
 const QUEUE_WINDOW: f32 = 5.0;
+const EARLY_END_MARGIN: f32 = 5.0;
 const SILENCE_POLL: Duration = Duration::from_millis(5);
 const SILENCE_TIMEOUT: Duration = Duration::from_millis(250);
 const SCRUB_INTERVAL: Duration = Duration::from_millis(40);
@@ -1847,10 +1848,24 @@ impl State {
     }
 
     fn advance_auto(&mut self, sh: &Arc<Shared>) {
+        let position = self.get_position();
         if self.broken.load(Ordering::SeqCst) {
-            let position = self.get_position();
             self.hold(sh, position);
             report_failure("the stream was interrupted");
+            return;
+        }
+        let streamed = self
+            .current_file
+            .as_deref()
+            .is_some_and(|file| file.starts_with("remote:"));
+        let ended_early = streamed
+            && sh.queue.get_current_song().is_some_and(|song| {
+                song.duration > 0 && position + EARLY_END_MARGIN < song.duration as f32 / 1000.0
+            });
+        if ended_early {
+            debug!("stream ended early at {position:.1}s, holding instead of skipping");
+            self.hold(sh, position);
+            report_failure("the stream ended early");
             return;
         }
         self.step(sh, Queue::next);
