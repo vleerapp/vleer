@@ -73,8 +73,6 @@ pub enum PlaybackCommand {
 
 struct ExistingMixer {
     mixer: Mixer,
-    sample_rate: NonZero<u32>,
-    channels: NonZero<u16>,
 }
 
 struct PreparedPlayback {
@@ -777,30 +775,11 @@ impl State {
 
         debug!("Audio file: {:?}Hz, {:?} channels", sample_rate, channels);
 
-        let reusable = existing_mixer
-            .filter(|m| m.sample_rate == sample_rate && m.channels == channels)
-            .map(|m| m.mixer);
-
-        let (new_device, mixer, lost) = if let Some(m) = reusable {
-            (None, m, None)
+        let (new_device, mixer, lost) = if let Some(existing) = existing_mixer {
+            (None, existing.mixer, None)
         } else {
             let lost = Arc::new(AtomicBool::new(false));
-            let callback = stream_error_callback(lost.clone());
-            let mut device = DeviceSinkBuilder::from_default_device()
-                .and_then(|b| {
-                    b.with_sample_rate(sample_rate)
-                        .with_channels(channels)
-                        .with_error_callback(callback.clone())
-                        .open_stream()
-                })
-                .or_else(|_| {
-                    DeviceSinkBuilder::from_default_device().and_then(|b| {
-                        b.with_error_callback(callback.clone())
-                            .open_sink_or_fallback()
-                    })
-                })
-                .context("Failed to open audio device")?;
-            device.log_on_drop(false);
+            let device = open_output(lost.clone()).context("Failed to open audio device")?;
             let m = device.mixer().clone();
             (Some(device), m, Some(lost))
         };
@@ -1071,10 +1050,21 @@ impl State {
 
     fn new() -> Result<Self> {
         let equalizer = Arc::new(Mutex::new(Equalizer::new(44100, 2)));
+        let device_lost = Arc::new(AtomicBool::new(false));
+        let (device, mixer) = match open_output(device_lost.clone()) {
+            Ok(device) => {
+                let mixer = device.mixer().clone();
+                (Some(device), Some(mixer))
+            }
+            Err(e) => {
+                debug!("the audio device is not open yet: {e}");
+                (None, None)
+            }
+        };
 
         Ok(Self {
-            _device: None,
-            mixer: None,
+            _device: device,
+            mixer,
             sink: None,
             silence: None,
             pending_seek: Arc::default(),
@@ -1096,7 +1086,7 @@ impl State {
             command_rx: None,
             load_token: 0,
             loading: false,
-            device_lost: Arc::new(AtomicBool::new(false)),
+            device_lost,
             recover_attempt: None,
             recovering: false,
             resume: None,
@@ -1327,8 +1317,6 @@ impl State {
     fn existing_mixer(&self) -> Option<ExistingMixer> {
         self._device.as_ref().map(|d| ExistingMixer {
             mixer: d.mixer().clone(),
-            sample_rate: d.config().sample_rate(),
-            channels: d.config().channel_count(),
         })
     }
 
@@ -1770,11 +1758,8 @@ impl State {
             .get_current_song()
             .filter(|song| song.duration > 0)
             .map(|song| song.duration as f32 / 1000.0 - played);
-        let same_format = self.existing_mixer().is_some_and(|device| {
-            device.sample_rate == ready.decoded.source.sample_rate()
-                && device.channels == ready.decoded.source.channels()
-        });
-        if self.scrubbing || !same_format || remaining.is_none_or(|left| left > QUEUE_WINDOW) {
+        let reusable = self.existing_mixer().is_some();
+        if self.scrubbing || !reusable || remaining.is_none_or(|left| left > QUEUE_WINDOW) {
             return Upcoming::Ready(ready);
         }
         let (Some(sink), Some(gain)) = (&self.sink, &self.gain) else {
@@ -1940,6 +1925,28 @@ impl State {
         }
         amplitude
     }
+}
+
+const OUTPUT_RATE: NonZero<u32> = NonZero::new(48_000).unwrap();
+const OUTPUT_CHANNELS: NonZero<u16> = NonZero::new(2).unwrap();
+
+fn open_output(lost: Arc<AtomicBool>) -> Result<MixerDeviceSink, rodio::DeviceSinkError> {
+    let callback = stream_error_callback(lost);
+    let mut device = DeviceSinkBuilder::from_default_device()
+        .and_then(|b| {
+            b.with_sample_rate(OUTPUT_RATE)
+                .with_channels(OUTPUT_CHANNELS)
+                .with_error_callback(callback.clone())
+                .open_stream()
+        })
+        .or_else(|_| {
+            DeviceSinkBuilder::from_default_device().and_then(|b| {
+                b.with_error_callback(callback.clone())
+                    .open_sink_or_fallback()
+            })
+        })?;
+    device.log_on_drop(false);
+    Ok(device)
 }
 
 fn stream_error_callback(
